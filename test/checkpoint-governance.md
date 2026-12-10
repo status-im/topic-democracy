@@ -1,0 +1,26 @@
+# Governance checkpoint coverage
+
+Case numbers follow the `it` declarations in `test/proposal.js` and `test/democracy.js` at commit `61136a9`. Forge resets each test to a fresh deployment of the real factories. Steps that shared state in the Embark suite now run together inside their scenario.
+
+| Proposal cases | Behavior | Forge test |
+| --- | --- | --- |
+| 1–14, 16 | Factory setup, voting start and end, direct and signed votes, vote events, tabulation guards and initial state | `testFactorySetsControllerAndInclusivePeriodBoundaries` |
+| 15, 24, 42 | Unvoted self, empty default, and circular chains with or without a leading path | `testEmptyDefaultSelfAndTailWithoutVotersTerminate` |
+| 17, 45 | Empty tabulation and the zero-delay deadline | `testEmptyProposalWithZeroDelayHasOneTabulationBlock` |
+| 18–20, 29 | Default voter claims, direct and signed weight, replacement of a delegate's opposing choice, tally events | `testDefaultDelegateAndLaterSignerTransferWeightBetweenChoices` |
+| 21, 43 | Direct voter takes precedence over delegation before and after tabulation | `testDirectVoteTakesPrecedenceOverSignaturesAndDelegates`, `testDefaultDelegateAndLaterSignerTransferWeightBetweenChoices` |
+| 22–23, 25–28, 30–32 | Direct and indirect claims around a cycle, new signer, stale cache, same-choice reassignment and tally timestamp | `testCircularClaimsAndCacheRefreshWhenANearerVoterIsRevealed` |
+| 33, 35–40, 44 | Finalization on the following block, last-block tally, direct/delegated/signed tabulation cutoff, repeated finalization | `testLastBlockCountsAndEveryTabulationClosesBeforeFinalization` |
+| 34, 41, 55, 63, 71, 78 | Former cleanup checks now exercise authorized finalized withdrawals and persistent results | `testFinalizedControllerCanWithdrawWithoutChangingHistory`, `testFundedProposalExecutesOnceAndItsFinalizedHistoryRemainsReadable` |
+| 46 | Signed choice, signer identity, chain, proposal address and sorted Merkle proof | `testMerkleProofBindsSignerChoiceChainAndProposal` |
+| 47 | Conflicts in either reveal order, direct-vote priority, reassignment of previously claimed indirect weight | `testConflictAfterApprove`, `testConflictAfterReject`, `testDirectVoteTakesPrecedenceOverSignaturesAndDelegates` |
+| 48–54, 56–62, 64–70 | Both signed choices through voting, reveal and finalization for qualified rejection, simple tie and simple approval | `testQualifiedSignedTieRejects`, `testSimpleSignedTieRejects`, `testSimpleSignedMajorityApproves` |
+| 72–77 | Precomputation gives the same recipient, reduces lookup gas, and counts the vote | `testPrecomputeShortensLookupWithoutChangingTheDelegate` |
+
+| Democracy case | Behavior | Forge test |
+| --- | --- | --- |
+| 1 | Approval and veto periods exactly match the configured windows | `testApprovalAndVetoUseTheConfiguredDurations` |
+| 2 | Create a topic, apply and revoke scoped and wildcard permissions, execute a child action after an empty veto | `testScopedAndWildcardPermissionsControlChildActions` |
+| 3 | An approved veto blocks the action | `testVetoBlocksActionAndLeavesStakeLocked` |
+
+Additional checks cover the strict qualified-majority threshold and fuzz all three quorums against voting-end snapshot balances and supply. Funded execution tests cover replay prevention, stake refunds, ETH recovery after execution, and the ability to execute after a recipient declines a withdrawal.
