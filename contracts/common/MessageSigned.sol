@@ -23,27 +23,14 @@ abstract contract MessageSigned {
         bytes32 r;
         bytes32 s;
         (v,r,s) = signatureSplit(_messageSignature);
-        return ecrecover(
+        address signer = ecrecover(
             _signHash,
             v,
             r,
             s
         );
-    }
-
-    /**
-     * @notice Hash a hash with `"\x19Ethereum Signed Message:\n32"`
-     * @param _hash Sign to hash.
-     * @return signHash Hash to be signed.
-     */
-    function getSignHash(
-        bytes32 _hash
-    )
-        internal
-        pure
-        returns (bytes32 signHash)
-    {
-        signHash = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", _hash));
+        require(signer != address(0), "Invalid signature");
+        return signer;
     }
 
     /**

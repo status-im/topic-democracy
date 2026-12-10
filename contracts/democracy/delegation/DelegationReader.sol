@@ -4,8 +4,15 @@ pragma solidity >=0.6.0 <0.8.0;
 import "./Delegation.sol";
 
 abstract contract DelegationReader {
+    struct CachedDelegate {
+        address voter;
+        uint96 epoch;
+    }
+
     Delegation delegation;
-    mapping(address => address) delegationOf;
+    // Pack the cache revision with the delegation address to preserve the proxy layout.
+    uint96 internal delegationCacheEpoch;
+    mapping(address => CachedDelegate) private delegationOf;
 
     function validDelegate(
         address _who
@@ -23,44 +30,33 @@ abstract contract DelegationReader {
     )
         internal
     {
-        delegationOf[_who] = _revalidate ? delegateOfAt(_who, _block) : cachedDelegateOfAt(_who, _block);
+        address voter = delegateOfAt(_who, _block, !_revalidate);
+        delegationOf[_who] = CachedDelegate(voter, delegationCacheEpoch);
     }
 
     function delegateOfAt(
         address _who,
-        uint _block
+        uint _block,
+        bool _cached
     )
         internal
         view
         returns(address delegate)
     {
-        delegate = _who;  
-        do {
-            delegate = delegation.delegatedToAt(delegate, _block);
-        } while (!validDelegate(delegate));
-    }
-
-    function cachedDelegateOfAt(
-        address _who,
-        uint _block
-    )
-        internal
-        view
-        returns(address delegate)
-    {
-        delegate = _who;  
-        do {
-            address delegationOfd = delegationOf[delegate];
-            if(delegationOfd != address(0)){
-                return delegationOfd;
-            }else {
+        uint96 epoch = delegationCacheEpoch;
+        delegate = _who;
+        // Brent's cycle detection checks each delegate in order with one lookup per hop.
+        for (uint256 span = 1; ; span *= 2) {
+            address checkpoint = delegate;
+            for (uint256 i = 0; i < span; i++) {
+                if (_cached) {
+                    CachedDelegate memory cached = delegationOf[delegate];
+                    if (cached.voter != address(0) && cached.epoch == epoch) return cached.voter;
+                }
                 delegate = delegation.delegatedToAt(delegate, _block);
-            }             
-        } while (!validDelegate(delegate));
-
+                if (validDelegate(delegate)) return delegate;
+                require(delegate != checkpoint, "No delegate voted");
+            }
+        }
     }
-
-
-    
-     
 }

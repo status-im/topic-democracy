@@ -87,8 +87,8 @@ abstract contract DelegationAbstract is InstanceAbstract, Controlled, Delegation
     {
         DelegateSet[] storage checkpoints = delegations[_who];
 
-        //In case there is no registry
-        if (checkpoints.length == 0) {
+        // A later first checkpoint has no effect on this snapshot.
+        if (checkpoints.length == 0 || _block < checkpoints[0].fromBlock) {
             return (
                 address(parentDelegation) == address(0) ?
                 address(0) : parentDelegation.delegatedToAt(_who, _block)

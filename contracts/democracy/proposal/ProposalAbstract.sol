@@ -32,6 +32,10 @@ abstract contract ProposalAbstract is InstanceAbstract, DelegationReader, Propos
     mapping(uint8 => uint256) public results;
 
     Vote public result;
+    mapping(address => bool) internal votedDirectly;
+    mapping(address => uint256) internal claimedWeight;
+
+    uint256 public tabulationBlockEnd;
 
     modifier votingPeriod {
         require(block.number >= blockStart, "Voting not started");
@@ -41,13 +45,12 @@ abstract contract ProposalAbstract is InstanceAbstract, DelegationReader, Propos
 
     modifier tabulationPeriod {
         require(block.number > voteBlockEnd, "Voting not ended");
-        require(result == Vote.Null, "Tabulation ended");
+        require(block.number <= tabulationBlockEnd, "Tabulation ended");
         _;
     }
 
     modifier tabulationFinished {
-        require(lastTabulationBlock != 0, "Tabulation not started");
-        require(lastTabulationBlock + tabulationBlockDelay < block.number, "Tabulation not ended");
+        require(block.number > tabulationBlockEnd, "Tabulation not ended");
         _;
     }
 

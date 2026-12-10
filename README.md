@@ -30,10 +30,10 @@ Once proven that Default Delegate is unnecessary, a removal can be proposed, or 
 Sub democracies can set their own default delegate. The parent default delegation would came in priority over the child default delegate. If parent default delegate don’t claims non engaged users influence, child default delegate can claim it.
 
 #### Veto safety
-After a proposal is approved, a cancelation proposal can be approved to cancel the execution.
+Each action has an approval proposal and a veto proposal. Both must be finalized before the action can execute.
 
 Even with advanced democratic properties on delegation, a last minute vote could cast undesirable execution by a cheaply bribed/forced superdelegate(s).
-- Once a Vote proposal is accepted, anyone can vote in veto proposal.
+- The veto opens on the approval proposal's final voting block and stays open through that block plus the topic's `startBlockDelay`. With a zero delay, voters have only the shared block to veto. Veto voting can close before the approval tally is final.
 - Veto process is a totally brand new Proposal, that if Approved causes the cancelation of execution proposal.
 - Veto phase gives a second chance of canceling a pending execution proposal.
 - To be executed a proposal needs to be Approved in “Vote” phase and rejected/ignored in “Veto” phase.
@@ -55,6 +55,10 @@ Sub democracies can implement their own rules and become governed by the same tr
 
 #### Gasless voting
 
+For new proposals, sign the EIP-712 message `Ballot(uint8 choice)` with choice 1 for Reject or 2 for Approve. The domain has name `Topic Democracy`, version `1`, the voting chain ID, and the proposal instance as `verifyingContract`. The helper `voteTypedData` in `utils/signedVote.js` builds the wallet payload. Existing deployed proposals keep their original signing scheme.
+
+Each Merkle leaf is `keccak256(0x00 || voteDigest || voter || signature)`, with the 32-byte digest from `getVoteHash(choice)`, the 20-byte voter address, and the 65-byte signature. Use `voteLeafData` to build preimages for `utils/merkleTree.js`. Each internal node hashes its two 32-byte children in ascending byte order. A direct vote takes precedence. If both signed choices from one voter are proven before tabulation closes, their own and delegated weight goes into the neutral `Conflict` tally.
+
 Absolutely free to vote, outsourcing the cost to the execution of proposal.
 
 Topic Democracy enables users to set delegates and vote in proposals, by sending their signature in a specific status.im #channels, volunteers can include all signatures in one transaction near voting period end. 
@@ -66,13 +70,14 @@ Anyone can be a volunteer to include merkle root of voters signatures in the pro
 - Volunteering voters could include their signed vote along other user’s vote.
 - Voters should wait for volunteer merkle proof response and verify vote inclusion.
 Gas intense operations are done in tabulation, using signatures and merkle proofs provided by volunteers or collected from whisper channels. 
-The tabulation extends the finalization block at every tabulation. 
+Tabulation opens in the block after voting ends and closes at the proposal's fixed `tabulationBlockEnd`, inclusive. The topic's tabulation delay sets the number of blocks available, with a minimum of one. Anyone can finalize in the following block. A proposal with no counted votes is rejected, so an unused veto can expire.
 
 #### Delegations
 
 Every address have a delegate, which by default is address `0x0000000000000000000000000000000000000000` (default delegate). Circular delegations are possible.
 For root delegation, the default delegate (`0x0000000000000000000000000000000000000000`) always delegates to `0x0000000000000000000000000000000000000000`, but for sub delegations it may delegate to another address (defined by the sub delegation), which becomes the default delegatee of that sub democracy.  
 When an address defines the delegate to itself, it means an delegation endpoint (equivalent to "not having a delegate"), but in practice is a ciruclar delegation to itself.
+At tabulation, cached and uncached lookups use the delegation as of the final voting block. They select the first delegate with a recorded vote. If a chain repeats without reaching one, the lookup reverts with `No delegate voted` and the balance stays uncounted.
 
 ### Proposal Types
 

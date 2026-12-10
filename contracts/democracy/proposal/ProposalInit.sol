@@ -2,6 +2,7 @@
 pragma solidity >=0.6.0 <0.8.0;
 
 import "./ProposalAbstract.sol";
+import "../../common/SafeMath.sol";
 
 /**
  * @title Proposal
@@ -25,15 +26,8 @@ contract ProposalInit is ProposalAbstract {
     )
         external
     {
-        require(address(token) == address(0), "Already initialized");
-        delegation = _delegation;
-        token = _token;
-        tabulationBlockDelay = _tabulationBlockDelay;
-        dataHash = _dataHash;
-        blockStart = _blockStart;
-        voteBlockEnd = blockStart + _blockEndDelay;
-        quorum = _quorum;
-        controller = msg.sender;
+        createProposal(_token, _delegation, _dataHash, _tabulationBlockDelay,
+            _blockStart, _blockEndDelay, _quorum, msg.sender);
     }
 
     function createProposal(
@@ -46,7 +40,7 @@ contract ProposalInit is ProposalAbstract {
         Proposal.QuorumType _quorum,
         address payable _controller
     )
-        external
+        public
     {
         require(address(token) == address(0), "Already initialized");
         delegation = _delegation;
@@ -54,7 +48,9 @@ contract ProposalInit is ProposalAbstract {
         tabulationBlockDelay = _tabulationBlockDelay;
         dataHash = _dataHash;
         blockStart = _blockStart;
-        voteBlockEnd = blockStart + _blockEndDelay;
+        voteBlockEnd = SafeMath.add(blockStart, _blockEndDelay);
+        // Even a zero delay leaves one block in which to count votes.
+        tabulationBlockEnd = SafeMath.add(voteBlockEnd, _tabulationBlockDelay == 0 ? 1 : _tabulationBlockDelay);
         quorum = _quorum;
         controller = _controller;
     }

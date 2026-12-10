@@ -15,7 +15,8 @@ interface Proposal {
     enum Vote { 
         Null,
         Reject, 
-        Approve
+        Approve,
+        Conflict // Both signed choices were proven; this weight counts for neither side.
     }
     
     enum QuorumType {

@@ -105,4 +105,16 @@ contract("DelegationBase", function() {
         assert.equal(result, accounts[6])
 
     })   
+
+    it("uses the parent or zero before the first local checkpoint", async function () {
+        const source = accounts[8];
+        const before = await web3.eth.getBlockNumber();
+        const parentChange = await RootDelegation.methods.delegate(accounts[7]).send({from: source});
+        const childChange = await SubDelegation.methods.delegate(accounts[9]).send({from: source});
+
+        assert.equal(await RootDelegation.methods.delegatedToAt(source, before).call(), utils.zeroAddress);
+        assert.equal(await SubDelegation.methods.delegatedToAt(source, before).call(), utils.zeroAddress);
+        assert.equal(await SubDelegation.methods.delegatedToAt(source, parentChange.blockNumber).call(), accounts[7]);
+        assert.equal(await SubDelegation.methods.delegatedToAt(source, childChange.blockNumber).call(), accounts[9]);
+    });
 })

@@ -2,6 +2,7 @@
 pragma solidity >=0.6.0 <0.8.0;
 
 import "../token/MiniMeToken.sol";
+import "../common/SafeMath.sol";
 import "./delegation/DelegationFactory.sol";
 import "./proposal/ProposalFactory.sol";
 
@@ -85,11 +86,11 @@ contract Democracy {
         Topic memory topic = topics[_topicId];
         require(address(topic.approveDelegation) != address(0), "Invalid topic");
         require(isTopicAllowed(_topicId, _destination, _data)); //require call allowance
-        require(blockStart >= block.number + topic.startBlockDelay, "Bad blockStart");
+        require(blockStart >= SafeMath.add(block.number, topic.startBlockDelay), "Bad blockStart");
         if(topic.stakeValue > 0) {
             require(token.transferFrom(msg.sender, address(this), topic.stakeValue), "Stake payment failed");
         }
-        uint256 blockEnd = blockStart + topic.votingBlockDelay;
+        uint256 blockEnd = SafeMath.add(blockStart, topic.votingBlockDelay);
         bytes32 dataHash = keccak256(
             abi.encodePacked(
                 _topicId,
@@ -97,8 +98,8 @@ contract Democracy {
                 _data
             )
         );
-        Proposal approveProposal = topic.proposalFactory.createProposal(token, topic.approveDelegation, dataHash, topic.tabulationBlockDelay, blockStart, blockEnd, topic.quorum);
-        Proposal vetoProposal = topic.proposalFactory.createProposal(token, topic.vetoDelegation, dataHash, topic.tabulationBlockDelay, blockEnd, blockEnd + topic.startBlockDelay, topic.quorum);
+        Proposal approveProposal = topic.proposalFactory.createProposal(token, topic.approveDelegation, dataHash, topic.tabulationBlockDelay, blockStart, topic.votingBlockDelay, topic.quorum);
+        Proposal vetoProposal = topic.proposalFactory.createProposal(token, topic.vetoDelegation, dataHash, topic.tabulationBlockDelay, blockEnd, topic.startBlockDelay, topic.quorum);
 
         proposals[address(approveProposal)] = ProposalData(msg.sender, vetoProposal, topic.stakeValue, _topicId, _destination, _data);
     }
@@ -201,7 +202,7 @@ contract Democracy {
     ) private {
         uint256 len = allowedDests.length;
         require(len == allowedSigs.length);
-        for(uint i = 0; i > len; i++) {
+        for(uint i = 0; i < len; i++) {
             allowance[keccak256(abi.encodePacked(topicId,allowedDests[i]))][allowedSigs[i]] = true;
         }
     }
@@ -221,7 +222,7 @@ contract Democracy {
         require(len == allowedSigs.length);
         require(len == _allowed.length);
         require(address(topics[_topicId].approveDelegation) != address(0), "Invalid topic");
-        for(uint i = 0; i > len; i++) {
+        for(uint i = 0; i < len; i++) {
             allowance[keccak256(abi.encodePacked(_topicId,allowedDests[i]))][allowedSigs[i]] = _allowed[i];
         }
     }
@@ -249,15 +250,19 @@ contract Democracy {
             return true; //root topic can always everything
         }
         
-        bytes4 calledSig; 
-        assembly {
-            calledSig := mload(add(data, 4))
+        bytes32 target = keccak256(abi.encodePacked(topic, destination));
+        bytes32 anyTarget = keccak256(abi.encodePacked(topic, address(0)));
+        if (allowance[target][bytes4(0)] || allowance[anyTarget][bytes4(0)]) {
+            return true;
         }
-        
-        return allowance[keccak256(abi.encodePacked(topic,destination))][bytes4(0)]
-            || allowance[keccak256(abi.encodePacked(topic,destination))][calledSig]
-            || allowance[keccak256(abi.encodePacked(topic,address(0)))][bytes4(0)]
-            || allowance[keccak256(abi.encodePacked(topic,address(0)))][calledSig];
+        if (data.length < 4) {
+            return false;
+        }
+        bytes4 calledSig;
+        assembly {
+            calledSig := mload(add(data, 32))
+        }
+        return allowance[target][calledSig] || allowance[anyTarget][calledSig];
 
     }
 }
