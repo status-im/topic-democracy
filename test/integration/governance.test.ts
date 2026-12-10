@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import {
   createTestClient, encodeFunctionData, getContract, hashTypedData, http, keccak256,
-  parseAbi, parseEventLogs, publicActions, stringToHex, toFunctionSelector, walletActions, zeroHash
+  parseAbi, parseEventLogs, publicActions, stringToHex, toFunctionSelector, walletActions, zeroAddress, zeroHash
 } from 'viem';
 import type { Address, Hash, Hex } from 'viem';
 import { foundry } from 'viem/chains';
@@ -16,9 +16,12 @@ import { deployLocal } from '../../scripts/deploy-local.ts';
 import { ballot, ballotTree, hashPair, voteLeaf } from '../../utils/signedVote.ts';
 
 const democracyAbi = parseAbi([
-  'function newProposal(bytes32,address,bytes,uint256)',
+  'function newProposalWithManifest(bytes32,address,bytes,uint256,bytes32)',
+  'function topicInfo(bytes32) view returns ((bytes32 parent,address approveDelegation,address vetoDelegation,address proposalFactory,uint256 stakeValue,uint8 quorum,uint256 startBlockDelay,uint256 votingBlockDelay,uint256 tabulationBlockDelay))',
   'function executeProposal(address) returns (bool,bytes)',
-  'function addTopic(bytes32,address,bytes32,uint256,uint8,uint256,uint256,uint256,address[],bytes4[])',
+  'function addTopicWithManifest(bytes32,address,bytes32,uint256,uint8,uint256[3],address[],bytes4[],bytes32)',
+  'event ProposalCreated(address indexed approval,address indexed veto,bytes32 indexed topic,bytes32 manifestHash)',
+  'event ProposalSettled(address indexed approval,uint8 outcome)',
   'function isTopicAllowed(bytes32,address,bytes) view returns (bool)'
 ]);
 const tokenAbi = parseAbi([
@@ -35,7 +38,11 @@ const proposalAbi = parseAbi([
   'function voteSigned(bytes32)', 'function tabulateSigned(uint8,uint256,bytes32[],bytes)',
   'function finalize()', 'function isApproved() view returns (bool)'
 ]);
-const factoryEvents = parseAbi(['event InstanceCreated(address instance)']);
+const factoryAbi = parseAbi([
+  'function spawn(address parent,bytes32 parentTopic,address token,(address source,bool specialize,address defaultDelegate) approval,(address source,bool specialize,address defaultDelegate) veto,uint256 stake,uint8 quorum,uint256[3] periods,bytes32 manifestHash) returns (address)',
+  'event DemocracySpawned(address indexed democracy,address indexed parent,bytes32 indexed parentTopic,bytes32 manifestHash)'
+]);
+const manifestHash = '0x66444334cfc47d81840f88c1e690564d3c130e9237482a58d7631124e9b9a815';
 
 test('an odd-sized ballot batch produces a proof for every distinct leaf', () => {
   const leaves = ['three', 'one', 'two'].map(value => keccak256(stringToHex(value)));
@@ -66,7 +73,8 @@ test('a signed child-topic proposal executes after an empty veto, and a passing 
   const client = createTestClient({ mode: 'anvil', chain: foundry, transport: http(rpcUrl), cacheTime: 0 })
     .extend(publicActions).extend(walletActions);
   const [account, second, spender] = await client.getAddresses();
-  const democracy = getContract({ address: addresses.Democracy, abi: democracyAbi, client });
+  const origin = getContract({ address: addresses.Democracy, abi: democracyAbi, client });
+  const factory = getContract({ address: addresses.DemocracyFactory, abi: factoryAbi, client });
   const token = getContract({ address: addresses.MiniMeToken, abi: tokenAbi, client });
   const status = getContract({ address: addresses.TestStatusNetwork, abi: parseAbi([
     'function mint(uint256)', 'function open() view returns (bool)'
@@ -86,14 +94,27 @@ test('a signed child-topic proposal executes after an empty veto, and a passing 
   // Each mined mint appends a checkpoint even if estimation at the tip can reuse one.
   await mined(status.write.mint([100n], { account, gas: 300_000n }));
   await mined(status.write.mint([50n], { account: second, gas: 300_000n }));
+  const parent = await origin.read.topicInfo([zeroHash]);
+  const launch = await mined(factory.write.spawn([origin.address, zeroHash, token.address,
+    {source: parent.approveDelegation, specialize: false, defaultDelegate: zeroAddress},
+    {source: parent.vetoDelegation, specialize: true, defaultDelegate: account},
+    0n, 2, [3n, 7n, 12n], manifestHash], { account: second }));
+  const [event] = parseEventLogs({ abi: factoryAbi, logs: launch.logs });
+  assert.equal(event.args.parent, origin.address);
+  assert.equal(event.args.manifestHash, manifestHash);
+  const democracy = getContract({ address: event.args.democracy, abi: democracyAbi, client });
+  const rootInfo = await democracy.read.topicInfo([zeroHash]);
+  assert.equal(rootInfo.approveDelegation, parent.approveDelegation);
+  assert.notEqual(rootInfo.vetoDelegation, parent.vetoDelegation);
 
   async function propose(topic: Hex, destination: Address, data: Hex) {
     const start = await client.getBlockNumber() + 5n;
-    const tx = await mined(democracy.write.newProposal([topic, destination, data, start], { account }));
-    const created = parseEventLogs({ logs: tx.logs, abi: factoryEvents })
-      .filter(event => event.address.toLowerCase() === addresses.ProposalFactory.toLowerCase());
-    assert.equal(created.length, 2);
-    const [approval, veto] = created.map(event => getContract({ address: event.args.instance, abi: proposalAbi, client }));
+    const tx = await mined(democracy.write.newProposalWithManifest([topic, destination, data, start, manifestHash], { account }));
+    const [created] = parseEventLogs({ logs: tx.logs, abi: democracyAbi, eventName: 'ProposalCreated' });
+    assert.equal(created.address.toLowerCase(), democracy.address.toLowerCase());
+    assert.equal(created.args.manifestHash, manifestHash);
+    const approval = getContract({ address: created.args.approval, abi: proposalAbi, client });
+    const veto = getContract({ address: created.args.veto, abi: proposalAbi, client });
     await advanceTo(start);
     return { approval, veto };
   }
@@ -112,14 +133,17 @@ test('a signed child-topic proposal executes after an empty veto, and a passing 
     assert.equal(await veto.read.isApproved(), passVeto);
     const { result } = await democracy.simulate.executeProposal([approval.address], { account });
     assert.equal(result[0], !passVeto);
-    await mined(democracy.write.executeProposal([approval.address], { account }));
+    const settlement = await mined(democracy.write.executeProposal([approval.address], { account }));
+    const [event] = parseEventLogs({ abi: democracyAbi, logs: settlement.logs, eventName: 'ProposalSettled' });
+    assert.equal(event.args.approval, approval.address);
+    assert.equal(event.args.outcome, passVeto ? 2 : 0);
     assert.equal(await approval.read.isApproved(), true);
   }
 
   const topic = keccak256(stringToHex('payments'));
-  const add = encodeFunctionData({ abi: democracyAbi, functionName: 'addTopic',
-    args: [topic, addresses.ProposalFactory, zeroHash, 0n, 2, 3n, 7n, 12n,
-      [token.address], [toFunctionSelector('approve(address,uint256)')]] });
+  const add = encodeFunctionData({ abi: democracyAbi, functionName: 'addTopicWithManifest',
+    args: [topic, addresses.ProposalFactory, zeroHash, 0n, 2, [3n, 7n, 12n],
+      [token.address], [toFunctionSelector('approve(address,uint256)')], manifestHash] });
   const root = await propose(zeroHash, democracy.address, add);
   await mined(root.approval.write.voteDirect([2], { account }));
   await advanceTo(await root.approval.read.voteBlockEnd() + 1n);
@@ -145,6 +169,7 @@ test('a signed child-topic proposal executes after an empty veto, and a passing 
   }
   await finish(child, false);
   assert.equal(await token.read.allowance([democracy.address, spender]), 42n);
+  assert.equal(await token.read.allowance([origin.address, spender]), 0n);
 
   const blocked = await propose(topic, token.address, approve(99n));
   await mined(blocked.approval.write.voteDirect([2], { account }));

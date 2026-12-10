@@ -3,13 +3,14 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { createPublicClient, createWalletClient, getAddress, http, isAddress } from 'viem';
+import { createPublicClient, createWalletClient, getAddress, http, isAddress, parseAbiItem, zeroAddress } from 'viem';
 import { foundry } from 'viem/chains';
-import type { Address } from 'viem';
+import type { Address, Hash } from 'viem';
 
 const run = promisify(execFile);
 const names = ['MiniMeTokenFactory', 'MiniMeToken', 'TestStatusNetwork', 'DelegationBase',
-  'DelegationInit', 'DelegationFactory', 'ProposalBase', 'ProposalInit', 'ProposalFactory', 'Democracy'] as const;
+  'DelegationInit', 'DelegationFactory', 'ProposalBase', 'ProposalInit', 'ProposalFactory', 'DemocracyFactory'] as const;
+const spawned = parseAbiItem('event DemocracySpawned(address indexed democracy,address indexed parent,bytes32 indexed parentTopic,bytes32 manifestHash)');
 
 export async function deployLocal(rpcUrl: string, manifestPath: string) {
   const url = new URL(rpcUrl);
@@ -34,7 +35,7 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
     { env: { ...process.env, FOUNDRY_BROADCAST: broadcast }, windowsHide: true });
     const path = join(broadcast, 'DeployLocal.s.sol', String(chainId), 'run-latest.json');
     const { transactions } = JSON.parse(await readFile(path, 'utf8')) as {
-      transactions: { transactionType: string; contractName: string; contractAddress: string }[]
+      transactions: { transactionType: string; contractName: string; contractAddress: string; hash: Hash }[]
     };
     const addresses = {} as Record<typeof names[number], Address>;
     for (const name of names) {
@@ -45,7 +46,20 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
       if (!code || code === '0x') throw new Error(`No code for ${name} at ${address}`);
       addresses[name] = address;
     }
-    const manifest = { chainId, addresses };
+    const deployment = transactions.find(tx => tx.transactionType === 'CREATE' && tx.contractName === 'DemocracyFactory')!;
+    const { blockNumber } = await client.getTransactionReceipt({ hash: deployment.hash });
+    const originTx = transactions.find(tx => tx.transactionType === 'CALL' &&
+      tx.contractAddress.toLowerCase() === addresses.DemocracyFactory.toLowerCase());
+    if (!originTx) throw new Error('Missing local democracy launch');
+    const origin = await client.getTransactionReceipt({ hash: originTx.hash });
+    const events = await client.getLogs({ address: addresses.DemocracyFactory, event: spawned,
+      args: { parent: zeroAddress }, blockHash: origin.blockHash, strict: true });
+    const democracy = events.find(event => event.transactionHash === originTx.hash)?.args.democracy;
+    if (!democracy || (await client.getCode({ address: democracy }))?.length !== 92) {
+      throw new Error('Local democracy clone missing');
+    }
+    const manifest = { chainId, deploymentBlock: Number(blockNumber), rpcUrl,
+      addresses: { ...addresses, Democracy: getAddress(democracy) } };
     await mkdir(dirname(manifestPath), { recursive: true });
     const draft = `${manifestPath}.${process.pid}.tmp`;
     try {

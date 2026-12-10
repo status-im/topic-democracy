@@ -3,7 +3,7 @@ pragma solidity 0.9.0;
 
 import {Vm} from "forge-std/Vm.sol";
 import {GovernanceFixture, ProposalBase, Delegation} from "./GovernanceFixture.sol";
-import {Democracy} from "../../contracts/democracy/Democracy.sol";
+import {Democracy, DemocracyCore} from "../../contracts/democracy/Democracy.sol";
 import {MiniMeToken} from "../../contracts/token/MiniMeToken.sol";
 
 abstract contract DemocracyFixture is GovernanceFixture {
@@ -92,6 +92,28 @@ contract DemocracyTest is DemocracyFixture {
         vm.prank(voter);
         vm.expectRevert("Missing destination");
         democracy.newProposal(0, address(0), "", start);
+        assertEq(token.balanceOf(voter), 100);
+    }
+
+    function testRevokedActionSettlesWithoutExecutionAndRefundsLockedStake() public {
+        bytes32 topic = keccak256("payments");
+        address[] memory destinations = new address[](1);
+        destinations[0] = address(token);
+        bytes4[] memory selectors = new bytes4[](1);
+        selectors[0] = token.approve.selector;
+        vm.prank(address(democracy));
+        democracy.addTopicWithManifest(topic, proposalFactory, bytes32(0), STAKE, SIMPLE,
+            [START_DELAY, VOTING_DELAY, TABULATION_DELAY], destinations, selectors, keccak256("metadata"));
+        (ProposalBase approval, ProposalBase veto) =
+            _propose(topic, address(token), abi.encodeCall(token.approve, (delegate, 42)));
+        _decide(approval, veto, false);
+        vm.prank(address(democracy));
+        democracy.changeTopicAllowance(topic, destinations, selectors, new bool[](1));
+        vm.expectEmit(address(democracy));
+        emit DemocracyCore.ProposalSettled(address(approval), DemocracyCore.Settlement.PermissionRevoked);
+        (bool executed,) = democracy.executeProposal(approval);
+        assertFalse(executed);
+        assertEq(token.allowance(address(democracy), delegate), 0);
         assertEq(token.balanceOf(voter), 100);
     }
 
