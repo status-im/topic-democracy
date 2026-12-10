@@ -6,7 +6,7 @@ import "./DelegationAbstract.sol";
 /**
  * @title DelegationBase
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
- * @dev Creates a delegation proxy killable model for cheap redeploy and upgradability. 
+ * @dev Shared voting-delegation implementation for fixed-target ERC-1167 instances.
  */
 contract DelegationBase is DelegationAbstract {
     

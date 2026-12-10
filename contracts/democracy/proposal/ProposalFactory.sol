@@ -2,7 +2,7 @@
 pragma solidity 0.9.0;
 
 import "../../deploy/InstanceFactory.sol";
-import "../../deploy/Instance.sol";
+import {IInstance} from "../../deploy/IInstance.sol";
 import "./ProposalAbstract.sol";
 
 /**
@@ -10,10 +10,10 @@ import "./ProposalAbstract.sol";
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
  * @dev Creates Proposal instances. 
  */
-contract ProposalFactory is InstanceFactory {
+contract ProposalFactory is TypedInstanceFactory {
 
-    constructor(InstanceAbstract _base, InstanceAbstract _init, InstanceAbstract _emergency) 
-        InstanceFactory(_base, _init, _emergency)
+    constructor(IInstance _base, IInstance _init)
+        TypedInstanceFactory(_base, _init)
     { }
 
     function createProposal(
@@ -53,8 +53,7 @@ contract ProposalFactory is InstanceFactory {
         external
         returns (ProposalAbstract instance)
     {
-        instance = ProposalAbstract(address(new Instance(base, prototypes[address(base)].init, msg.data)));
-        emit InstanceCreated(instance);
+        return ProposalAbstract(address(defaultCreate()));
     }
 
 }

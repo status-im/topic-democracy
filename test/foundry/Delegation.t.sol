@@ -8,7 +8,7 @@ import {DelegationBase} from "../../contracts/democracy/delegation/DelegationBas
 import {DelegationFactory} from "../../contracts/democracy/delegation/DelegationFactory.sol";
 import {DelegationInit} from "../../contracts/democracy/delegation/DelegationInit.sol";
 import {Instance} from "../../contracts/deploy/Instance.sol";
-import {InstanceFactory} from "../../contracts/deploy/InstanceFactory.sol";
+import {TypedInstanceFactory} from "../../contracts/deploy/InstanceFactory.sol";
 
 contract DelegationTest is Test {
     DelegationBase private implementation;
@@ -24,7 +24,7 @@ contract DelegationTest is Test {
         vm.roll(100);
         implementation = new DelegationBase(Delegation(address(0)));
         initializer = new DelegationInit();
-        factory = new DelegationFactory(implementation, initializer, DelegationAbstract(address(0)));
+        factory = new DelegationFactory(implementation, initializer);
         root = factory.createDelegation(Delegation(address(0)));
     }
 
@@ -42,7 +42,7 @@ contract DelegationTest is Test {
     function testFactoryCreatesChildWithDefaultDelegate() public {
         address predicted = vm.computeCreateAddress(address(factory), vm.getNonce(address(factory)));
         vm.expectEmit(address(factory));
-        emit InstanceFactory.InstanceCreated(DelegationAbstract(predicted));
+        emit TypedInstanceFactory.InstanceCreated(DelegationAbstract(predicted));
         DelegationAbstract child = childOf(root, bob);
         assertEq(address(child), predicted);
         assertEq(address(child.parentDelegation()), address(root));
