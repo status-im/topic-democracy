@@ -11,14 +11,16 @@
   },
   "scripts": {
     "dev": "forge build && vite",
-    "build": "forge build && npm run build:ui",
+    "build": "forge build",
     "build:ui": "vite build",
     "preview": "vite preview",
     "deploy:local": "node scripts/deploy-local.ts",
     "test": "forge test && npm run typecheck && npm run test:integration && npm run test:ui",
     "test:ui": "forge build && vitest run",
     "typecheck": "tsc --noEmit",
-    "test:integration": "node --test test/integration/governance.test.ts"
+    "test:integration": "node --test test/integration/governance.test.ts",
+    "storage:serve": "node storage/server.ts",
+    "test:storage": "node --test test/storage/*.test.ts"
   },
   "devDependencies": {
     "@testing-library/dom": "10.4.2",
@@ -27,10 +29,12 @@
     "@types/node": "24.19.5",
     "jsdom": "26.1.0",
     "typescript": "7.0.2",
+    "viem": "2.58.10",
     "vite": "8.4.2",
     "vitest": "5.1.2"
   },
   "dependencies": {
+    "multiformats": "14.0.8",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "redux": "5.0.1",
