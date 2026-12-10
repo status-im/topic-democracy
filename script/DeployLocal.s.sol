@@ -4,13 +4,11 @@ pragma solidity 0.9.0;
 import {Script} from "forge-std/Script.sol";
 import {MiniMeToken, MiniMeTokenFactory} from "../contracts/token/MiniMeToken.sol";
 import {TestStatusNetwork} from "../contracts/status/TestStatusNetwork.sol";
+import {IDelegation} from "../contracts/democracy/delegation/IDelegation.sol";
 import {Delegation} from "../contracts/democracy/delegation/Delegation.sol";
-import {DelegationBase} from "../contracts/democracy/delegation/DelegationBase.sol";
-import {DelegationInit} from "../contracts/democracy/delegation/DelegationInit.sol";
 import {DelegationFactory} from "../contracts/democracy/delegation/DelegationFactory.sol";
+import {IProposal} from "../contracts/democracy/proposal/IProposal.sol";
 import {Proposal} from "../contracts/democracy/proposal/Proposal.sol";
-import {ProposalBase} from "../contracts/democracy/proposal/ProposalBase.sol";
-import {ProposalInit} from "../contracts/democracy/proposal/ProposalInit.sol";
 import {ProposalFactory} from "../contracts/democracy/proposal/ProposalFactory.sol";
 import {DemocracyFactory, DemocracyCore, DelegationChoice} from "../contracts/democracy/DemocracyFactory.sol";
 
@@ -24,11 +22,10 @@ contract DeployLocal is Script {
         token.changeController(payable(address(status)));
         status.setOpen(true);
 
-        DelegationFactory delegations =
-            new DelegationFactory(new DelegationBase(Delegation(address(0))), new DelegationInit());
-        ProposalFactory proposals = new ProposalFactory(new ProposalBase(), new ProposalInit());
+        DelegationFactory delegations = new DelegationFactory(new Delegation());
+        ProposalFactory proposals = new ProposalFactory(new Proposal());
         DemocracyFactory democracies = new DemocracyFactory(delegations, proposals);
-        DelegationChoice memory fresh = DelegationChoice(Delegation(address(0)), true, address(0));
+        DelegationChoice memory fresh = DelegationChoice(IDelegation(address(0)), true, address(0));
         democracies.spawn(
             DemocracyCore(address(0)),
             bytes32(0),
@@ -36,7 +33,7 @@ contract DeployLocal is Script {
             fresh,
             fresh,
             0,
-            Proposal.QuorumType.Simple,
+            IProposal.QuorumType.Simple,
             [uint256(3), 7, 12],
             bytes32(0)
         );

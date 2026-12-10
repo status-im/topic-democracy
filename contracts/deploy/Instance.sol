@@ -11,12 +11,7 @@ contract Instance is InstanceStorage {
     constructor(IInstance implementation, IInstance initializer, bytes memory data) payable {
         if (address(initializer) != address(0)) {
             ERC1167.requireCode(address(initializer));
-            (bool ok, bytes memory reason) = address(initializer).delegatecall(data);
-            if (!ok) {
-                assembly ("memory-safe") {
-                    revert(add(reason, 32), mload(reason))
-                }
-            }
+            ERC1167.delegateInitialize(address(initializer), data);
         } else if (data.length != 0) {
             revert MissingInitializer();
         }

@@ -8,8 +8,8 @@ import { foundry } from 'viem/chains';
 import type { Address, Hash } from 'viem';
 
 const run = promisify(execFile);
-const names = ['MiniMeTokenFactory', 'MiniMeToken', 'TestStatusNetwork', 'DelegationBase',
-  'DelegationInit', 'DelegationFactory', 'ProposalBase', 'ProposalInit', 'ProposalFactory', 'DemocracyFactory'] as const;
+const names = ['MiniMeTokenFactory', 'MiniMeToken', 'TestStatusNetwork', 'Delegation',
+  'DelegationFactory', 'Proposal', 'ProposalFactory', 'DemocracyFactory'] as const;
 const spawned = parseAbiItem('event DemocracySpawned(address indexed democracy,address indexed parent,bytes32 indexed parentTopic,bytes32 manifestHash)');
 
 export async function deployLocal(rpcUrl: string, manifestPath: string) {

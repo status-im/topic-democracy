@@ -6,8 +6,8 @@ interface IInstance {
     function base() external view returns (IInstance);
 }
 
-/// @dev Existing proposal and delegation models share this first slot with their constructor initializer.
-/// It supplies the historical base() getter. ERC-1167 dispatch reads the address embedded in the runtime.
+/// @dev Storage convention for the standalone factory's split-model constructor and its legacy models.
+/// It supplies their base() getter. ERC-1167 dispatch reads the address embedded in the runtime.
 abstract contract InstanceStorage is IInstance {
     IInstance public override base;
 }

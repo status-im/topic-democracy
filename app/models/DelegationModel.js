@@ -1,5 +1,5 @@
 import { isAddressEqual, parseEventLogs, zeroAddress } from 'viem'
-import delegation from '../../out/DelegationBase.sol/DelegationBase.json' with { type: 'json' }
+import delegation from '../../out/Delegation.sol/Delegation.json' with { type: 'json' }
 import factory from '../../out/DelegationFactory.sol/DelegationFactory.json' with { type: 'json' }
 
 export default class DelegationModel {

@@ -6,7 +6,7 @@ import {
   decodeFunctionData, encodeAbiParameters, toEventSelector, toFunctionSelector, zeroAddress,
 } from 'viem';
 import TopicDemocracy from '../../app/TopicDemocracy.jsx';
-import { abi } from '../../out/DelegationBase.sol/DelegationBase.json';
+import { abi } from '../../out/Delegation.sol/Delegation.json';
 import { abi as factoryAbi } from '../../out/DelegationFactory.sol/DelegationFactory.json';
 
 const [alice, bob, dana, parent, child, factory] = '123456'.split('').map(c => '0x' + c.repeat(40));
