@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity 0.9.0;
 
-import {RLPReader} from "ethereum-state-proofs/RLPReader.sol";
+import {BlockStateProof} from "./BlockStateProof.sol";
 import {StateProofVerifier} from "ethereum-state-proofs/StateProofVerifier.sol";
 
 interface IERC20WeightSource {
@@ -11,24 +11,15 @@ interface IERC20WeightSource {
 
 /// @notice Historical raw weights for a non-upgradeable token with a uint256 balance mapping and supply slot.
 /// @dev The democracy selects the adapter after checking the token's storage layout. Anyone can provide witnesses.
-contract ERC20StorageWeight {
+contract ERC20StorageWeight is BlockStateProof {
     error InvalidToken();
-    error BlockHashUnavailable();
-    error IncorrectHeader();
     error IncorrectTokenCode();
     error MissingStorageRoot();
-    error MissingWeight();
-
-    struct ProvenValue {
-        uint256 value;
-        bool known;
-    }
 
     IERC20WeightSource public immutable asset;
     bytes32 public immutable tokenCodeHash;
     uint256 public immutable balancesSlot;
     uint256 public immutable totalSupplySlot;
-    mapping(uint256 => bytes32) public blockHashes;
     mapping(uint256 => bytes32) public storageRoots;
     mapping(uint256 => mapping(bytes32 => ProvenValue)) private weights;
 
@@ -40,23 +31,10 @@ contract ERC20StorageWeight {
         totalSupplySlot = totalSupplySlot_;
     }
 
-    /// @notice Save the canonical hash during the 256 blocks after the snapshot. Later proofs can use it indefinitely.
-    function pinBlock(uint256 height) public returns (bytes32 hash) {
-        hash = blockHashes[height];
-        if (hash != bytes32(0)) return hash;
-        hash = blockhash(height);
-        if (hash == bytes32(0)) revert BlockHashUnavailable();
-        blockHashes[height] = hash;
-    }
-
     /// @notice Authenticate the token's storage root once for everyone using this snapshot.
     function proveToken(uint256 height, bytes calldata headerRlp, bytes[] calldata accountProof) external {
-        if (keccak256(headerRlp) != pinBlock(height)) revert IncorrectHeader();
-        StateProofVerifier.BlockHeader memory header = StateProofVerifier.parseBlockHeader(headerRlp);
-        if (header.number != height) revert IncorrectHeader();
-        StateProofVerifier.Account memory account = StateProofVerifier.extractAccountFromProof(
-            keccak256(abi.encodePacked(address(asset))), header.stateRootHash, _nodes(accountProof)
-        );
+        bytes32 stateRoot = _verifyHeader(height, headerRlp);
+        StateProofVerifier.Account memory account = _account(stateRoot, address(asset), accountProof);
         if (!account.exists || account.codeHash != tokenCodeHash) revert IncorrectTokenCode();
         storageRoots[height] = account.storageRoot;
     }
@@ -98,12 +76,5 @@ contract ERC20StorageWeight {
         // Ethereum omits zero-valued slots. A verified exclusion is a known zero.
         weights[height][slot] = ProvenValue(result.value, true);
         return result.value;
-    }
-
-    function _nodes(bytes[] calldata proof) private pure returns (RLPReader.RLPItem[] memory nodes) {
-        nodes = new RLPReader.RLPItem[](proof.length);
-        for (uint256 i = 0; i < proof.length; ++i) {
-            nodes[i] = RLPReader.toRlpItem(proof[i]);
-        }
     }
 }

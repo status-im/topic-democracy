@@ -10,6 +10,7 @@ import {DelegationFactory} from "../contracts/democracy/delegation/DelegationFac
 import {IProposal} from "../contracts/democracy/proposal/IProposal.sol";
 import {Proposal} from "../contracts/democracy/proposal/Proposal.sol";
 import {ProposalFactory} from "../contracts/democracy/proposal/ProposalFactory.sol";
+import {NativeETHWeight} from "../contracts/democracy/weight/NativeETHWeight.sol";
 import {DemocracyFactory, DemocracyCore, DelegationChoice} from "../contracts/democracy/DemocracyFactory.sol";
 
 contract DeployLocal is Script {
@@ -37,6 +38,7 @@ contract DeployLocal is Script {
             [uint256(3), 7, 12],
             bytes32(0)
         );
+        new NativeETHWeight();
         vm.stopBroadcast();
     }
 }

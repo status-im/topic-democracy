@@ -4,7 +4,7 @@ import type { Address, Hex } from 'viem';
 import { encodeManifest, digestForCid } from '../../storage/manifest.ts';
 import type { Manifest } from '../../storage/manifest.ts';
 import { useGovernance } from '../governance.tsx';
-import { address, field, hex, MetadataFields, PeriodFields, publishOrImport, readPolicy, uint, useAction, WalletPrompt } from './common.tsx';
+import { address, field, hex, MetadataFields, PeriodFields, publishOrImport, readPolicy, uint, useAction, useVotingToken, WalletPrompt } from './common.tsx';
 import type { TopicProps } from './common.tsx';
 import { governance, tokenAbi } from './contracts.ts';
 
@@ -12,7 +12,9 @@ type Review = { manifest: Manifest; cid: string; topicManifest?: Manifest; topic
   destination: Address; data: Hex; start?: bigint; needsAllowance: boolean; allowance: bigint; account?: Address };
 
 export function ProposalForm({ democracy, topic }: TopicProps) {
-  const { account, client, chainId, storage, topics, transact } = useGovernance();
+  const { account, addresses, client, chainId, storage, topics, transact } = useGovernance();
+  const { token: votingToken } = useVotingToken(democracy.address);
+  const nativeETH = !!votingToken && votingToken.toLowerCase() === addresses.NativeETHWeight?.toLowerCase();
   const [mode, setMode] = useState('topic');
   const [review, setReview] = useState<Review>();
   const [created, setCreated] = useState<Address>();
@@ -92,7 +94,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
           <label>New topic name<input name="topicTitle" required maxLength={160} /></label>
           <label>Topic description<textarea name="topicDescription" rows={2} /></label>
           <label>Parent topic<select name="parent" defaultValue={topic.id}>{children.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}</select></label>
-          <PeriodFields topic={topic} />
+          <PeriodFields topic={topic} nativeETH={nativeETH} />
           <details><summary>Initial permission and pinned topic manifest</summary><PermissionFields />
             <label>Pinned topic CID<input name="topicCid" spellCheck={false} /></label>
           </details>

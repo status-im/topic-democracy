@@ -24,7 +24,7 @@ async function readRules(client: PublicClient, address: Address, blockNumber: bi
     unit: hasDecimals ? (symbol.status === 'fulfilled' ? symbol.value : 'tokens') : 'base units' };
 }
 export function useTrackState(address: Address) {
-  const { account, client, currentBlock, currentBlockHash } = useGovernance();
+  const { account, addresses, client, currentBlock, currentBlockHash } = useGovernance();
   const anchor = useRef<{ client: PublicClient; address: Address; height: bigint; hash: Hex; rules: Rules } | undefined>(undefined);
   const [state, setState] = useState<TrackState>();
   const [error, setError] = useState('');
@@ -41,7 +41,9 @@ export function useTrackState(address: Address) {
       const [result, approves, rejects, conflicts, total, effective] = await Promise.all([
         client.readContract({ ...query, functionName: 'result' }), client.readContract({ ...query, functionName: 'results', args: [2] }),
         client.readContract({ ...query, functionName: 'results', args: [1] }), client.readContract({ ...query, functionName: 'results', args: [3] }),
-        currentBlock >= r.end ? client.readContract({ address: r.token, abi: tokenAbi, functionName: 'totalSupplyAt', args: [r.end], blockNumber: currentBlock }) : undefined,
+        currentBlock >= r.end && r.token.toLowerCase() !== addresses.NativeETHWeight?.toLowerCase()
+          ? client.readContract({ address: r.token, abi: tokenAbi, functionName: 'totalSupplyAt', args: [r.end], blockNumber: currentBlock })
+              .catch(error => { if (r.quorum !== 2) throw error; return undefined; }) : undefined,
         account && currentBlock >= r.end ? (async () => {
           const choice = await client.readContract({ ...query, functionName: 'voteMap', args: [account] });
           if (choice) return account;
@@ -57,7 +59,7 @@ export function useTrackState(address: Address) {
     }
     void load().catch(e => { if (active) { setError(explain(e)); setState(undefined); } });
     return () => { active = false; };
-  }, [address, account, client, currentBlock, currentBlockHash]);
+  }, [address, account, addresses.NativeETHWeight, client, currentBlock, currentBlockHash]);
   return { state, error };
 }
 export function TrackSummary({ name, state, error }: { name: string; state?: TrackState; error: string }) {
@@ -71,7 +73,7 @@ export function TrackSummary({ name, state, error }: { name: string; state?: Tra
     <dt>Quorum</dt><dd>{['Over 60% of supply', 'Over 50% of supply', 'Simple majority'][state.quorum]}</dd>
     <dt>Approve / reject</dt><dd>{amount(state.approves)} / {amount(state.rejects)}</dd>
     {state.conflicts > 0n && <><dt>Conflicting ballots</dt><dd>{amount(state.conflicts)}</dd></>}
-    <dt>Voting supply at block {String(state.end)}</dt><dd>{state.total === undefined ? 'Snapshot pending' : amount(state.total)}</dd>
+    {(state.total !== undefined || state.quorum !== 2) && <><dt>Voting supply at block {String(state.end)}</dt><dd>{state.total === undefined ? 'Snapshot pending' : amount(state.total)}</dd></>}
     {state.effective && <><dt>Your effective voter</dt><dd>{state.effective}</dd></>}
     <dt>Voting token</dt><dd><code>{state.token}</code></dd><dt>Delegation contract</dt><dd><code>{state.delegation}</code></dd>
   </dl></article>;

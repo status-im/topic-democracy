@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { getAddress, isAddress, isHex, zeroAddress } from 'viem';
 import type { Address, Hex } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import type { DemocracyItem, TopicItem } from '../model.ts';
 import type { Manifest, createManifestStore } from '../../storage/manifest.ts';
+import { governance } from './contracts.ts';
 
 export type TopicProps = { democracy: DemocracyItem; topic: TopicItem };
 export type ManifestStore = ReturnType<typeof createManifestStore>;
@@ -25,6 +26,19 @@ export function hex(value: string, label: string, bytes?: number): Hex {
 export function explain(error: unknown) {
   if (error instanceof Error) return ('shortMessage' in error ? String(error.shortMessage) : error.message);
   return String(error);
+}
+export function useVotingToken(democracy: Address) {
+  const { client } = useGovernance();
+  const [token, setToken] = useState<Address>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    setToken(undefined); setError('');
+    client.readContract({ address: democracy, abi: governance, functionName: 'token' })
+      .then(value => { if (active) setToken(value); }, err => { if (active) setError(explain(err)); });
+    return () => { active = false; };
+  }, [client, democracy]);
+  return { token, error };
 }
 export function useAction() {
   const [busy, setBusy] = useState(false);
@@ -69,11 +83,12 @@ export async function publishOrImport(storage: ManifestStore, manifest: Manifest
   }
   return imported;
 }
-export function PeriodFields({ topic }: { topic: TopicItem }) {
+export function PeriodFields({ topic, nativeETH = false }: { topic: TopicItem; nativeETH?: boolean }) {
   return <div className="form-grid">
-    <label>Stake in base units<input name="stake" defaultValue={String(topic.stake)} inputMode="numeric" required /></label>
-    <label>Quorum<select name="quorum" defaultValue={topic.quorum}>
-      <option value="0">Qualified · over 60% of supply</option><option value="1">Absolute · over 50% of supply</option><option value="2">Simple majority</option>
+    <label>Stake in base units<input key={String(nativeETH)} name="stake" defaultValue={nativeETH ? '0' : String(topic.stake)} inputMode="numeric" readOnly={nativeETH} required /></label>
+    <label>Quorum<select key={String(nativeETH)} name="quorum" defaultValue={nativeETH ? 2 : topic.quorum}>
+      {!nativeETH && <><option value="0">Qualified · over 60% of supply</option><option value="1">Absolute · over 50% of supply</option></>}
+      <option value="2">Simple majority</option>
     </select></label>
     <label>Start delay (blocks)<input name="startDelay" defaultValue={String(topic.startDelay)} required inputMode="numeric" /></label>
     <label>Voting period (blocks)<input name="votingDelay" defaultValue={String(topic.votingDelay)} required inputMode="numeric" /></label>
