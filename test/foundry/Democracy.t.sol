@@ -14,7 +14,7 @@ abstract contract DemocracyFixture is GovernanceFixture {
     uint256 internal constant TABULATION_DELAY = 12;
     Democracy internal democracy;
 
-    function setUp() public override {
+    function setUp() public virtual override {
         super.setUp();
         democracy = _newDemocracy();
         _mint(voter, 100);

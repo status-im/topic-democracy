@@ -2,16 +2,22 @@ import { parseAbi } from 'viem';
 
 export const factory = parseAbi([
   'function spawn(address parent,bytes32 parentTopic,address token,(address source,bool specialize,address defaultDelegate) approval,(address source,bool specialize,address defaultDelegate) veto,uint256 stake,uint8 quorum,uint256[3] periods,bytes32 manifestHash) returns (address democracy)',
+  'function spawnWithPolicy(address parent,bytes32 parentTopic,address token,(address source,bool specialize,address defaultDelegate) approval,(address source,bool specialize,address defaultDelegate) veto,uint256 stake,uint8 quorum,uint256[3] periods,bytes32 manifestHash,(address bondAsset,address proposalFactory) policy) returns (address democracy)',
   'event DemocracySpawned(address indexed democracy,address indexed parent,bytes32 indexed parentTopic,bytes32 manifestHash)'
 ]);
 
 export const governance = parseAbi([
   'function token() view returns (address)',
+  'function bondAsset() view returns (address)',
+  'function setBondAsset(address)',
   'function isTopicAllowed(bytes32,address,bytes) view returns (bool)',
   'function newProposalWithManifest(bytes32 topic,address destination,bytes data,uint256 blockStart,bytes32 manifestHash)',
+  'function newProposalWithBond(bytes32 topic,address destination,bytes data,uint256 blockStart,bytes32 manifestHash,address expectedBondAsset)',
   'function addTopicWithManifest(bytes32 topic,address factory,bytes32 parent,uint256 stake,uint8 quorum,uint256[3] periods,address[] dests,bytes4[] sigs,bytes32 manifestHash)',
   'function changeTopicAllowance(bytes32 topic,address[] dests,bytes4[] sigs,bool[] allowed)',
   'function executeProposal(address approval) returns (bool,bytes)',
+  'function unfinishedCancellationBlock(address approval) view returns (uint256)',
+  'function cancelUnfinishedProposal(address approval)',
   'event ProposalCreated(address indexed approval,address indexed veto,bytes32 indexed topic,bytes32 manifestHash)'
 ]);
 

@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test, { type TestContext } from 'node:test';
+import { expect } from '@playwright/test';
+import { encodeFunctionData, getAddress, parseAbi, zeroAddress, zeroHash, type Abi, type Hex } from 'viem';
+import { storageWeightAbi } from '../../app/actions-ui/erc20Proof.ts';
+import { makeFile } from '../../app/actions-ui/ballotFiles.ts';
+import { ballot } from '../../utils/signedVote.ts';
+import { dashboardFixture } from './fixture.ts';
+
+test('the dashboard enrolls a regular ERC-20 holder, checks a sponsored ballot receipt, proves the snapshot and counts the packed vote',
+  { timeout: 120_000 }, t => runPackedDashboard(t, false));
+test('simple majority with a complete ERC-20 electorate requires a closing supply proof before the dashboard can finalize',
+  { timeout: 120_000 }, t => runPackedDashboard(t, true));
+
+async function runPackedDashboard(t: TestContext, whole: boolean) {
+  const { browser, url, client, manifest: { addresses }, installWallet } = await dashboardFixture(t);
+  const [relayer, holder] = await client.getAddresses();
+  async function deploy(name: string, args: readonly unknown[] = []) {
+    const artifact = JSON.parse(await readFile(`out/${name}.sol/${name}.json`, 'utf8')) as { abi: Abi; bytecode: { object: Hex } };
+    const hash = await client.deployContract({ abi: artifact.abi, bytecode: artifact.bytecode.object, account: relayer, args });
+    return (await client.waitForTransactionReceipt({ hash })).contractAddress!;
+  }
+  const token = await deploy('TestToken');
+  const abi = parseAbi(['function mint(uint256)', 'function approve(address,uint256) returns (bool)', 'function token() view returns (address)',
+    'function blockStart() view returns (uint256)', 'function voteBlockEnd() view returns (uint256)',
+    'function results(uint8) view returns (uint256)', 'function transfer(address,uint256) returns (bool)']);
+  const minted = await client.writeContract({ address: token, abi, functionName: 'mint', args: [100n], account: holder });
+  assert.equal((await client.waitForTransactionReceipt({ hash: minted })).status, 'success');
+  const context = await browser.newContext();
+  await installWallet(context);
+  const page = await context.newPage();
+  const wait = { timeout: 18_000 };
+  page.setDefaultTimeout(wait.timeout);
+  const press = (name: string) => page.getByRole('button', { name, exact: true }).click();
+  async function advance(block: bigint) {
+    const current = await client.getBlockNumber();
+    if (current < block) await client.mine({ blocks: Number(block - current) });
+  }
+  await page.goto(url + '/#/democracy/' + addresses.Democracy);
+  await page.getByRole('button', { name: 'Connect wallet', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Spawn sub-democracy' }).first().click();
+  await page.getByLabel('Democracy name').fill('Ordinary token community');
+  await page.getByRole('combobox', { name: /^Voting asset/ }).selectOption('erc20');
+  await page.getByLabel('ERC-20 token address').fill(token);
+  await page.getByLabel('Balances mapping slot').fill('1');
+  await page.getByLabel('Total supply slot').fill('0');
+  await page.getByLabel('Sample holder address').fill(holder);
+  await press('Find or deploy ERC-20 adapter');
+  await expect(page.getByRole('status').filter({ hasText: 'ERC-20 voting adapter ready' })).toBeVisible(wait);
+  await page.getByRole('combobox', { name: /^Quorum/ }).selectOption(whole ? '2' : '1');
+  if (whole) {
+    const adapter = await client.readContract({ address: addresses.ERC20StorageWeightFactory, abi: parseAbi(['function adapterFor(address,uint256,uint256) view returns (address)']),
+      functionName: 'adapterFor', args: [token, 1n, 0n] });
+    const factory = await deploy('PackedProposalFactory', [adapter, zeroAddress, zeroHash]);
+    await page.getByLabel('Ballot processing').selectOption('custom');
+    await page.getByLabel('Proposal factory address').fill(factory);
+  } else {
+    await page.getByLabel('Ballot processing').selectOption(addresses.EnrolledProposalFactory);
+  }
+  await page.getByLabel('Tabulation period (blocks)').fill('40');
+  await press('Review sub-democracy');
+  await press('Create sub-democracy');
+  const childLink = page.getByRole('link', { name: 'Open sub-democracy' });
+  await expect(childLink).toBeVisible(wait);
+  const child = getAddress((await childLink.getAttribute('href'))!.split('/').at(-1)!);
+  const adapter = await client.readContract({ address: child, abi, functionName: 'token' });
+  assert.equal(await client.readContract({ address: adapter, abi: storageWeightAbi, functionName: 'asset' }), getAddress(token));
+  await childLink.click();
+  await page.getByRole('link', { name: 'New proposal' }).first().click();
+  await page.getByLabel('Proposal name').fill('Authorize an allowance');
+  await page.getByRole('combobox', { name: /^Action/ }).selectOption('advanced');
+  await page.getByLabel('Destination contract').fill(token);
+  await page.getByLabel('Calldata', { exact: true }).fill(encodeFunctionData({ abi, functionName: 'approve', args: [relayer, 1n] }));
+  await press('Review proposal');
+  await press('Submit proposal');
+  const proposalLink = page.getByRole('link', { name: 'Open proposal' });
+  await expect(proposalLink).toBeVisible(wait);
+  const proposal = getAddress((await proposalLink.getAttribute('href'))!.split('/').at(-1)!);
+  await proposalLink.click();
+  await advance(await client.readContract({ address: proposal, abi, functionName: 'blockStart' }));
+  await page.getByText('Portable signed ballots', { exact: true }).click();
+  await page.getByLabel('Holder address', { exact: true }).fill(holder);
+  if (!whole) {
+    await press('Enroll holder');
+    await expect(page.getByRole('status').filter({ hasText: 'Holder enrolled for this track' })).toBeVisible(wait);
+  }
+  const signature = await client.signTypedData({ account: holder, ...ballot(31337, proposal, 2) });
+  const file = makeFile(31337, proposal, [{ voter: holder, choice: 2, signature }]);
+  await page.getByLabel('Import ballot files').setInputFiles({ name: 'vote.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });
+  await press('Publish ballots to inbox');
+  await expect(page.getByRole('status').filter({ hasText: /inbox batch 0/ })).toBeVisible(wait);
+  await press('Check ballot inclusion');
+  await expect(page.getByRole('status').filter({ hasText: /batch 0, record 0/ })).toBeVisible(wait);
+  await press('Clear batch');
+  await page.getByLabel('Import ballot files').setInputFiles({ name: 'original-vote.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });
+  await expect(page.getByLabel('Inbox batch position (optional)')).toHaveValue('', wait);
+  await press('Check ballot inclusion');
+  await expect(page.getByRole('status').filter({ hasText: /batch 0, record 0/ })).toBeVisible(wait);
+  const close = await client.readContract({ address: proposal, abi, functionName: 'voteBlockEnd' });
+  await advance(close);
+  const transfer = await client.writeContract({ address: token, abi, functionName: 'transfer', args: [relayer, 95n], account: holder });
+  assert.equal((await client.waitForTransactionReceipt({ hash: transfer })).status, 'success');
+  const mint = await client.writeContract({ address: token, abi, functionName: 'mint', args: [900n], account: relayer });
+  assert.equal((await client.waitForTransactionReceipt({ hash: mint })).status, 'success');
+  await page.getByLabel('Voter or token holder').fill(holder);
+  const supplyProof = page.getByRole('button', { name: 'Prove ERC-20 supply', exact: true });
+  await expect(supplyProof).toBeEnabled(wait);
+  const approvalPanel = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Approval', exact: true }) });
+  await expect(approvalPanel.getByText('Snapshot pending')).toBeVisible(wait);
+  await expect(approvalPanel.getByText('Your effective voter')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Find effective voter' })).toHaveCount(0);
+  await press('Prove ERC-20 balance');
+  await expect(page.getByRole('status').filter({ hasText: /balance for.*100 base units/ })).toBeVisible(wait);
+  await press('Process next 64 records');
+  await expect(page.getByRole('status').filter({ hasText: 'Processed 1 of 1' })).toBeVisible(wait);
+  await expect(page.getByRole('button', { name: 'Find effective voter' })).toBeEnabled(wait);
+  await press('Count closing weight');
+  await expect.poll(() => client.readContract({ address: proposal, abi, functionName: 'results', args: [2] }), wait).toBe(100n);
+  if (whole) {
+    await advance(close + 45n);
+    await expect(page.getByText('Tally pending', { exact: true }).first()).toBeVisible(wait);
+    await expect(page.getByRole('button', { name: 'Finalize track', exact: true })).toBeDisabled(wait);
+  }
+  await supplyProof.click();
+  await expect(page.getByRole('status').filter({ hasText: /supply proven.*100 base units/ })).toBeVisible(wait);
+  assert.equal(await client.readContract({ address: adapter, abi: storageWeightAbi, functionName: 'totalSupplyAt', args: [close] }), 100n);
+  if (whole) {
+    await press('Finalize track');
+    await expect(page.locator('article').filter({ has: page.getByRole('heading', { name: 'Approval', exact: true }) }).getByText('Approved', { exact: true })).toBeVisible(wait);
+    return;
+  }
+  const recovery = parseAbi(['function unfinishedCancellationBlock(address) view returns (uint256)',
+    'function allowance(address,address) view returns (uint256)']);
+  const earliest = await client.readContract({ address: child, abi: recovery, functionName: 'unfinishedCancellationBlock', args: [proposal] });
+  const cancel = page.getByRole('button', { name: 'Cancel unfinished proposal', exact: true });
+  await expect(cancel).toBeDisabled(wait);
+  await advance(earliest);
+  await expect(cancel).toBeEnabled(wait);
+  await cancel.click();
+  await expect(page.getByText('Cancelled with unfinished tally', { exact: true })).toBeVisible(wait);
+  assert.equal(await client.readContract({ address: token, abi: recovery, functionName: 'allowance', args: [child, relayer] }), 0n);
+  assert.equal(await client.readContract({ address: child, abi: recovery, functionName: 'unfinishedCancellationBlock', args: [proposal] }), 0n);
+}

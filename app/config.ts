@@ -1,5 +1,5 @@
-import { getAddress, isAddress, zeroAddress } from 'viem';
-import type { Address } from 'viem';
+import { getAddress, isAddress, zeroAddress, zeroHash } from 'viem';
+import type { Address, Hex } from 'viem';
 
 const names = ['DemocracyFactory', 'Democracy', 'DelegationFactory', 'ProposalFactory', 'MiniMeToken'] as const;
 export interface Network { name: string; manifest: string }
@@ -7,7 +7,11 @@ export interface Deployment {
   chainId: number;
   rpcUrl: string;
   deploymentBlock: number;
-  addresses: Record<typeof names[number], Address> & { NativeETHWeight?: Address };
+  addresses: Record<typeof names[number], Address> & {
+    NativeETHWeight?: Address; ERC20StorageWeightFactory?: Address; PackedProposalFactory?: Address; EnrolledProposalFactory?: Address; TallyVerifier?: Address
+  };
+  viewWeightImageId?: Hex;
+  tallyImageId?: Hex;
   gateways: string[];
   publishUrl?: string;
 }
@@ -42,15 +46,22 @@ export async function loadDeployment(network: Network): Promise<Deployment> {
     if (!isAddress(data.addresses?.[name] ?? '') || data.addresses[name] === zeroAddress) throw new Error('Missing contract address for ' + name);
     addresses[name] = getAddress(data.addresses[name]);
   }
-  const native = data.addresses?.NativeETHWeight;
-  if (native !== undefined) {
-    if (!isAddress(native) || native === zeroAddress) throw Error('Invalid NativeETHWeight address.');
-    addresses.NativeETHWeight = getAddress(native);
+  for (const name of ['NativeETHWeight', 'ERC20StorageWeightFactory', 'PackedProposalFactory', 'EnrolledProposalFactory', 'TallyVerifier'] as const) {
+    const value = data.addresses?.[name];
+    if (value === undefined) continue;
+    if (!isAddress(value) || value === zeroAddress) throw Error(`Invalid ${name} address.`);
+    addresses[name] = getAddress(value);
   }
   const dev = data.chainId === 31337;
+  for (const [label, id] of [['ERC-20 view', data.viewWeightImageId], ['tally', data.tallyImageId]]) {
+    if (id !== undefined && (typeof id !== 'string' || !/^0x[\da-f]{64}$/i.test(id) || id === zeroHash)) {
+      throw Error(`Invalid ${label} program ID.`);
+    }
+  }
   const gateways = data.gateways ?? (dev ? ['http://127.0.0.1:8080'] : []);
   if (!Array.isArray(gateways) || !gateways.length) throw new Error('Configure at least one IPFS read gateway.');
   const publisher = data.publishUrl === undefined && dev ? 'http://127.0.0.1:8787/manifests' : data.publishUrl;
   return { chainId: data.chainId, rpcUrl: httpUrl(data.rpcUrl, response.url), deploymentBlock: data.deploymentBlock, addresses,
+    viewWeightImageId: data.viewWeightImageId, tallyImageId: data.tallyImageId,
     gateways: gateways.map(value => httpUrl(value, response.url)), publishUrl: publisher ? httpUrl(publisher, response.url) : undefined };
 }
