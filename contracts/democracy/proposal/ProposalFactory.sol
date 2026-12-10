@@ -2,36 +2,19 @@
 pragma solidity 0.9.0;
 
 import "../../deploy/InstanceFactory.sol";
-import "../../deploy/Instance.sol";
+import {IInstance} from "../../deploy/IInstance.sol";
 import "./ProposalAbstract.sol";
-
-/// @notice The creation method used by Democracy assigns the caller as controller.
-interface ProposalCreator {
-    function createProposal(
-        MiniMeToken token,
-        Delegation delegation,
-        bytes32 dataHash,
-        uint256 tabulationBlockDelay,
-        uint256 blockStart,
-        uint256 blockEndDelay,
-        Proposal.QuorumType quorum
-    ) external returns (ProposalAbstract);
-}
 
 /**
  * @title ProposalFactory
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
  * @dev Creates Proposal instances. 
  */
-contract ProposalFactory is InitializedInstanceFactory, ProposalCreator {
+contract ProposalFactory is TypedInstanceFactory {
 
-    constructor(InstanceAbstract _base, InstanceAbstract _init, InstanceAbstract _emergency) 
-        InstanceFactory(_base, _init, _emergency)
+    constructor(IInstance _base, IInstance _init)
+        TypedInstanceFactory(_base, _init)
     { }
-
-    function supportsInterface(bytes4 interfaceId) public pure override returns (bool) {
-        return interfaceId == type(ProposalCreator).interfaceId || super.supportsInterface(interfaceId);
-    }
 
     function createProposal(
         MiniMeToken _token,
@@ -43,7 +26,6 @@ contract ProposalFactory is InitializedInstanceFactory, ProposalCreator {
         Proposal.QuorumType _quorum
     ) 
         external
-        override
         returns (ProposalAbstract instance)
     {
         instance = this.createProposal(
@@ -74,11 +56,4 @@ contract ProposalFactory is InitializedInstanceFactory, ProposalCreator {
         return ProposalAbstract(address(defaultCreate()));
     }
 
-    // A delegatecall in the proxy constructor sees the factory as msg.sender.
-    function validateSelector(bytes4 selector) internal pure override {
-        require(
-            selector == bytes4(keccak256("createProposal(address,address,bytes32,uint256,uint256,uint256,uint8,address)")),
-            "Explicit controller required"
-        );
-    }
 }

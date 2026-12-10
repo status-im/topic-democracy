@@ -2,18 +2,17 @@
 pragma solidity 0.9.0;
 
 import "../../deploy/InstanceFactory.sol";
-import "../../deploy/Instance.sol";
 import "./DelegationAbstract.sol";
 
 /**
  * @title DelegationFactory
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
- * @dev Upgradable delegation proxy factory
+ * @dev Creates initialized delegation instances.
  */
-contract DelegationFactory is InitializedInstanceFactory {
+contract DelegationFactory is TypedInstanceFactory {
 
-    constructor(DelegationAbstract _base, DelegationAbstract _init, DelegationAbstract _emergency) 
-        InstanceFactory(_base, _init, _emergency)
+    constructor(DelegationAbstract _base, DelegationAbstract _init)
+        TypedInstanceFactory(_base, _init)
     { }
 
     function createDelegation(
@@ -35,12 +34,6 @@ contract DelegationFactory is InitializedInstanceFactory {
     {
         return DelegationAbstract(address(defaultCreate()));
     }
+    
 
-    function validateSelector(bytes4 selector) internal pure override {
-        require(
-            selector == bytes4(keccak256("createDelegation(address)"))
-                || selector == bytes4(keccak256("createDelegation(address,address,address)")),
-            "Invalid delegation initializer"
-        );
-    }
 }

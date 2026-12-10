@@ -2,7 +2,7 @@
 pragma solidity 0.9.0;
 
 import "../../common/Controlled.sol";
-import "../../deploy/InstanceAbstract.sol";
+import {InstanceStorage} from "../../deploy/IInstance.sol";
 import "../../token/MiniMeToken.sol";
 import "../delegation/Delegation.sol";
 import "../delegation/DelegationReader.sol";
@@ -13,7 +13,7 @@ import "./Proposal.sol";
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
  * Store votes and tabulate results for Democracy. 
  */
-abstract contract ProposalAbstract is InstanceAbstract, DelegationReader, Proposal, Controlled {   
+abstract contract ProposalAbstract is InstanceStorage, DelegationReader, Proposal, Controlled {
 
     MiniMeToken public token;
     uint256 public tabulationBlockDelay;

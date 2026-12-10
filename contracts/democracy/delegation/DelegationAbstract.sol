@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity 0.9.0;
 
-import "../../deploy/InstanceAbstract.sol";
+import {InstanceStorage} from "../../deploy/IInstance.sol";
 import "../../common/Controlled.sol";
 import "./Delegation.sol";
 
@@ -9,7 +9,7 @@ import "./Delegation.sol";
  * @title DelegationAbstract
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH). 
  */
-abstract contract DelegationAbstract is InstanceAbstract, Controlled, Delegation {
+abstract contract DelegationAbstract is InstanceStorage, Controlled, Delegation {
     struct DelegateSet {
         uint96 fromBlock; //when this was updated
         address to; //who recieved this delegaton
