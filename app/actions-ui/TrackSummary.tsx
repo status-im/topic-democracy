@@ -8,14 +8,15 @@ import { readERC20Source, storageWeightAbi } from './erc20Proof.ts';
 import type { ViewPolicy } from './viewWeight.ts';
 import { cachedWeight } from './proofSnapshot.ts';
 import { packedAbi } from './packedInbox.ts';
+import { Phase, optimisticStatus, readOptimisticPolicy, readOptimisticState, type OptimisticPolicy, type OptimisticState } from './optimistic.ts';
 
 const progressAbi = parseAbi([
   'function enrollmentRequired() view returns (bool)', 'function tallyProven() view returns (bool)', 'function batchCount() view returns (uint256)',
   'function processedBatches() view returns (uint256)', 'function coveredWeight() view returns (uint256)', 'function unrepresented() view returns (uint256)',
   'function countedHolders() view returns (uint256)', 'function enrolledCount() view returns (uint256)'
 ]);
-type Rules = { start: bigint; end: bigint; revealEnd: bigint; delegation: Address; token: Address; asset?: Address; weth?: boolean; view?: ViewPolicy; enrollment?: boolean; proofEnabled?: boolean; decimals: number; unit: string; quorum: number };
-type State = { observedAt: bigint; last: bigint; result: number; approves: bigint; rejects: bigint; conflicts: bigint; total?: bigint; effective?: string; progress?: Awaited<ReturnType<typeof tallyProgress>> };
+type Rules = { start: bigint; end: bigint; revealEnd: bigint; delegation: Address; token: Address; asset?: Address; weth?: boolean; view?: ViewPolicy; enrollment?: boolean; proofEnabled?: boolean; optimisticPolicy?: OptimisticPolicy; decimals: number; unit: string; quorum: number };
+type State = { observedAt: bigint; last: bigint; result: number; approves: bigint; rejects: bigint; conflicts: bigint; total?: bigint; effective?: string; progress?: Awaited<ReturnType<typeof tallyProgress>>; optimistic?: OptimisticState };
 export type TrackState = Rules & State;
 export function acceptsVoteAt(state: Pick<Rules, 'start' | 'end'>, inclusionBlock: bigint) {
   return inclusionBlock >= state.start && inclusionBlock <= state.end;
@@ -35,13 +36,19 @@ async function tallyProgress(client: PublicClient, address: Address, blockNumber
   ]);
   return { proven, batches, replayed, covered, unrepresented, counted, enrolled };
 }
+export function completeRecount(state: TrackState) {
+  const p = state.progress;
+  if (!p) return false;
+  const covered = state.enrollment ? p.counted === p.enrolled : p.covered === state.total;
+  return p.replayed === p.batches && covered;
+}
 export function canFinalizeAt(state: TrackState, inclusionBlock: bigint) {
   if (state.result !== 0 || inclusionBlock <= state.last || state.observedAt < state.last) return false;
   if (needsSupply(state) && state.total === undefined) return false;
-  const p = state.progress;
-  if (!p) return true;
-  const covered = state.enrollment ? p.counted === p.enrolled : p.covered === state.total;
-  return p.proven || (p.replayed === p.batches && covered);
+  if (!state.progress || state.progress.proven || completeRecount(state)) return true;
+  const o = state.optimistic, policy = state.optimisticPolicy;
+  return !!policy && o?.phase === Phase.Asserted && !!o.claim && state.observedAt >= o.claim.reviewEnd &&
+    inclusionBlock > o.claim.reviewEnd && inclusionBlock < policy.recoveryBlock;
 }
 async function readRules(client: PublicClient, address: Address, blockNumber: bigint): Promise<Rules> {
   const query = { address, abi: track, blockNumber };
@@ -56,12 +63,13 @@ async function readRules(client: PublicClient, address: Address, blockNumber: bi
     enrollment === undefined ? zeroHash : client.readContract({ ...query, abi: packedAbi, functionName: 'imageId' })
   ]);
   const metadata = { address: layout?.asset ?? token, abi: tokenAbi, blockNumber };
-  const [decimals, symbol] = await Promise.allSettled([
+  const metadataReads = Promise.allSettled([
     client.readContract({ ...metadata, functionName: 'decimals' }),
     client.readContract({ ...metadata, functionName: 'symbol' })
   ]);
+  const [[decimals, symbol], optimisticPolicy] = await Promise.all([metadataReads, imageId !== zeroHash ? readOptimisticPolicy(client, address, blockNumber) : undefined]);
   const hasDecimals = decimals.status === 'fulfilled';
-  return { start, end, revealEnd, delegation, token, proofEnabled: imageId !== zeroHash, asset: layout?.asset, view: layout && 'verifier' in layout ? layout : undefined,
+  return { start, end, revealEnd, delegation, token, optimisticPolicy, proofEnabled: imageId !== zeroHash, asset: layout?.asset, view: layout && 'verifier' in layout ? layout : undefined,
     weth: !!layout && 'totalSupplySlot' in layout && layout.totalSupplySlot === undefined, enrollment, quorum, decimals: hasDecimals ? decimals.value : 0,
     unit: hasDecimals ? (symbol.status === 'fulfilled' ? symbol.value : 'tokens') : 'base units' };
 }
@@ -83,7 +91,7 @@ export function useTrackState(address: Address) {
       const r = canonical ? previous.rules : await readRules(client, address, currentBlock);
       const readSupply = () => client.readContract({ address: r.token, abi: storageWeightAbi, functionName: 'totalSupplyAt', args: [r.end], blockNumber: currentBlock });
       const progressRead = r.enrollment !== undefined ? tallyProgress(client, address, currentBlock, r.enrollment) : Promise.resolve(undefined);
-      const [last, result, approves, rejects, conflicts, total, effective, progress] = await Promise.all([
+      const [last, result, approves, rejects, conflicts, total, effective, progress, optimistic] = await Promise.all([
         client.readContract({ ...query, functionName: 'tabulationBlockEnd' }),
         client.readContract({ ...query, functionName: 'result' }), client.readContract({ ...query, functionName: 'results', args: [2] }),
         client.readContract({ ...query, functionName: 'results', args: [1] }), client.readContract({ ...query, functionName: 'results', args: [3] }),
@@ -97,12 +105,12 @@ export function useTrackState(address: Address) {
           try { return await client.readContract({ ...query, functionName: 'delegateOf', args: [account] }); }
           catch (e) { return String(e).includes('No delegate voted') ? 'No delegate has voted' : 'Lookup unavailable'; }
         })() : undefined,
-        progressRead
+        progressRead, r.optimisticPolicy ? readOptimisticState(client, address, currentBlock, r.optimisticPolicy, account) : undefined
       ]);
       if ((await client.getBlock({ blockNumber: currentBlock })).hash !== currentBlockHash) throw Error('Chain reorganized during the track lookup.');
       if (active) {
         if (!canonical) anchor.current = { client, address, rules: r, height: currentBlock, hash: currentBlockHash };
-        setState({ ...r, observedAt: currentBlock, last, result, approves, rejects, conflicts, total, effective, progress }); setError('');
+        setState({ ...r, observedAt: currentBlock, last, result, approves, rejects, conflicts, total, effective, progress, optimistic }); setError('');
       }
     }
     void load().catch(e => { if (active) { setError(explain(e)); setState(undefined); } });
@@ -131,8 +139,9 @@ export function TrackSummary({ name, address, state, error, retry }: { name: str
     {state.conflicts > 0n && <><dt>Conflicting ballots</dt><dd>{amount(state.conflicts)}</dd></>}
     {p && <>
       <dt>Electorate</dt><dd>{state.enrollment ? `${p.enrolled} enrolled holder${p.enrolled === 1n ? '' : 's'}` : 'Complete token electorate'}</dd>
-      {p.proven ? <><dt>Tally verification</dt><dd>Validity proof accepted</dd></> :
-        <><dt>Batches processed</dt><dd>{String(p.replayed)} / {String(p.batches)}</dd>
+      {state.optimistic && state.optimisticPolicy && <><dt>Tally status</dt><dd>{optimisticStatus(state.optimistic, state.optimisticPolicy, currentBlock)}</dd></>}
+      {p.proven && !state.optimistic && <><dt>Tally verification</dt><dd>Validity proof accepted</dd></>}
+      {!p.proven && state.optimistic?.phase !== Phase.Accepted && <><dt>Batches processed</dt><dd>{String(p.replayed)} / {String(p.batches)}</dd>
         <dt>Holders counted</dt><dd>{String(p.counted)}</dd></>}
       <dt>Counted weight</dt><dd>{amount(p.covered)}</dd>
       <dt>Unrepresented weight counted</dt><dd>{amount(p.unrepresented)}</dd>

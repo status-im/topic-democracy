@@ -21,6 +21,7 @@
     "test:integration": "forge build && node --test test/integration/*.test.ts",
     "storage:serve": "node storage/server.ts",
     "relayer:serve": "node relayer/server.ts",
+    "tally:check": "node scripts/check-optimistic-tally.ts",
     "test:relayer": "forge build && node --test test/relayer/*.test.ts",
     "test:prover": "forge build && node --test prover/tests/*.test.ts",
     "test:storage": "node --test test/storage/*.test.ts",

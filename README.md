@@ -6,6 +6,8 @@ Under **Spawn sub-democracy → Voting asset**, choose a regular ERC-20 or nativ
 
 Under **Ballot processing**, choose the complete token electorate for a reviewed balance-conserving token, or the enrolled electorate for assets such as ETH. Voters sign EIP-712 ballots off-chain. Anyone can publish them, check inclusion, and reconstruct the outcome. Each track accepts an independent validity proof when configured with a verifier, or a permissionless on-chain recount. Both approval and veto must finish before a proposal can execute. [Gasless voting and proving instructions](doc/gasless-delegated-tally.md#running-a-packed-election)
 
+Receipt-enabled networks can also select **Packed ballots · optimistic bonded tally**. Anyone can post the five totals with collateral. A funded observer can challenge them during review and a validity proof or complete recount decides the dispute. Run `npm run tally:check -- RPC TRACK` to compare an assertion with the public ballots and closing weights. [Optimistic election setup and deadlines](doc/optimistic-ballot-submission.md#run-an-optimistic-election)
+
 ### Run the dashboard locally
 
 Install the prerequisites under [Contract development](#contract-development) and run `npm ci`. Start a local IPFS node using `docker compose -f storage/compose.yaml up -d`, or run a local Kubo daemon with its RPC on port 5001 and gateway on port 8080. The Compose volume keeps pinned manifests across restarts.

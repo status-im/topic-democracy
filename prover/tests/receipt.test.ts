@@ -17,9 +17,13 @@ const factoryAbi = parseAbi(['function createProposal(address,address,bytes32,ui
   'event InstanceCreated(address instance)']);
 const trackAbi = parseAbi(['function pinSnapshot()', 'function finalize()', 'function submitBallots(bytes)', 'function enroll(address[])',
   'function submitTallyProof(bytes,uint256,uint256,uint256,uint256,uint256)', 'function result() view returns (uint8)',
+  'function assertTally(uint256[5],string,address) payable', 'function challengeTally(bytes32,address) payable',
+  'function claimId() view returns (bytes32)', 'function credits(address) view returns (uint256)', 'function phase() view returns (uint8)',
   'function results(uint8) view returns (uint256)', 'function journalDigest(uint256[5]) view returns (bytes32)']);
 
-for (const asset of ['MiniMe', 'ERC20', 'ETH'] as const) test(`a signed delegated ${asset} tally verifies against the closing state`, async t => {
+for (const variant of ['MiniMe', 'ERC20', 'ETH', 'optimistic ETH'] as const) test(`a signed delegated ${variant} tally verifies against the closing state`, async t => {
+  const optimistic = variant === 'optimistic ETH';
+  const asset = optimistic ? 'ETH' : variant;
   const binary = process.env.TOPIC_PROVER ?? 'topic-prover';
   const image = (await run(binary, ['image-id'])).stdout.trim() as Hex;
   const executeOnly = process.env.TOPIC_PROVER_MODE === 'execute';
@@ -35,6 +39,7 @@ for (const asset of ['MiniMe', 'ERC20', 'ETH'] as const) test(`a signed delegate
     assert.ok(deployment.contractAddress);
     verifier = deployment.contractAddress;
   }
+  if (optimistic && executeOnly) verifier = await deploy('JournalFixture', [], 'PackedProposal.t');
   let source: Address;
   if (asset === 'MiniMe') {
     const token = await deploy('MiniMeToken', [zeroAddress, zeroAddress, 0n, 'Voters', 0, 'V', true]);
@@ -50,7 +55,8 @@ for (const asset of ['MiniMe', 'ERC20', 'ETH'] as const) test(`a signed delegate
   }
   const graph = await deploy('Delegation');
   await mined(client.writeContract({ account: holder, address: graph, abi: parseAbi(['function delegate(address)']), functionName: 'delegate', args: [delegate] }));
-  const factory = asset === 'MiniMe' ? await deploy('PackedProposalFactory', [source, verifier, executeOnly ? zeroHash : image]) :
+  const factory = optimistic ? await deploy('OptimisticProposalFactory', [source, true, verifier, image, zeroAddress, 8n, 4n, 12n, 20n, delegate]) :
+    asset === 'MiniMe' ? await deploy('PackedProposalFactory', [source, verifier, executeOnly ? zeroHash : image]) :
     executeOnly ? await deploy('EnrolledProposalFactory', [], 'PackedProposalFactory') :
     await deploy('VerifiedEnrolledProposalFactory', [source, verifier, image], 'PackedProposalFactory');
   const start = await client.getBlockNumber() + 3n;
@@ -68,6 +74,10 @@ for (const asset of ['MiniMe', 'ERC20', 'ETH'] as const) test(`a signed delegate
   const expected = asset === 'ETH' ? await client.getBalance({ address: holder, blockNumber: start + 5n }) : 73n;
   assert.ok(expected > 0n);
   assert.equal(report.approve, expected);
+  if (optimistic) {
+    await mined(track.write.assertTally([[0n, expected, 0n, 0n, expected], 'canonical-inbox', sender], { account: sender, value: 8n }));
+    await mined(track.write.challengeTally([await track.read.claimId(), relayer], { account: holder, value: 4n }));
+  }
   const tmp = await mkdtemp(join(tmpdir(), 'topic-democracy-receipt-'));
   t.after(() => rm(tmp, { recursive: true, force: true }));
   const input = join(tmp, 'election.json'), output = join(tmp, 'result.json');
@@ -92,6 +102,12 @@ for (const asset of ['MiniMe', 'ERC20', 'ETH'] as const) test(`a signed delegate
   if (executeOnly) { assert.equal(proof.seal, null); t.diagnostic(`guest execution: ${seconds}s`); return; }
   await assert.rejects(track.simulate.submitTallyProof([proof.seal, 0n, expected, 0n, 0n, expected], { account: relayer }));
   const accepted = await mined(track.write.submitTallyProof([proof.seal, ...totals], { account: relayer }));
+  if (optimistic) {
+    assert.equal(await track.read.phase(), 5);
+    assert.equal(await track.read.credits([sender]), 0n);
+    assert.equal(await track.read.credits([delegate]), 4n);
+    assert.equal(await track.read.credits([relayer]) + await track.read.credits([holder]), 8n);
+  }
   await mineTo(start + 10n);
   await mined(track.write.finalize({ account: relayer }));
   assert.equal(await track.read.result(), 2);

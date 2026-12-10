@@ -1,9 +1,81 @@
 import { useState } from 'react';
-import { zeroAddress, zeroHash, type Address } from 'viem';
+import { parseAbi, zeroAddress, zeroHash, type Address, type Hex, type PublicClient } from 'viem';
 import type { Deployment } from '../config.ts';
 import { useGovernance } from '../governance.tsx';
-import { address, field, useAction, WalletPrompt } from './common.tsx';
+import { address, field, uint, useAction, WalletPrompt } from './common.tsx';
 import { factoryAbi, readFactory, sameSettings, type Settings } from './spawnFactory.ts';
+import { optimisticAbi } from './optimistic.ts';
+
+const optimisticConstructor = parseAbi(['constructor(address,bool,address,bytes32,address,uint256,uint256,uint256,uint256,address)']);
+export function readDisputePolicy(data: FormData) {
+  const collateral = field(data, 'collateral');
+  const reviewBlocks = uint(field(data, 'reviewBlocks'), 'challenge window', 1n);
+  const responseBlocks = uint(field(data, 'responseBlocks'), 'response window', 1n);
+  if (reviewBlocks + responseBlocks > 7200n) throw Error('The challenge and response windows together can be at most 7,200 blocks.');
+  return {
+    collateral: collateral ? address(collateral, 'dispute collateral', true) : zeroAddress,
+    assertionBond: uint(field(data, 'assertionBond'), 'assertion bond', 1n),
+    challengeBond: uint(field(data, 'challengeBond'), 'challenge bond', 1n),
+    reviewBlocks, responseBlocks,
+    treasury: address(field(data, 'treasury'), 'dispute treasury')
+  };
+}
+
+export async function checkDisputePolicy(client: PublicClient, base: Address, dispute: ReturnType<typeof readDisputePolicy>, blockNumber: bigint) {
+  const fields = ['collateral', 'assertionBond', 'challengeBond', 'reviewBlocks', 'responseBlocks', 'treasury'] as const;
+  await Promise.all(fields.map(async name => {
+    const pinned = await client.readContract({ address: base, abi: optimisticAbi, functionName: name, blockNumber });
+    if (String(pinned).toLowerCase() !== String(dispute[name]).toLowerCase()) throw Error('Factory dispute policy differs from the selected ' + name + '.');
+  }));
+}
+
+function OptimisticFactorySetup({ source, verifier, imageId, allowComplete }: { source?: Address; verifier: Address; imageId: Hex; allowComplete: boolean }) {
+  const { account, deploy, client } = useGovernance();
+  const task = useAction();
+  const [factory, setFactory] = useState<{ address: Address; blockNumber: bigint; base?: Address }>();
+  const [whole, setWhole] = useState(false);
+  async function prepare(data: FormData) {
+    if (!source) throw Error('Select a voting source first.');
+    if (whole && (!allowComplete || !field(data, 'confirmedConservation'))) throw Error('Confirm that all holder balances sum to supply.');
+    const dispute = readDisputePolicy(data);
+    let created = factory;
+    if (!created) {
+      const { default: bytecode } = await import('virtual:optimistic-factory-bytecode');
+      const { contractAddress, blockNumber } = await deploy({ abi: optimisticConstructor, bytecode, args: [
+        source, !whole, verifier, imageId, dispute.collateral, dispute.assertionBond, dispute.challengeBond, dispute.reviewBlocks, dispute.responseBlocks, dispute.treasury
+      ] });
+      if (!contractAddress) throw Error('The transaction receipt has no factory address.');
+      created = { address: contractAddress, blockNumber };
+      setFactory(created);
+    }
+    const { base, controller, packed } = await readFactory(client, created.address, created.blockNumber);
+    if (!controller || !sameSettings(packed, { source, verifier, imageId, enrolled: !whole })) {
+      throw Error('The deployed factory does not match the selected voting source, electorate, verifier and program.');
+    }
+    await checkDisputePolicy(client, base, dispute, created.blockNumber);
+    setFactory({ ...created, base });
+  }
+  return <fieldset disabled={task.busy} onChange={() => setFactory(undefined)}><legend>Optimistic tally policy</legend>
+    <p>After review, an unchallenged tally can determine the outcome. Challenging it requires posting collateral.</p>
+    <label>Optimistic electorate<select name="optimisticElectorate" value={whole ? 'whole' : 'enrolled'} onChange={e => setWhole(e.target.value === 'whole')}>
+      <option value="enrolled">Enrolled holders</option>{allowComplete && <option value="whole">Complete token electorate</option>}</select></label>
+    {whole && <label><input type="checkbox" name="confirmedConservation" required />I reviewed this voting source. All holder balances sum to the reported supply.</label>}
+    <label>Dispute collateral (ERC-20 address, blank for native currency)<input name="collateral" spellCheck={false} /></label>
+    <label>Assertion bond (base units)<input name="assertionBond" inputMode="numeric" required /></label>
+    <label>Challenge bond (base units)<input name="challengeBond" inputMode="numeric" required /></label>
+    <label>Challenge window (blocks)<input name="reviewBlocks" inputMode="numeric" required /></label>
+    <label>Response window (blocks)<input name="responseBlocks" inputMode="numeric" required /></label>
+    <label>Dispute treasury address<input name="treasury" spellCheck={false} required /></label>
+    <input type="hidden" name="receiptFactory" value={factory?.base ? factory.address : ''} />
+    <input type="hidden" name="receiptModel" value={factory?.base ?? ''} />
+    {factory && <p>Proposal factory <code>{factory.address}</code></p>}
+    <WalletPrompt />
+    <button type="button" disabled={!account || !source || !!factory?.base} onClick={e => {
+      const data = new FormData(e.currentTarget.form!);
+      void task.run(() => prepare(data));
+    }}>{factory && !factory.base ? 'Verify deployed factory' : 'Deploy optimistic factory'}</button>{task.notice}
+  </fieldset>;
+}
 
 function ReceiptFactorySetup({ source, verifier, imageId, enrolled }: Omit<Settings, 'source'> & { source?: Address }) {
   const { account, client, chainId, deploy } = useGovernance();
@@ -68,10 +140,14 @@ export function SpawnPolicyFields({ separateBond, setSeparateBond, tallyFactory,
       {tallyFactory && <option value={tallyFactory}>Packed ballots · complete token electorate</option>}
       {enrolledFactory && <option value={enrolledFactory}>Packed ballots · enrolled electorate with on-chain counting</option>}
       {addresses.TallyVerifier && tallyImageId && <option value="receipt">Packed ballots · enrolled electorate with validity proofs</option>}
+      {hasVerifier && <option value="optimistic">Packed ballots · optimistic bonded tally</option>}
       {allowComplete && <option value="whole">Packed ballots · complete electorate for this ERC-20</option>}
       <option value="custom">Choose a proposal factory</option>
     </select></label>
     {factory === 'custom' && <label>Proposal factory address<input name="customTallyFactory" required spellCheck={false} /></label>}
+    {factory === 'optimistic' && addresses.TallyVerifier && tallyImageId && <OptimisticFactorySetup
+      key={[source, addresses.TallyVerifier, tallyImageId, allowComplete].join('/')} source={source} verifier={addresses.TallyVerifier} imageId={tallyImageId}
+      allowComplete={allowComplete || source?.toLowerCase() === addresses.MiniMeToken.toLowerCase()} />}
     {factory === 'receipt' && addresses.TallyVerifier && tallyImageId && <ReceiptFactorySetup source={source} verifier={addresses.TallyVerifier} imageId={tallyImageId} enrolled />}
     {factory === 'whole' && <ReceiptFactorySetup source={source} verifier={hasVerifier ? addresses.TallyVerifier! : zeroAddress} imageId={hasVerifier ? tallyImageId : zeroHash} enrolled={false} />}
   </fieldset>;
@@ -81,8 +157,9 @@ export function readSpawnPolicy(data: FormData, addresses: Deployment['addresses
   const bond = field(data, 'bondAsset');
   const factory = field(data, 'tallyFactory');
   if (factory === 'receipt' && !field(data, 'receiptFactory')) throw Error('Prepare the enrolled receipt factory before reviewing the democracy.');
+  if (factory === 'optimistic' && !field(data, 'receiptFactory')) throw Error('Deploy the optimistic factory before reviewing the democracy.');
   if (factory === 'whole' && (!field(data, 'confirmedConservation') || !field(data, 'receiptFactory'))) throw Error('Confirm the token accounting and prepare its complete-electorate factory.');
-  const prepared = factory === 'receipt' || factory === 'whole';
+  const prepared = factory === 'receipt' || factory === 'whole' || factory === 'optimistic';
   // The deployment's default can differ from the immutable default of the clone factory.
   const selected = factory ? address(prepared ? field(data, 'receiptFactory') : factory === 'custom' ? field(data, 'customTallyFactory') : factory, 'proposal factory') : addresses.ProposalFactory;
   const instance = { bondAsset: bond ? address(bond, 'ERC-20 bond asset') : zeroAddress, proposalFactory: selected };

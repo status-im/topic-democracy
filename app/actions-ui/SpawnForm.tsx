@@ -7,7 +7,7 @@ import { delegation, factory, tokenAbi, unsupportedRead } from './contracts.ts';
 import { ERC20WeightSetup, type PreparedAdapter } from './ERC20WeightSetup.tsx';
 import { useERC20Weight } from './useERC20Weight.ts';
 import { checkClaimWindow } from './proofSnapshot.ts';
-import { SpawnPolicyFields, readSpawnPolicy } from './SpawnPolicyFields.tsx';
+import { SpawnPolicyFields, checkDisputePolicy, readDisputePolicy, readSpawnPolicy } from './SpawnPolicyFields.tsx';
 import { readFactory, sameSettings } from './spawnFactory.ts';
 import { address, field, MetadataFields, PeriodFields, publishOrImport, readPolicy, useAction, useVotingToken, WalletPrompt } from './common.tsx';
 import type { TopicProps } from './common.tsx';
@@ -58,7 +58,7 @@ async function readControllers(client: PublicClient, launch: Launch, blockNumber
     return [source, controller] as const;
   })));
 }
-type Review = Launch & { controllers: Awaited<ReturnType<typeof readControllers>>; ballot: Awaited<ReturnType<typeof readFactory>> };
+type Review = Launch & { dispute?: ReturnType<typeof readDisputePolicy>; controllers: Awaited<ReturnType<typeof readControllers>>; ballot: Awaited<ReturnType<typeof readFactory>> };
 function relationship(role: Launch['approval'], controllers: Review['controllers']) {
   if (!role.specialize) {
     const controller = controllers.get(role.source);
@@ -100,9 +100,12 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
     if (packed && packed.source !== launch.token && !(packed.enrolled && packed.source === zeroAddress)) {
       throw Error(`The tally factory covers voting source ${packed.source}. Choose a factory for the selected asset.`);
     }
+    const dispute = mode === 'optimistic' ? readDisputePolicy(data) : undefined;
     if (model) {
-      const enrolled = mode === 'receipt';
-      if (!enrolled && !allowComplete) throw Error('Select a reviewed ERC-20 adapter with snapshot supply.');
+      const enrolled = mode === 'receipt' || (mode === 'optimistic' && field(data, 'optimisticElectorate') === 'enrolled');
+      if (!enrolled && !allowComplete && !(dispute && launch.token.toLowerCase() === addresses.MiniMeToken.toLowerCase())) {
+        throw Error('Select a reviewed conserving voting source with snapshot supply.');
+      }
       const hasVerifier = addresses.TallyVerifier && tallyImageId;
       if (enrolled && !hasVerifier) throw Error('The deployment manifest has no enrolled tally verifier or program.');
       const settings = { source: launch.token, enrolled, verifier: hasVerifier ? addresses.TallyVerifier! : zeroAddress, imageId: hasVerifier ? tallyImageId : zeroHash };
@@ -110,6 +113,7 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
         throw Error('The prepared factory no longer matches the reviewed implementation and tally settings.');
       }
     }
+    if (dispute) await checkDisputePolicy(client, ballot.base, dispute, at);
     await checkClaimWindow(client, launch.token, { packed: !!packed }, launch.policy.tabulationDelay, at);
     const trustReads = [...new Set([launch.approval.source, launch.veto.source])].filter(src => src !== zeroAddress).flatMap(src => [
       client.readContract({ address: src, abi: delegation, functionName: 'delegatedTo', args: [account ?? zeroAddress], blockNumber: at }),
@@ -117,10 +121,10 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
     ]);
     const [controllers] = await Promise.all([readControllers(client, launch, at), ...trustReads,
       client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'balanceOfAt', args: [account ?? zeroAddress, at], blockNumber: at }),
-      (launch.policy.quorum !== 2 || mode === 'whole') && client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'totalSupplyAt', args: [at], blockNumber: at }),
+      (launch.policy.quorum !== 2 || packed?.enrolled === false) && client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'totalSupplyAt', args: [at], blockNumber: at }),
       launch.policy.stake !== '0' && client.readContract({ address: launch.instance.bondAsset === zeroAddress ? launch.token : launch.instance.bondAsset, abi: tokenAbi, functionName: 'allowance', args: [account ?? zeroAddress, democracy.address], blockNumber: at })
     ]);
-    setReview({ ...launch, controllers, ballot });
+    setReview({ ...launch, controllers, ballot, dispute });
   }
   async function submit(r: Review) {
     const manifest = await publishOrImport(storage, { version: 1, kind: 'democracy', title: r.title, description: r.description, chainId,
@@ -129,6 +133,7 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
     const [ballot, controllers] = await Promise.all([
       readFactory(client, r.ballot.address, at, r.ballot), readControllers(client, r, at)
     ]);
+    if (r.dispute) await checkDisputePolicy(client, ballot.base, r.dispute, at);
     await checkClaimWindow(client, r.token, { packed: !!ballot.packed }, r.policy.tabulationDelay, at);
     for (const [source, controller] of r.controllers) {
       if (controllers.get(source) !== controller) throw Error('Delegation control changed. Review the updated launch before submitting.');
@@ -173,6 +178,10 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
       {review.ballot.packed ? <><dt>Electorate</dt><dd>{review.ballot.packed.enrolled ? 'Enrolled holders' : 'All token holders at the closing block'}</dd>
         {review.ballot.packed.verifier !== zeroAddress ? <><dt>Tally verifier</dt><dd>{review.ballot.packed.verifier}</dd><dt>Tally program</dt><dd>{review.ballot.packed.imageId}</dd></> :
           <><dt>Tally method</dt><dd>On-chain recount</dd></>}</> : <><dt>Tally method</dt><dd>Individual claims</dd></>}
+      {review.dispute && <><dt>Dispute collateral</dt><dd>{review.dispute.collateral === zeroAddress ? 'Native currency' : review.dispute.collateral}</dd>
+        <dt>Assertion / challenge bonds (base units)</dt><dd>{String(review.dispute.assertionBond)} / {String(review.dispute.challengeBond)}</dd>
+        <dt>Challenge / response windows (blocks)</dt><dd>{String(review.dispute.reviewBlocks)} / {String(review.dispute.responseBlocks)}</dd>
+        <dt>Dispute treasury</dt><dd>{review.dispute.treasury}</dd></>}
     </dl><WalletPrompt /><button type="button" disabled={task.busy || !account} onClick={() => void task.run(() => submit(review))}>Create sub-democracy</button></div>}
     {task.notice}{created && <a href={'#/democracy/' + created}>Open sub-democracy</a>}
   </section>;
