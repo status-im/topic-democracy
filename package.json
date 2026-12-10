@@ -18,7 +18,7 @@
     "test": "forge test && npm run typecheck && npm run test:storage && npm run test:dashboard && npm run test:integration && npm run test:ui",
     "test:ui": "forge build && vitest run",
     "typecheck": "tsc --noEmit",
-    "test:integration": "node --test test/integration/governance.test.ts",
+    "test:integration": "forge build && node --test test/integration/*.test.ts",
     "storage:serve": "node storage/server.ts",
     "test:storage": "node --test test/storage/*.test.ts",
     "test:dashboard": "node --test test/dashboard/*.test.ts test/actions/*.test.ts",
