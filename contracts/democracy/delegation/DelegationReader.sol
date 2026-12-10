@@ -9,7 +9,7 @@ abstract contract DelegationReader {
         uint96 epoch;
     }
 
-    Delegation delegation;
+    Delegation public delegation;
     // Pack the cache revision with the delegation address to preserve the proxy layout.
     uint96 internal delegationCacheEpoch;
     mapping(address => CachedDelegate) private delegationOf;

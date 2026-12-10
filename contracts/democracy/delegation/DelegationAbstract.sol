@@ -66,7 +66,7 @@ abstract contract DelegationAbstract is InstanceAbstract, Controlled, Delegation
 
      /**
      * @notice Reads `_who` configured delegation at block number `_block` in this level, 
-      *         or from the parent if no local delegate was set or the choice was reset to zero.
+     *         or from parent level if `_who` never defined/reset to zero.
      * @param _who What address to lookup.
      * @param _block Block number of what height in history.
      * @return directDelegate address `_who` choosen delegate to.
@@ -82,10 +82,13 @@ abstract contract DelegationAbstract is InstanceAbstract, Controlled, Delegation
         DelegateSet[] storage checkpoints = delegations[_who];
 
         if (checkpoints.length != 0 && _block >= checkpoints[0].fromBlock) {
-            address local = getMemoryAt(checkpoints, _block).to;
-            if (local != address(0)) return local;
+            directDelegate = getMemoryAt(checkpoints, _block).to;
+            if (directDelegate != address(0)) return directDelegate;
         }
-        return address(parentDelegation) == address(0) ? address(0) : parentDelegation.delegatedToAt(_who, _block);
+        if (address(parentDelegation) != address(0)) {
+            return parentDelegation.delegatedToAt(_who, _block);
+        }
+        return address(0);
     }
 
 }

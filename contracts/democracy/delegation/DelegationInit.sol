@@ -45,7 +45,7 @@ contract DelegationInit is DelegationAbstract {
     ) external notInModel {
         controller = _controller; 
         parentDelegation = _parentDelegation;
-        updateDelegate(address(0), _defaultDelegate);
+        if (_defaultDelegate != address(0)) updateDelegate(address(0), _defaultDelegate);
     }
     
     function delegate(address) override external notImplemented {}

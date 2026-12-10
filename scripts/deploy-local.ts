@@ -1,60 +1,18 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { access, constants, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { createPublicClient, createWalletClient, getAddress, http, isAddress } from 'viem';
+import { createPublicClient, createWalletClient, getAddress, http, isAddress, parseAbiItem, zeroAddress } from 'viem';
 import { foundry } from 'viem/chains';
-import type { Address } from 'viem';
+import type { Address, Hash } from 'viem';
 
 const run = promisify(execFile);
 const names = ['MiniMeTokenFactory', 'MiniMeToken', 'TestStatusNetwork', 'DelegationBase',
-  'DelegationInit', 'DelegationFactory', 'ProposalBase', 'ProposalInit', 'ProposalFactory', 'Democracy'] as const;
+  'DelegationInit', 'DelegationFactory', 'ProposalBase', 'ProposalInit', 'ProposalFactory', 'DemocracyFactory'] as const;
+const spawned = parseAbiItem('event DemocracySpawned(address indexed democracy,address indexed parent,bytes32 indexed parentTopic,bytes32 manifestHash)');
 
-// The draft must share the destination filesystem for atomic publication.
-// Keep receipts separate, even when concurrent Anvil nodes use the same chain ID.
-export async function publishDeployment<T>(manifestPath: string, deploy: (runDir: string) => Promise<T>) {
-  const dir = dirname(manifestPath);
-  await mkdir(dir, { recursive: true });
-  const target = await lstat(manifestPath).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error;
-  });
-  if (target) {
-    if (!target.isFile()) throw new Error(`Expected a manifest file at ${manifestPath}`);
-    await access(manifestPath, constants.W_OK);
-  }
-
-  const draftDir = await mkdtemp(join(dir, '.deployment-'));
-  const draft = join(draftDir, 'manifest.json');
-  try {
-    await writeFile(draft, '', { flag: 'wx' });
-    const runDir = await mkdtemp(join(tmpdir(), 'topic-democracy-deploy-'));
-    let keepReceipts = false;
-    try {
-      const manifest = await deploy(runDir);
-      await writeFile(draft, JSON.stringify(manifest, null, 2) + '\n');
-      await rename(draft, manifestPath);
-      return manifest;
-    } catch (cause) {
-      const broadcast = join(runDir, 'broadcast');
-      keepReceipts = existsSync(broadcast);
-      if (keepReceipts) {
-        throw new Error(`Deployment failed. Check the receipts in ${broadcast} before retrying.`, { cause });
-      }
-      throw cause;
-    } finally {
-      if (!keepReceipts) {
-        await rm(runDir, { recursive: true, force: true });
-      }
-    }
-  } finally {
-    await rm(draftDir, { recursive: true, force: true });
-  }
-}
-
-export async function deployLocal(rpcUrl: string, manifestPath: string, signal?: AbortSignal) {
-  signal?.throwIfAborted();
+export async function deployLocal(rpcUrl: string, manifestPath: string) {
   const url = new URL(rpcUrl);
   if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.protocol !== 'http:') {
     throw new Error('Use a local Anvil HTTP endpoint');
@@ -69,9 +27,10 @@ export async function deployLocal(rpcUrl: string, manifestPath: string, signal?:
   const [sender] = await createWalletClient({ chain: foundry, transport }).getAddresses();
   if (!sender) throw new Error('Anvil has no unlocked deployer');
 
-  return publishDeployment(manifestPath, async runDir => {
-    const broadcast = join(runDir, 'broadcast');
-    signal?.throwIfAborted();
+  // Local nodes can share a chain ID. Keep each run's receipts and recovery files together.
+  const runDir = await mkdtemp(join(tmpdir(), 'topic-democracy-deploy-'));
+  const broadcast = join(runDir, 'broadcast');
+  try {
     await run('forge', ['script', 'script/DeployLocal.s.sol:DeployLocal', '--rpc-url', rpcUrl,
       '--sender', sender, '--unlocked', '--broadcast', '--slow', '--non-interactive'],
     {
@@ -81,11 +40,11 @@ export async function deployLocal(rpcUrl: string, manifestPath: string, signal?:
         FOUNDRY_CACHE_PATH: join(runDir, 'cache'),
         FOUNDRY_OUT: join(runDir, 'out')
       },
-      signal, timeout: 90_000, killSignal: 'SIGKILL', windowsHide: true
+      windowsHide: true
     });
     const path = join(broadcast, 'DeployLocal.s.sol', String(chainId), 'run-latest.json');
     const { transactions } = JSON.parse(await readFile(path, 'utf8')) as {
-      transactions: { transactionType: string; contractName: string; contractAddress: string }[]
+      transactions: { transactionType: string; contractName: string; contractAddress: string; hash: Hash }[]
     };
     const addresses = {} as Record<typeof names[number], Address>;
     for (const name of names) {
@@ -96,8 +55,33 @@ export async function deployLocal(rpcUrl: string, manifestPath: string, signal?:
       if (!code || code === '0x') throw new Error(`No code for ${name} at ${address}`);
       addresses[name] = address;
     }
-    return { chainId, addresses };
-  });
+    const deployment = transactions.find(tx => tx.transactionType === 'CREATE' && tx.contractName === 'DemocracyFactory')!;
+    const { blockNumber } = await client.getTransactionReceipt({ hash: deployment.hash });
+    const originTx = transactions.find(tx => tx.transactionType === 'CALL' &&
+      tx.contractAddress.toLowerCase() === addresses.DemocracyFactory.toLowerCase());
+    if (!originTx) throw new Error('Missing local democracy launch');
+    const origin = await client.getTransactionReceipt({ hash: originTx.hash });
+    const events = await client.getLogs({ address: addresses.DemocracyFactory, event: spawned,
+      args: { parent: zeroAddress }, blockHash: origin.blockHash, strict: true });
+    const democracy = events.find(event => event.transactionHash === originTx.hash)?.args.democracy;
+    if (!democracy || (await client.getCode({ address: democracy }))?.length !== 92) {
+      throw new Error('Local democracy clone missing');
+    }
+    const manifest = { chainId, deploymentBlock: Number(blockNumber), rpcUrl,
+      addresses: { ...addresses, Democracy: getAddress(democracy) } };
+    await mkdir(dirname(manifestPath), { recursive: true });
+    const draftDir = await mkdtemp(join(dirname(manifestPath), '.deployment-'));
+    const draft = join(draftDir, 'manifest.json');
+    try {
+      await writeFile(draft, JSON.stringify(manifest, null, 2) + '\n');
+      await rename(draft, manifestPath);
+    } finally {
+      await rm(draftDir, { recursive: true, force: true });
+    }
+    return manifest;
+  } finally {
+    await rm(runDir, { recursive: true, force: true });
+  }
 }
 
 if (import.meta.main) {
