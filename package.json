@@ -14,11 +14,16 @@
     "deploy:local": "node scripts/deploy-local.ts",
     "test": "forge test && npm run typecheck && npm run test:integration",
     "typecheck": "tsc --noEmit",
-    "test:integration": "node --test test/integration/governance.test.ts"
+    "test:integration": "node --test test/integration/governance.test.ts",
+    "storage:serve": "node storage/server.ts",
+    "test:storage": "node --test test/storage/*.test.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.5",
     "typescript": "7.0.2",
     "viem": "2.58.10"
+  },
+  "dependencies": {
+    "multiformats": "14.0.8"
   }
 }
