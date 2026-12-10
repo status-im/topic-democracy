@@ -15,7 +15,7 @@ interface CreateContract { abi: Abi; bytecode: Hex; args?: readonly unknown[] }
 interface ProviderOption { id: string; name: string; provider: EIP1193Provider }
 interface Governance extends Directory {
   client: PublicClient; addresses: Deployment['addresses']; viewWeightImageId?: Hex; tallyImageId?: Hex; chainId: number; currentBlock: bigint; currentBlockHash: Hex;
-  storage: ReturnType<typeof createManifestStore>; wallet?: WalletClient; account?: Address;
+  storage: ReturnType<typeof createManifestStore>; relayerUrl?: string; wallet?: WalletClient; account?: Address;
   connect: (id?: string) => Promise<void>; providers: ProviderOption[]; walletError: string;
   transact: (call: Write) => Promise<TransactionReceipt>; sign: (data: ReturnType<typeof ballot>) => Promise<Hex>;
   deploy: (contract: CreateContract) => Promise<TransactionReceipt>;
@@ -149,6 +149,6 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
     return wallet.signTypedData({ ...data, account });
   };
   return <Context.Provider value={{ ...directory, client, storage, chainId: chain.id, currentBlock, currentBlockHash, addresses: config.addresses,
-    viewWeightImageId: config.viewWeightImageId, tallyImageId: config.tallyImageId, account, wallet, connect,
+    viewWeightImageId: config.viewWeightImageId, tallyImageId: config.tallyImageId, relayerUrl: config.relayerUrl, account, wallet, connect,
     providers, walletError, transact, deploy, sign, refresh, loading, error }}>{children}</Context.Provider>;
 }

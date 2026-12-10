@@ -5,11 +5,50 @@
 ## Running a packed election
 
 1. When spawning a democracy, choose **Ballot processing**. **Complete token electorate** covers a specific reviewed token whose positive raw balances sum exactly to its supply. **Enrolled electorate** covers all addresses admitted to that track before its voting deadline. Anyone can enroll a holder. A delegate can cast a vote with zero personal balance and without enrollment. Approval and veto have separate inboxes and electorates.
-2. In **Portable signed ballots**, sign and export the ballot file. A sponsor imports the file and chooses **Publish ballots to inbox**. To verify inclusion independently, import the original file and leave the batch position empty. **Check ballot inclusion** finds the exact record in the published inbox and reports its batch, record index and block. A known batch position narrows the search. If your ballot is missing and voting is still open, anyone can publish it directly. [Receipt checks](../test/integration/inbox-receipt.test.ts)
+2. In **Portable signed ballots**, choose **Sign and send to relayer** when the deployment has a sponsor. You can also sign and export the file, send imported files with **Send ballots to relayer**, or pay for publication with **Publish ballots to inbox**. To verify inclusion independently, import the original file and leave the batch position empty. **Check ballot inclusion** finds the exact record in the published inbox and reports its batch, record index and block. A known batch position narrows the search. If your ballot is missing and voting is still open, anyone can publish it directly. [Receipt checks](../test/integration/inbox-receipt.test.ts)
 3. For an on-chain recount, replay every batch, then count each holder. A relayer can repeat either step in bounded transactions. With a proof-based weight adapter, pin the adapter’s closing block within 256 blocks and prove each required historical value. The complete-token policy needs proven supply for its coverage check under every quorum. An enrolled track needs a reported-supply proof only for a supply-relative quorum. Incomplete counts keep the outcome pending. [Wallet workflow](../app/actions-ui/BallotExchange.tsx) · [Cross-asset elections](../test/integration/packed-governance.test.ts)
 4. For a succinct proof, pin the **track’s** closing block within 256 blocks. For complete-token coverage or a supply-relative quorum, also pin the weight adapter's snapshot if it needs historical proofs, and prove its reported supply. The guest authenticates individual balances itself. Run the exporter and prover against a historical proof-capable RPC. Submit the resulting JSON through **Submit tally receipt**. The contract checks the fixed program, configured weight source, sealed inbox, track, action, closing hash, and totals. Finalize both tracks, then settle the proposal. [Guest verification](../prover/methods/guest/src/main.rs) · [Proof contract](../contracts/democracy/proposal/PackedProposal.sol)
 
 The reference exporter reads accepted logs in chain order, checks their count and running digest, and follows the effective delegation of every represented source. For a conserving MiniMe clone it discovers holder candidates through the parent lineage and checks the sum. For enrollment it reconstructs the admission set and checks on-chain membership and cardinality. The guest independently authenticates balances and edges against the closing execution state with Steel, recovers signatures, and checks coverage. The reference exporter can also accept a candidate address file for a reviewed conserving ERC-20 with a different holder discovery mechanism. [Exporter](../scripts/export-election.ts) · [Reference implementation](../utils/referenceTally.ts)
+
+## Running the ballot relayer
+
+The relayer pays the transaction fee to publish signed ballots to the packed proposal inbox. It works with either electorate and any supported voting asset. The voter signs the existing EIP-712 ballot. Holder enrollment, delegation, balance proofs and tally settlement follow the election workflow above. [Service](../relayer/server.ts) · [Publication worker](../relayer/publisher.ts)
+
+Run `npm ci` from the repository root. The service submits EIP-1559 transactions and needs an HTTP RPC that supports them. Fund a dedicated sponsor account with the chain’s native currency and supply its private key through the service process’s `RELAYER_PRIVATE_KEY` environment variable. Use one running service and a persistent database per signer and chain. For local Anvil, copy the packed **approval** and **veto** contract addresses from the proposal page and start the service in PowerShell. Replace the two address placeholders with the tracks you want to sponsor.
+
+```powershell
+$env:RELAYER_RPC_URL = 'http://127.0.0.1:8545'
+$env:RELAYER_CHAIN_ID = '31337'
+$env:RELAYER_TRACKS = '<approval-track>,<veto-track>'
+npm run relayer:serve
+```
+
+Set `"relayerUrl": "http://127.0.0.1:8788/ballots"` in the dashboard deployment manifest and reload. For a new local deployment, setting `RELAYER_PUBLIC_URL` before `npm run deploy:local` writes this field for you. For a hosted dashboard, publish an HTTPS endpoint reachable by the voter’s browser, forward it to the service, and set `RELAYER_ORIGINS` to the dashboard’s exact origin. The sponsor key belongs only in the service environment.
+
+| Operator setting | Default | Meaning |
+| --- | --- | --- |
+| `RELAYER_HOST`, `RELAYER_PORT` | `127.0.0.1`, `8788` | HTTP listener |
+| `RELAYER_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins. Command-line clients can submit portable files directly. |
+| `RELAYER_DB` | `.relayer/ballots.sqlite` | Persistent queue, signed transactions and receipts. Use a fresh database when resetting a local chain. |
+| `RELAYER_BATCH_SIZE`, `RELAYER_POLL_MS` | `512`, `1500` | Maximum records per transaction and interval between publication checks |
+| `RELAYER_MAX_FEE_WEI`, `RELAYER_MAX_GAS` | `10000000000`, `3000000` | Maximum wei per gas and gas units per transaction. The worker waits when the base fee is too high and splits batches to fit the gas limit. |
+| `RELAYER_QUEUE_LIMIT`, `RELAYER_TRACK_LIMIT` | `4096`, `10000` | Maximum outstanding records across tracks and maximum distinct signed records ever admitted per track |
+| `RELAYER_REQUESTS_PER_IP`, `RELAYER_REQUESTS_TOTAL` | `30`, `300` | POST requests per minute per connecting IP and across the service. Clients behind the same reverse proxy share its IP allowance. |
+| `RELAYER_CONFIRMATIONS` | `1` | Required chain depth, including the block containing the ballot batch |
+
+**HTTP API.** Send a version 1 portable ballot file for one sponsored track. A file may contain up to 512 records and 512 KiB. Anyone holding the file can submit it. Signatures authorize individual choices and bind them to the chain and track. Repeating the same signed record returns the same ID. Opposing signed choices remain separate records so the tally can apply its conflict rule.
+
+```powershell
+curl.exe --json "@ballot.json" http://127.0.0.1:8788/ballots
+curl.exe http://127.0.0.1:8788/ballots/<id>
+```
+
+A successful POST returns HTTP 202 and `{"ids":["0x…"]}`. A GET for an ID returns its track and state. **queued** means accepted locally. **submitted** means the sponsor has reserved and signed a transaction, which may still await broadcast or mining. **confirmed** includes the transaction hash, batch number and zero-based record index after the worker verifies the mined event and the contract’s batch commitment. Use **Check ballot inclusion** for an independent chain lookup. **expired** means the record was still queued when voting closed. **failed** includes the reason. If publication is still possible, the original file can be submitted to another sponsor or published directly. [HTTP and restart tests](../test/relayer/service.test.ts)
+
+The service persists the signed transaction before broadcast and retries those same bytes after an interrupted send. Stop the service and restart with an updated `RELAYER_TRACKS` list to change sponsorship. An explicitly empty list withdraws all tracks and keeps receipt lookup available. Queued ballots for removed tracks are marked failed. A transaction already seen by the node can still be mined and receive a confirmation. A POST with a new ballot returns HTTP 409 when the track’s voting window cannot accept it in the next block, and HTTP 429 when an admission limit is reached.
+
+## Proving the tally
 
 When selecting an external weight source or delegation contract for a receipt-enabled track, review its historical getters. The proof executes them at the closing block. A later on-chain recount asks for that same height. Both paths require the same answer, including after a proxy upgrade. A getter that depends on the relayer, transaction origin, available gas or a later block's mutable state cannot provide that guarantee. The repository’s delegation checkpoints and voting-weight adapters implement the historical reads used in these tests.
 
