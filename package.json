@@ -16,6 +16,7 @@
     "preview": "vite preview",
     "storage:serve": "node storage/server.ts",
     "relayer:serve": "node relayer/server.ts",
+    "tally:check": "node scripts/check-optimistic-tally.ts",
     "test:relayer": "forge build && node --test test/relayer/*.test.ts",
     "deploy:local": "node scripts/deploy-local.ts",
     "test": "forge test && npm run typecheck && npm run test:storage && npm run test:dashboard && npm run test:integration && npm run test:relayer",

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity 0.9.0;
 
+/// @dev Grace period after tabulation for retrying either track of a packed proposal.
+uint256 constant PACKED_TALLY_RETRY_BLOCKS = 7200;
+
 /**
  * @title IProposal
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)

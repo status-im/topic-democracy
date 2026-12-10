@@ -233,11 +233,15 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
     function withdrawEther(address payable recipient) external override onlyController {
         require(result != Vote.Null, "Not finalized");
         require(recipient != address(0), "Invalid recipient");
-        uint256 amount = address(this).balance;
+        uint256 amount = _recoverableEther();
         require(amount != 0, "No Ether");
         (bool success,) = recipient.call{value: amount}("");
         require(success, "Ether transfer failed");
         emit EtherWithdrawn(recipient, amount);
+    }
+
+    function _recoverableEther() internal view virtual returns (uint256) {
+        return address(this).balance;
     }
 
     function isApproved() external view override returns (bool) {

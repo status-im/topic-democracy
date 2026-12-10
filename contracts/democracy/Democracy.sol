@@ -4,7 +4,7 @@ pragma solidity 0.9.0;
 import {MiniMeToken} from "../token/MiniMeToken.sol";
 import {IDelegation} from "./delegation/IDelegation.sol";
 import {DelegationFactory} from "./delegation/DelegationFactory.sol";
-import {IProposal} from "./proposal/IProposal.sol";
+import {IProposal, PACKED_TALLY_RETRY_BLOCKS} from "./proposal/IProposal.sol";
 import {ProposalFactory} from "./proposal/ProposalFactory.sol";
 import {Proposal} from "./proposal/Proposal.sol";
 import {WeightRequirements} from "./WeightRequirements.sol";
@@ -21,7 +21,7 @@ interface IPackedRecovery {
 abstract contract DemocracyCore {
     enum Settlement { Executed, Rejected, Vetoed, PermissionRevoked, CancelledIncomplete }
 
-    uint256 public constant TALLY_RETRY_BLOCKS = 7200;
+    uint256 public constant TALLY_RETRY_BLOCKS = PACKED_TALLY_RETRY_BLOCKS;
 
     event TopicCreated(bytes32 indexed topic, bytes32 indexed parent, bytes32 manifestHash);
     event ProposalCreated(address indexed approval, address indexed veto, bytes32 indexed topic, bytes32 manifestHash);
