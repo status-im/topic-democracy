@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: CC0-1.0
-pragma solidity >=0.6.0 <0.8.0;
+pragma solidity 0.9.0;
 
 import "./InstanceAbstract.sol";
 import "./DelegatedCall.sol";
@@ -37,5 +37,7 @@ contract Instance is InstanceAbstract, DelegatedCall {
         payable 
         delegateAndReturn(address(base)) 
     { }
+
+    receive() external payable delegateAndReturn(address(base)) {}
 
 }

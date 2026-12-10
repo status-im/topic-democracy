@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: CC0-1.0
-pragma solidity >=0.6.0 <0.8.0;
+pragma solidity 0.9.0;
 
 import "../../deploy/InstanceFactory.sol";
 import "../../deploy/Instance.sol";
@@ -36,7 +36,7 @@ contract ProposalFactory is InstanceFactory {
             _blockStart,
             _blockEndDelay,
             _quorum,
-            msg.sender
+            payable(msg.sender)
         );
     }
 

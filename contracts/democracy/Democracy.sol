@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
-pragma solidity >=0.6.0 <0.8.0;
+pragma solidity 0.9.0;
 
 import "../token/MiniMeToken.sol";
-import "../common/SafeMath.sol";
 import "./delegation/DelegationFactory.sol";
 import "./proposal/ProposalFactory.sol";
 
@@ -25,6 +24,7 @@ contract Democracy {
 
     struct ProposalData {
         address proponent;
+        MiniMeToken stakeToken;
         Proposal vetoProposal;
         uint256 lockedStake;
         bytes32 topic;
@@ -86,11 +86,12 @@ contract Democracy {
         Topic memory topic = topics[_topicId];
         require(address(topic.approveDelegation) != address(0), "Invalid topic");
         require(isTopicAllowed(_topicId, _destination, _data)); //require call allowance
-        require(blockStart >= SafeMath.add(block.number, topic.startBlockDelay), "Bad blockStart");
+        require(blockStart >= block.number + topic.startBlockDelay, "Bad blockStart");
+        MiniMeToken proposalToken = token;
         if(topic.stakeValue > 0) {
-            require(token.transferFrom(msg.sender, address(this), topic.stakeValue), "Stake payment failed");
+            require(proposalToken.transferFrom(msg.sender, address(this), topic.stakeValue), "Stake payment failed");
         }
-        uint256 blockEnd = SafeMath.add(blockStart, topic.votingBlockDelay);
+        uint256 blockEnd = blockStart + topic.votingBlockDelay;
         bytes32 dataHash = keccak256(
             abi.encodePacked(
                 _topicId,
@@ -98,10 +99,10 @@ contract Democracy {
                 _data
             )
         );
-        Proposal approveProposal = topic.proposalFactory.createProposal(token, topic.approveDelegation, dataHash, topic.tabulationBlockDelay, blockStart, topic.votingBlockDelay, topic.quorum);
-        Proposal vetoProposal = topic.proposalFactory.createProposal(token, topic.vetoDelegation, dataHash, topic.tabulationBlockDelay, blockEnd, topic.startBlockDelay, topic.quorum);
+        Proposal approveProposal = topic.proposalFactory.createProposal(proposalToken, topic.approveDelegation, dataHash, topic.tabulationBlockDelay, blockStart, topic.votingBlockDelay, topic.quorum);
+        Proposal vetoProposal = topic.proposalFactory.createProposal(proposalToken, topic.vetoDelegation, dataHash, topic.tabulationBlockDelay, blockEnd, topic.startBlockDelay, topic.quorum);
 
-        proposals[address(approveProposal)] = ProposalData(msg.sender, vetoProposal, topic.stakeValue, _topicId, _destination, _data);
+        proposals[address(approveProposal)] = ProposalData(msg.sender, proposalToken, vetoProposal, topic.stakeValue, _topicId, _destination, _data);
     }
 
     function executeProposal(
@@ -116,14 +117,13 @@ contract Democracy {
         require(pdata.vetoProposal.isFinalized(), "Veto not finalized");
         delete proposals[address(proposal)];
         bool approved = proposal.isApproved() && !pdata.vetoProposal.isApproved();
-        proposal.clear();
-        pdata.vetoProposal.clear();
         if(approved){
             if (pdata.lockedStake > 0) {
-                token.transfer(pdata.proponent, pdata.lockedStake);
+                require(pdata.stakeToken.transfer(pdata.proponent, pdata.lockedStake), "Stake refund failed");
             }
             if(isTopicAllowed(pdata.topic, pdata.destination, pdata.data)){
-                (success, r) = pdata.destination.call(pdata.data); //execute the call
+                (success, r) = pdata.destination.call(pdata.data);
+                checkCallResult(success, r);
             }
          }
     }
@@ -136,6 +136,16 @@ contract Democracy {
         returns (bool success, bytes memory r) 
     {
         (success, r) = destination.delegatecall(data);
+        checkCallResult(success, r);
+    }
+
+    /// @dev A reverted action rolls back consumption of its proposal and any stake refund.
+    function checkCallResult(bool success, bytes memory returnData) private pure {
+        if (!success) {
+            assembly ("memory-safe") {
+                revert(add(returnData, 32), mload(returnData))
+            }
+        }
     }
 
     function addTopic(
@@ -258,10 +268,7 @@ contract Democracy {
         if (data.length < 4) {
             return false;
         }
-        bytes4 calledSig;
-        assembly {
-            calledSig := mload(add(data, 32))
-        }
+        bytes4 calledSig = bytes4(data);
         return allowance[target][calledSig] || allowance[anyTarget][calledSig];
 
     }

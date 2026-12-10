@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: CC0-1.0
-pragma solidity >=0.6.0 <0.8.0;
+pragma solidity 0.9.0;
 
 import "../../common/MessageSigned.sol";
 import "../../common/MerkleProof.sol";
@@ -20,9 +20,9 @@ contract ProposalBase is ProposalAbstract, MessageSigned {
      * @notice constructs a "ProposalAbstract Library Contract" for Instance and ProposalFactory
      */
     constructor() {
-        blockStart =  uint256(-1);
-        voteBlockEnd = uint256(-1);
-        tabulationBlockEnd = uint256(-1);
+        blockStart = type(uint256).max;
+        voteBlockEnd = type(uint256).max;
+        tabulationBlockEnd = type(uint256).max;
     }
 
     /** 
@@ -167,17 +167,15 @@ contract ProposalBase is ProposalAbstract, MessageSigned {
         result = finalResult;
     }
 
-    /**
-     * @notice wipes all from state
-     * @dev once the proposal result was read, it might be cleared up to free up state
-     */
-    function clear()
-        override
-        external
-        onlyController 
-    {
+    /// @notice Recover the Ether held by this finalized proposal.
+    function withdrawEther(address payable recipient) external override onlyController {
         require(result != Vote.Null, "Not finalized");
-        selfdestruct(controller);
+        require(recipient != address(0), "Invalid recipient");
+        uint256 amount = address(this).balance;
+        require(amount != 0, "No Ether");
+        (bool success, ) = recipient.call{value: amount}("");
+        require(success, "Ether transfer failed");
+        emit EtherWithdrawn(recipient, amount);
     }
 
     function isApproved() override external view returns (bool) {
@@ -215,8 +213,8 @@ contract ProposalBase is ProposalAbstract, MessageSigned {
         return voteHash(_vote);
     }
 
-    function votingChainId() public view returns (uint256 id) {
-        assembly { id := chainid() }
+    function votingChainId() public view returns (uint256) {
+        return block.chainid;
     }
 
     function delegateOf(address _who) external view returns(address) {

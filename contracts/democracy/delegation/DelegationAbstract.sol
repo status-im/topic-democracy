@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: CC0-1.0
-pragma solidity >=0.6.0 <0.8.0;
+pragma solidity 0.9.0;
 
 import "../../deploy/InstanceAbstract.sol";
 import "../../common/Controlled.sol";
@@ -33,15 +33,9 @@ abstract contract DelegationAbstract is InstanceAbstract, Controlled, Delegation
      * @param _to Address delegated.
      */
     function updateDelegate(address _from, address _to) internal {
+        require(block.number <= type(uint96).max, "Checkpoint block overflow");
         emit Delegate(_from, _to);
-        DelegateSet memory _newFrom; //allocate memory
-        DelegateSet[] storage fromHistory = delegations[_from];
-    
-        //Add the new delegation
-        _newFrom.fromBlock = uint96(block.number);
-        _newFrom.to = _to; //delegate address
-
-        fromHistory.push(_newFrom); //register `from` delegation update;
+        delegations[_from].push(DelegateSet(uint96(block.number), _to));
     }
 
     /**

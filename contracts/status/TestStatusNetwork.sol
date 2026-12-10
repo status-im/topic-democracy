@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-pragma solidity >=0.6.0 <0.8.0;
+pragma solidity 0.9.0;
 
 import "./StatusNetwork.sol";
 /**
@@ -21,6 +21,16 @@ contract TestStatusNetwork is StatusNetwork {
     { }
 
     fallback() external {
+        _mintDefaultAmount();
+    }
+
+    receive() external payable override {
+        if (msg.sender == address(snt)) return;
+        require(msg.value == 0, "Unexpected Ether");
+        _mintDefaultAmount();
+    }
+
+    function _mintDefaultAmount() private {
         _generateTokens(msg.sender, 1000 * (10 ** uint(snt.decimals())));
     }
     
@@ -47,7 +57,7 @@ contract TestStatusNetwork is StatusNetwork {
         if(statusNetwork == address(this)){
             snt.generateTokens(_who, _amount);
         } else {
-            TestStatusNetwork(statusNetwork).generateTokens(_who, _amount);
+            TestStatusNetwork(payable(statusNetwork)).generateTokens(_who, _amount);
         }
         
     }

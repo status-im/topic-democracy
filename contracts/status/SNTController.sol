@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-pragma solidity >=0.6.0 <0.8.0;
+pragma solidity 0.9.0;
 
 import "../token/TokenController.sol";
 import "../common/Owned.sol";
@@ -28,6 +28,11 @@ contract SNTController is TokenController, Owned {
         }
         snt = _snt;
     }
+
+    /// @dev The token sends recovered Ether here before it is forwarded to the owner.
+    receive() external payable virtual {
+        require(msg.sender == address(snt), "Unauthorized");
+    }
     /** 
      * @notice The owner of this contract can change the controller of the SNT token
      *  Please, be sure that the owner is a trusted agent or 0x0 address.
@@ -45,18 +50,25 @@ contract SNTController is TokenController, Owned {
      *  set to 0 in case you want to extract ether.
      */
     function claimTokens(address _token) public onlyOwner {
+        address payable recipient = owner;
         if (snt.controller() == address(this)) {
             snt.claimTokens(_token);
         }
         if (_token == address(0)) {
-            owner.transfer(address(this).balance);
+            uint256 amount = address(this).balance;
+            if (amount > 0) {
+                (bool success, ) = recipient.call{value: amount}("");
+                require(success, "Ether transfer failed");
+                emit ClaimedTokens(address(0), recipient, amount);
+            }
             return;
         }
 
         ERC20Token token = ERC20Token(_token);
         uint256 balance = token.balanceOf(address(this));
-        token.transfer(owner, balance);
-        emit ClaimedTokens(_token, owner, balance);
+        if (balance == 0) return;
+        require(token.transfer(recipient, balance), "Token recovery failed");
+        emit ClaimedTokens(_token, recipient, balance);
     }
 
     /**
@@ -73,7 +85,7 @@ contract SNTController is TokenController, Owned {
      * @notice register and authorizes transfer from token
      * @dev called by snt when a transfer is made
      */
-    function onTransfer(address, address, uint256) override external returns (bool) {
+    function onTransfer(address, address, uint256) override external pure returns (bool) {
         //Uncomment above line when using parameters
         //require(msg.sender == address(snt), "Unauthorized");
         return true;
@@ -83,7 +95,7 @@ contract SNTController is TokenController, Owned {
      * @notice register and authorizes approve from token
      * @dev called by snt when an approval is made
      */
-    function onApprove(address, address, uint256) override external returns (bool) {
+    function onApprove(address, address, uint256) override external pure returns (bool) {
         //Uncomment above line when using parameters
         //require(msg.sender == address(snt), "Unauthorized"); 
         return true;

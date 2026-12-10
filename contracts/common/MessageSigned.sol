@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
-pragma solidity >=0.6.0 <0.8.0;
+pragma solidity 0.9.0;
 
 /** 
  * @notice Uses ethereum signed messages
  */
 abstract contract MessageSigned {
+    // EIP-2 permits s values up to half the order of secp256k1.
+    uint256 private constant MAX_SIGNATURE_S = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0;
     
     /**
      * @notice recovers address who signed the message
@@ -45,16 +47,12 @@ abstract contract MessageSigned {
         // The signature format is a compact form of:
         //   {bytes32 r}{bytes32 s}{uint8 v}
         // Compact means, uint8 is not padded to 32 bytes.
-        assembly {
+        assembly ("memory-safe") {
             r := mload(add(_signature, 32))
             s := mload(add(_signature, 64))
-            // Here we are loading the last 32 bytes, including 31 bytes
-            // of 's'. There is no 'mload8' to do this.
-            //
-            // 'byte' is not working due to the Solidity parser, so lets
-            // use the second best option, 'and'
-            v := and(mload(add(_signature, 65)), 0xff)
+            v := byte(0, mload(add(_signature, 96)))
         }
+        require(uint256(s) <= MAX_SIGNATURE_S, "Bad signature s");
         if (v < 27) {
             v += 27;
         }
