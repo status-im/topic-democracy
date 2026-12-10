@@ -2,10 +2,14 @@
 pragma solidity 0.9.0;
 
 import {Test} from "forge-std/Test.sol";
+import {stdError} from "forge-std/StdError.sol";
+import {ERC1167} from "../../contracts/deploy/ERC1167.sol";
 import {Instance} from "../../contracts/deploy/Instance.sol";
 import {IInstance, InstanceStorage} from "../../contracts/deploy/IInstance.sol";
-import {InstanceFactory, TypedInstanceFactory} from "../../contracts/deploy/InstanceFactory.sol";
-import {GovernanceFixture, ProposalBase} from "./GovernanceFixture.sol";
+import {InstanceFactory} from "../../contracts/deploy/InstanceFactory.sol";
+import {GovernanceInstance} from "../../contracts/deploy/GovernanceInstance.sol";
+import {Delegation} from "../../contracts/democracy/delegation/Delegation.sol";
+import {GovernanceFixture, Proposal} from "./GovernanceFixture.sol";
 
 abstract contract InstanceFixtureState is InstanceStorage {
     uint256 public value;
@@ -66,7 +70,7 @@ contract InstanceTest is Test {
         bytes memory initCall = abi.encodeCall(initializer.configure, (41));
         address predicted = vm.computeCreateAddress(address(factory), vm.getNonce(address(factory)));
         vm.expectEmit(address(factory));
-        emit TypedInstanceFactory.InstanceCreated(IInstance(predicted));
+        emit InstanceFactory.InstanceCreated(IInstance(predicted));
         (bool created,) = address(factory).call(initCall);
         assertTrue(created);
         assertRuntime(predicted, address(implementation));
@@ -106,7 +110,7 @@ contract InstanceTest is Test {
         address second = factory.predictInstanceAddress(implementation, initializer, otherCall, salt);
         assertNotEq(predicted, second);
         vm.expectEmit(address(factory));
-        emit TypedInstanceFactory.DeterministicInstanceCreated(IInstance(predicted), implementation);
+        emit InstanceFactory.DeterministicInstanceCreated(IInstance(predicted), implementation);
         assertEq(address(factory.newInstance(implementation, initializer, initCall, salt)), predicted);
         assertEq(address(factory.newInstance(implementation, initializer, otherCall, salt)), second);
         assertRuntime(predicted, address(implementation));
@@ -155,10 +159,67 @@ contract InstanceTest is Test {
 }
 
 contract GovernanceInstanceTest is GovernanceFixture {
+    function testGenericInstanceCanUseTheUnifiedModelAsItsOwnInitializer() public {
+        IInstance model = delegationFactory.base();
+        bytes memory data = abi.encodeCall(Delegation.initialize, (delegation, payable(voter), defaultVoter));
+        Delegation child = Delegation(address(new Instance(model, model, data)));
+        assertEq(address(child.base()), address(model));
+        assertEq(child.controller(), voter);
+        assertEq(address(child.parentDelegation()), address(delegation));
+        assertEq(child.delegatedTo(address(0)), defaultVoter);
+    }
+
+    function testInitializationIsClosedOnBothImplementationsAndTheirClones() public {
+        Proposal ballot = _newProposal(SIMPLE, 112, 3);
+        Proposal model = Proposal(address(proposalFactory.base()));
+        assertEq(address(model.base()), address(0));
+        assertEq(address(ballot.base()), address(model));
+        bytes memory initializeBallot = abi.encodeCall(
+            Proposal.initialize, (token, delegation, keccak256("replacement"), 4, 130, 9, SIMPLE, payable(voter))
+        );
+        _expectClosed(address(model), initializeBallot);
+        _expectClosed(address(ballot), initializeBallot);
+        assertEq(ballot.blockStart(), 112);
+        assertEq(ballot.controller(), address(this));
+
+        bytes memory initializeDelegation = abi.encodeCall(Delegation.initialize, (delegation, payable(voter), voter));
+        _expectClosed(address(delegationFactory.base()), initializeDelegation);
+        _expectClosed(address(delegation), initializeDelegation);
+        assertEq(Delegation(address(delegation)).controller(), address(this));
+    }
+
+    function _expectClosed(address target, bytes memory data) private {
+        (bool ok, bytes memory reason) = target.call(data);
+        assertFalse(ok);
+        assertEq(reason, abi.encodeWithSelector(GovernanceInstance.InitializationClosed.selector));
+    }
+
+    function testInvalidScheduleRollsBackDeterministicCreation() public {
+        IInstance model = proposalFactory.base();
+        bytes memory data = abi.encodeCall(
+            Proposal.initialize, (token, delegation, bytes32(0), 1, type(uint256).max, 1, SIMPLE, payable(voter))
+        );
+        address predicted = proposalFactory.predictInstanceAddress(model, data, 7);
+        vm.expectRevert(stdError.arithmeticError);
+        proposalFactory.newInstance(model, data, 7);
+        assertEq(predicted.code.length, 0);
+    }
+
+    function testOnlyControllerCanSelectADeployedGovernanceImplementation() public {
+        IInstance selected = delegationFactory.base();
+        vm.prank(voter);
+        vm.expectRevert("Unauthorized");
+        delegationFactory.setImplementation(selected);
+        IInstance empty = IInstance(makeAddr("empty governance model"));
+        vm.expectRevert(abi.encodeWithSelector(ERC1167.MissingCode.selector, address(empty)));
+        delegationFactory.setImplementation(empty);
+        assertEq(address(delegationFactory.base()), address(selected));
+    }
+
     function testRetiredRegistrySelectorCannotCreateTypedInstance() public {
         IInstance fallbackInit = new FallbackInitializer();
-        delegationFactory.setImplementation(delegationFactory.base(), fallbackInit);
-        proposalFactory.setImplementation(proposalFactory.base(), fallbackInit);
+        delegationFactory.setImplementation(fallbackInit);
+        proposalFactory.setImplementation(fallbackInit);
         bytes memory callData = abi.encodeWithSignature(
             "updateBase(address,address,address,bool,bool)", address(1), address(2), address(0), false, false
         );
@@ -176,10 +237,10 @@ contract GovernanceInstanceTest is GovernanceFixture {
         address controller = makeAddr("controller");
         address firstBase = address(proposalFactory.base());
         vm.prank(creator);
-        ProposalBase first = _newProposal(SIMPLE, 112, 3);
-        ProposalBase nextBase = ProposalBase(deployCode("ProposalBase.sol:ProposalBase"));
-        proposalFactory.setImplementation(nextBase, proposalFactory.initializer());
-        ProposalBase second = ProposalBase(
+        Proposal first = _newProposal(SIMPLE, 112, 3);
+        Proposal nextBase = Proposal(deployCode("Proposal.sol:Proposal"));
+        proposalFactory.setImplementation(nextBase);
+        Proposal second = Proposal(
             address(
                 proposalFactory.createProposal(
                     token, delegation, keccak256("second"), 5, 114, 9, SIMPLE, payable(controller)

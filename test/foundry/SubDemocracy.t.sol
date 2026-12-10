@@ -2,14 +2,14 @@
 pragma solidity 0.9.0;
 
 import {Vm} from "forge-std/Vm.sol";
-import {GovernanceFixture, ProposalBase, MiniMeToken, Delegation} from "./GovernanceFixture.sol";
+import {GovernanceFixture, Proposal, MiniMeToken, IDelegation} from "./GovernanceFixture.sol";
 import {
     DemocracyFactory,
     DemocracyCore,
     SpawnedDemocracy,
     DelegationChoice
 } from "../../contracts/democracy/DemocracyFactory.sol";
-import {DelegationBase} from "../../contracts/democracy/delegation/DelegationBase.sol";
+import {Delegation} from "../../contracts/democracy/delegation/Delegation.sol";
 
 contract SubDemocracyTest is GovernanceFixture {
     DemocracyFactory private factory;
@@ -25,7 +25,7 @@ contract SubDemocracyTest is GovernanceFixture {
     }
 
     function _fresh() private pure returns (DelegationChoice memory) {
-        return DelegationChoice(Delegation(address(0)), true, address(0));
+        return DelegationChoice(IDelegation(address(0)), true, address(0));
     }
 
     function _spawn(
@@ -38,16 +38,16 @@ contract SubDemocracyTest is GovernanceFixture {
         return factory.spawn(parent, topic, votingToken, approval, veto, 0, SIMPLE, [uint256(3), 7, 12], MANIFEST);
     }
 
-    function _checkTrack(Delegation track, DelegationChoice memory choice, address democracy) private view {
+    function _checkTrack(IDelegation track, DelegationChoice memory choice, address democracy) private view {
         if (choice.specialize) {
-            DelegationBase specialized = DelegationBase(address(track));
+            Delegation specialized = Delegation(address(track));
             assertTrue(address(track) != address(choice.source));
             assertEq(address(specialized.parentDelegation()), address(choice.source));
             assertEq(specialized.controller(), democracy);
             assertEq(specialized.delegatedTo(address(0)), choice.defaultDelegate);
         } else {
             assertEq(address(track), address(choice.source));
-            assertEq(DelegationBase(address(track)).controller(), address(origin));
+            assertEq(Delegation(address(track)).controller(), address(origin));
         }
     }
 
@@ -79,7 +79,7 @@ contract SubDemocracyTest is GovernanceFixture {
     function testGrandchildUsesIndependentTokenAndMayReuseAnUnrelatedDelegation() public {
         SpawnedDemocracy sibling = _spawn(origin, 0, token, _fresh(), _fresh());
         SpawnedDemocracy child = _spawn(origin, 0, token, _fresh(), _fresh());
-        Delegation siblingTrack = sibling.topicInfo(0).vetoDelegation;
+        IDelegation siblingTrack = sibling.topicInfo(0).vetoDelegation;
         MiniMeToken other = MiniMeToken(
             payable(deployCode(
                     "MiniMeToken.sol:MiniMeToken",
@@ -96,13 +96,13 @@ contract SubDemocracyTest is GovernanceFixture {
         sibling.setToken(other);
         vm.prank(address(grandchild));
         vm.expectRevert("Unauthorized");
-        DelegationBase(address(siblingTrack)).setDefaultDelegate(voter);
+        Delegation(address(siblingTrack)).setDefaultDelegate(voter);
     }
 
     function testLocalResetFollowsParentAtEachSnapshotIncludingDefault() public {
         DelegationChoice memory inheritApproval = DelegationChoice(delegation, true, address(0));
         SpawnedDemocracy child = _spawn(origin, 0, token, inheritApproval, _fresh());
-        DelegationBase local = DelegationBase(address(child.topicInfo(0).approveDelegation));
+        Delegation local = Delegation(address(child.topicInfo(0).approveDelegation));
         assertEq(local.delegatedTo(address(0)), defaultVoter);
         _delegate(voter, delegate);
         vm.roll(101);
@@ -129,11 +129,11 @@ contract SubDemocracyTest is GovernanceFixture {
 
     function testInvalidSourcesTokensAndTopicsRevert() public {
         vm.expectRevert();
-        _spawn(origin, 0, token, DelegationChoice(Delegation(voter), false, address(0)), _fresh());
+        _spawn(origin, 0, token, DelegationChoice(IDelegation(voter), false, address(0)), _fresh());
         vm.expectRevert("Invalid reuse");
         _spawn(origin, 0, token, DelegationChoice(delegation, false, delegate), _fresh());
         vm.expectRevert("Invalid reuse");
-        _spawn(origin, 0, token, DelegationChoice(Delegation(address(0)), false, address(0)), _fresh());
+        _spawn(origin, 0, token, DelegationChoice(IDelegation(address(0)), false, address(0)), _fresh());
         vm.expectRevert();
         _spawn(origin, 0, MiniMeToken(payable(address(delegation))), _fresh(), _fresh());
         vm.expectRevert("Invalid parent topic");
@@ -202,8 +202,8 @@ contract SubDemocracyTest is GovernanceFixture {
         assertEq(created.topics[0], keccak256("ProposalCreated(address,address,bytes32,bytes32)"));
         assertEq(created.topics[3], bytes32(0));
         assertEq(abi.decode(created.data, (bytes32)), MANIFEST);
-        ProposalBase approval = ProposalBase(address(uint160(uint256(created.topics[1]))));
-        ProposalBase veto = ProposalBase(address(uint160(uint256(created.topics[2]))));
+        Proposal approval = Proposal(address(uint160(uint256(created.topics[1]))));
+        Proposal veto = Proposal(address(uint160(uint256(created.topics[2]))));
         (address destination, bytes memory action) = child.proposalAction(address(approval));
         assertEq(destination, address(token));
         assertEq(action, data);
