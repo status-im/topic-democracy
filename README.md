@@ -160,6 +160,31 @@ npm test
 
 ### Local deployment
 
+#### Instance deployment and factory upgrades
+
+Each new proposal, delegation, and democracy uses the canonical 45-byte ERC-1167 runtime. The forwarding address is embedded in the bytecode at offsets 10 through 29. Wallets and explorers can inspect it directly. Solidity's native `new` and `new Instance{salt: …}` handle creation. [ERC-1167](https://eips.ethereum.org/EIPS/eip-1167) · [EIP-1014 CREATE2](https://eips.ethereum.org/EIPS/eip-1014)
+
+OpenZeppelin Contracts 5.6.1 declares a Solidity 0.8.x pragma for its Clones library. This project keeps Solidity 0.9.0 and assembles the standard runtime in one shared constructor helper. [OpenZeppelin Clones source](https://github.com/OpenZeppelin/openzeppelin-contracts/blob/v5.6.1/contracts/proxy/Clones.sol) · [ERC-1167 helper](contracts/deploy/ERC1167.sol)
+
+Proposal and delegation initializers run once in the constructor, in the new instance’s storage context. The constructor checks for code at the configured targets and propagates initialization errors. Their models retain the slot-zero `base()` getter through `InstanceStorage`. Solidity callers can import the storage-free `IInstance` interface. Plain democracy clones use the same runtime and their factory initializes them in the creation transaction. [Instance constructor](contracts/deploy/Instance.sol) · [OpenZeppelin clone deployment guidance](https://docs.openzeppelin.com/contracts/5.x/api/proxy#Clones)
+
+Deploy new proposal and delegation factories with `(implementation, initializer)`. The controller calls `setImplementation(implementation, initializer)` to select the pair for future default instances. Existing instances continue using their original implementation. Integrations using the former prototype, extension, emergency, or upgrade-approval methods must migrate. Consumers of the old `InstanceAbstract` Solidity type can use `IInstance` for calls or inherit `InstanceStorage` when sharing the proposal/delegation model layout.
+
+For deterministic deployment, call `predictInstanceAddress(implementation, initializer, data, salt)` on the **deploying factory**. The address commits to the factory, salt, and full creation bytecode including all constructor arguments. This version has different creation bytecode, so recalculate pending predictions before funding a counterfactual address. Default factories emit `InstanceCreated`. The permissionless `newInstance` path accepts caller-selected models and emits `DeterministicInstanceCreated`.
+
+The table compares median factory-call gas across the same four Foundry suites with Solidity 0.9.0 and the repository's Cancun optimizer settings.
+
+| Deployment | Previous factory (`d013bf7`) | ERC-1167 factory |
+| --- | ---: | ---: |
+| Root delegation | 156,884 | 100,089 |
+| Delegation with controller and default | 226,165 | 169,392 |
+| Proposal | 358,016 | 301,249 |
+| Deterministic instance | 243,429 | 187,364 |
+
+Reproduce with `forge test --match-path 'test/foundry/{Delegation,ProposalLifecycle,Democracy,SubDemocracy}.t.sol' --gas-report`.
+
+#### Deploy to Anvil
+
 Start `anvil --hardfork cancun --chain-id 31337` in one terminal. Run `npm run deploy:local` in another. Set `ANVIL_RPC_URL` to use a different local port. The script deploys the token and governance factories, hands the token to the test mint controller, and writes the verified contract addresses to `deployments/31337.json`. The local root topic uses simple majority, zero stake, and start, voting and tabulation delays of 3, 7 and 12 blocks. [Deployment script](script/DeployLocal.s.sol)
 
 ### Action execution

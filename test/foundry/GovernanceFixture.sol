@@ -45,7 +45,7 @@ abstract contract GovernanceFixture is Test {
         address delegationInit = deployCode("DelegationInit.sol:DelegationInit");
         delegationFactory = DelegationFactory(
             deployCode(
-                "DelegationFactory.sol:DelegationFactory", abi.encode(delegationBase, delegationInit, address(0))
+                "DelegationFactory.sol:DelegationFactory", abi.encode(delegationBase, delegationInit)
             )
         );
         delegation = delegationFactory.createDelegation(Delegation(address(0)), address(this), defaultVoter);
@@ -53,7 +53,7 @@ abstract contract GovernanceFixture is Test {
         address proposalBase = deployCode("ProposalBase.sol:ProposalBase");
         address proposalInit = deployCode("ProposalInit.sol:ProposalInit");
         proposalFactory = ProposalFactory(
-            deployCode("ProposalFactory.sol:ProposalFactory", abi.encode(proposalBase, proposalInit, address(0)))
+            deployCode("ProposalFactory.sol:ProposalFactory", abi.encode(proposalBase, proposalInit))
         );
     }
 

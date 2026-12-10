@@ -2,6 +2,7 @@
 pragma solidity 0.9.0;
 
 import {DemocracyCore, MiniMeToken, DelegationFactory, ProposalFactory, Delegation, Proposal} from "./Democracy.sol";
+import {MinimalProxy} from "../deploy/ERC1167.sol";
 
 struct DelegationChoice {
     Delegation source;
@@ -101,15 +102,7 @@ contract DemocracyFactory {
         } else {
             require(address(parent.topicInfo(parentTopic).approveDelegation) != address(0), "Invalid parent topic");
         }
-        // Standard ERC-1167 creation prefix and forwarding runtime, with a fixed implementation.
-        bytes memory code = abi.encodePacked(
-            hex"3d602d80600a3d3981f3",
-            hex"363d3d373d3d3d363d73",
-            address(implementation),
-            hex"5af43d82803e903d91602b57fd5bf3"
-        );
-        assembly ("memory-safe") { democracy := create(0, add(code, 32), mload(code)) }
-        require(address(democracy) != address(0), "Creation failed");
+        democracy = SpawnedDemocracy(address(new MinimalProxy(address(implementation))));
         democracy.initialize(token, approval, veto, stake, quorum, periods);
         emit DemocracySpawned(address(democracy), address(parent), parentTopic, manifestHash);
     }
