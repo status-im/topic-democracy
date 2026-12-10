@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { parseEventLogs } from 'viem';
+import { keccak256, parseEventLogs } from 'viem';
 import type { Address } from 'viem';
 import { ballot } from '../../utils/signedVote.ts';
 import { useGovernance } from '../governance.tsx';
@@ -7,6 +7,8 @@ import { track } from './contracts.ts';
 import { uint, useAction } from './common.tsx';
 import { leafFor, makeFile, mergeBallots, readBallotFile, treeFor } from './ballotFiles.ts';
 import type { SignedBallot } from './ballotFiles.ts';
+import { findBallotReceipt, packedAbi, packBallots } from './packedInbox.ts';
+import { PackedTally } from './PackedTally.tsx';
 
 function download(name: string, contents: unknown) {
   const url = URL.createObjectURL(new Blob([JSON.stringify(contents, null, 2)], { type: 'application/json' }));
@@ -15,7 +17,10 @@ function download(name: string, contents: unknown) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function BallotExchange({ proposal, voting, tabulating, verified }: { proposal: Address; voting: boolean; tabulating: boolean; verified: boolean }) {
+export function BallotExchange({ proposal, voting, tabulating, verified, mode, canCount }: {
+  proposal: Address; voting: boolean; tabulating: boolean; verified: boolean;
+  mode?: { enrollmentRequired: boolean; proofEnabled: boolean }; canCount: boolean
+}) {
   const { account, chainId, client, sign, transact } = useGovernance();
   const [votes, setVotes] = useState<SignedBallot[]>([]);
   const [choice, setChoice] = useState<1 | 2>(2);
@@ -50,14 +55,31 @@ export function BallotExchange({ proposal, voting, tabulating, verified }: { pro
     setVotes(merged); setPosition(suggested);
     return `${merged.length} verified ballot${merged.length === 1 ? '' : 's'} in this batch.`;
   }
-  async function publish() {
+  async function publish(items = votes) {
     if (!tree || !verified || !voting) throw Error('Import ballots during voting.');
+    if (mode) {
+      const records = packBallots(items);
+      const receipt = await transact({ address: proposal, abi: packedAbi, functionName: 'submitBallots', args: [records] });
+      const event = parseEventLogs({ logs: receipt.logs, abi: packedAbi, eventName: 'BallotBatch' })
+        .find(e => e.address.toLowerCase() === proposal.toLowerCase() && e.args.bodyHash === keccak256(records) && e.args.records === records);
+      if (!event) throw Error('The receipt did not contain the expected ballots.');
+      const pos = event.args.batch.toString();
+      setPosition(items.length === votes.length ? pos : ''); download(prefix + '-inbox-' + pos + '.json', makeFile(chainId, proposal, items, pos));
+      return `Published ${items.length} ${items.length === 1 ? 'ballot' : 'ballots'} in inbox batch ${pos}.`;
+    }
     const receipt = await transact({ address: proposal, abi: track, functionName: 'voteSigned', args: [tree.root] });
     const event = parseEventLogs({ logs: receipt.logs, abi: track, eventName: 'VoteSignatures' }).find(e => e.address.toLowerCase() === proposal.toLowerCase() && e.args.merkleTree === tree.root);
     if (!event) throw Error('Transaction confirmed. Resolve its root position from the receipt.');
     const pos = event.args.position.toString();
     setPosition(pos); download(prefix + '-batch-' + pos + '.json', makeFile(chainId, proposal, votes, pos));
     return `Ballot root published at position ${pos}. The downloaded batch contains all proof inputs.`;
+  }
+  async function checkReceipt() {
+    const index = position.trim() === '' ? undefined : uint(position, 'inbox batch');
+    const { match, asOf } = await findBallotReceipt(client, proposal, votes[selected], index);
+    if (match) return `Ballot confirmed in batch ${match.batch}, record ${match.record}, at block ${asOf}.`;
+    return `Ballot absent from ${index === undefined ? 'the published inbox' : 'batch ' + index} through block ${asOf}.` +
+      (voting ? ' Anyone can publish this signed ballot before voting closes.' : '');
   }
   async function reveal() {
     if (!tree || !verified || !tabulating || !votes[selected]) throw Error('Choose a committed ballot during tabulation.');
@@ -75,16 +97,20 @@ export function BallotExchange({ proposal, voting, tabulating, verified }: { pro
     </fieldset>
     <fieldset disabled={task.busy}><legend>Collect and publish</legend>
       <label>Import ballot files<input type="file" multiple accept=".json,application/json" onChange={e => { const files = Array.from(e.target.files ?? []); e.target.value = ''; void task.run(() => load(files)); }} /></label>
-      {tree && <><p>{votes.length} distinct ballots</p><p>Batch root <code>{tree.root}</code></p>
+      {tree && <><p>{votes.length} distinct ballots</p><p>{mode ? 'Inbox batch hash' : 'Batch root'} <code>{mode ? keccak256(packBallots(votes)) : tree.root}</code></p>
         <button type="button" onClick={() => download(prefix + '-batch.json', makeFile(chainId, proposal, votes, position))}>Export batch</button>
         <button type="button" onClick={() => { setVotes([]); setPosition(''); setSelected(0); }}>Clear batch</button></>}
-      <button type="button" disabled={locked || !voting || !tree} onClick={() => void task.run(publish)}>Publish ballot root</button>
+      <button type="button" disabled={locked || !voting || !tree} onClick={() => void task.run(publish)}>{mode ? 'Publish ballots to inbox' : 'Publish ballot root'}</button>
     </fieldset>
-    {tree && <fieldset disabled={task.busy}><legend>Reveal a committed ballot</legend>
-      <label>On-chain root position<input value={position} onChange={e => setPosition(e.target.value)} inputMode="numeric" /></label>
-      <label>Ballot to reveal<select value={selected} onChange={e => setSelected(Number(e.target.value))}>{votes.map((v, i) => <option key={v.signature + v.voter} value={i}>{v.voter} · {v.choice === 2 ? 'Approve' : 'Reject'}</option>)}</select></label>
-      <button type="button" disabled={locked || !tabulating || position === ''} onClick={() => void task.run(reveal)}>Reveal selected ballot</button>
+    {tree && <fieldset disabled={task.busy}><legend>{mode ? 'Check inbox receipt' : 'Reveal a committed ballot'}</legend>
+      <label>{mode ? 'Inbox batch position (optional)' : 'On-chain root position'}<input value={position} onChange={e => setPosition(e.target.value)} inputMode="numeric" placeholder={mode ? 'Search all published batches' : undefined} /></label>
+      <label>{mode ? 'Signed ballot' : 'Ballot to reveal'}<select value={selected} onChange={e => setSelected(Number(e.target.value))}>{votes.map((v, i) => <option key={v.signature + v.voter} value={i}>{v.voter} · {v.choice === 2 ? 'Approve' : 'Reject'}</option>)}</select></label>
+      {mode ? <><button type="button" onClick={() => void task.run(checkReceipt)}>Check ballot inclusion</button>
+        {votes.length > 1 && <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => publish([votes[selected]]))}>Publish selected ballot</button>}</> :
+        <button type="button" disabled={locked || !tabulating || position === ''} onClick={() => void task.run(reveal)}>Reveal selected ballot</button>}
     </fieldset>}
     {task.notice}
+    {mode && <PackedTally proposal={proposal} voting={voting} verified={verified} canCount={canCount}
+      enrollment={mode.enrollmentRequired} proofEnabled={mode.proofEnabled} />}
   </details>;
 }

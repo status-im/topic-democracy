@@ -3,11 +3,17 @@ pragma solidity 0.9.0;
 
 import {DemocracyCore, MiniMeToken, DelegationFactory, ProposalFactory, IDelegation, IProposal} from "./Democracy.sol";
 import {MinimalProxy} from "../deploy/ERC1167.sol";
+import {ERC20Token} from "../token/ERC20Token.sol";
 
 struct DelegationChoice {
     IDelegation source;
     bool specialize;
     address defaultDelegate;
+}
+
+struct SpawnPolicy {
+    ERC20Token bondAsset;
+    ProposalFactory proposalFactory;
 }
 
 /// @dev The factory creates and initializes each ERC-1167 clone in the same transaction.
@@ -30,17 +36,44 @@ contract SpawnedDemocracy is DemocracyCore {
         IProposal.QuorumType quorum,
         uint256[3] calldata periods
     ) external {
+        _initialize(votingToken, approval, veto, stake, quorum, periods, SpawnPolicy(ERC20Token(address(0)), proposalsFactory));
+    }
+
+    function initializeWithPolicy(
+        MiniMeToken votingToken,
+        DelegationChoice calldata approval,
+        DelegationChoice calldata veto,
+        uint256 stake,
+        IProposal.QuorumType quorum,
+        uint256[3] calldata periods,
+        SpawnPolicy calldata policy
+    ) external {
+        _initialize(votingToken, approval, veto, stake, quorum, periods, policy);
+    }
+
+    function _initialize(
+        MiniMeToken votingToken,
+        DelegationChoice calldata approval,
+        DelegationChoice calldata veto,
+        uint256 stake,
+        IProposal.QuorumType quorum,
+        uint256[3] calldata periods,
+        SpawnPolicy memory policy
+    ) private {
         require(msg.sender == factory && address(token) == address(0), "Unauthorized");
         require(periods[1] != 0, "Missing voting period");
         votingToken.balanceOfAt(address(this), block.number);
         token = votingToken;
+        if (address(policy.bondAsset) != address(0)) _configureBondAsset(policy.bondAsset);
+        ProposalFactory selectedFactory = address(policy.proposalFactory) == address(0) ? proposalsFactory : policy.proposalFactory;
+        require(address(selectedFactory).code.length != 0, "Invalid proposal factory");
         _registerWeightRequirements(stake, quorum);
         delegationFactory = delegations;
         topics[bytes32(0)] = Topic(
             bytes32(0),
             _resolve(approval),
             _resolve(veto),
-            proposalsFactory,
+            selectedFactory,
             stake,
             quorum,
             periods[0],
@@ -88,6 +121,32 @@ contract DemocracyFactory {
         uint256[3] calldata periods,
         bytes32 manifestHash
     ) external returns (SpawnedDemocracy democracy) {
+        democracy = _create(parent, parentTopic, manifestHash);
+        democracy.initialize(token, approval, veto, stake, quorum, periods);
+        emit DemocracySpawned(address(democracy), address(parent), parentTopic, manifestHash);
+    }
+
+    /// @notice Spawn with an independent bond asset and an optional tally factory for the root topic.
+    function spawnWithPolicy(
+        DemocracyCore parent,
+        bytes32 parentTopic,
+        MiniMeToken token,
+        DelegationChoice calldata approval,
+        DelegationChoice calldata veto,
+        uint256 stake,
+        IProposal.QuorumType quorum,
+        uint256[3] calldata periods,
+        bytes32 manifestHash,
+        SpawnPolicy calldata policy
+    ) external returns (SpawnedDemocracy democracy) {
+        democracy = _create(parent, parentTopic, manifestHash);
+        democracy.initializeWithPolicy(token, approval, veto, stake, quorum, periods, policy);
+        emit DemocracySpawned(address(democracy), address(parent), parentTopic, manifestHash);
+    }
+
+    function _create(DemocracyCore parent, bytes32 parentTopic, bytes32 manifestHash)
+        private returns (SpawnedDemocracy democracy)
+    {
         if (manifestHash == bytes32(0)) {
             require(
                 block.chainid == 31337 && msg.sender == deployer && address(parent) == address(0)
@@ -102,7 +161,5 @@ contract DemocracyFactory {
             require(address(parent.topicInfo(parentTopic).approveDelegation) != address(0), "Invalid parent topic");
         }
         democracy = SpawnedDemocracy(address(new MinimalProxy(address(implementation))));
-        democracy.initialize(token, approval, veto, stake, quorum, periods);
-        emit DemocracySpawned(address(democracy), address(parent), parentTopic, manifestHash);
     }
 }

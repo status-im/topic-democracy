@@ -48,8 +48,12 @@ npm-debug.log
 /cache/
 /broadcast/
 /deployments/
+/prover/target/
+/prover/methods/guest/target/
 
 # other
 .vs/
 bin/
+!/prover/host/src/bin/
+!/prover/methods/guest/src/bin/
 .trash/

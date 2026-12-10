@@ -1,20 +1,41 @@
-import { useState } from 'react';
-import { encodeFunctionData, encodePacked, keccak256, parseEventLogs, sha256, zeroHash } from 'viem';
-import type { Address, Hex } from 'viem';
+import { useEffect, useState } from 'react';
+import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, encodeFunctionData, encodePacked, keccak256, parseEventLogs, sha256, zeroAddress, zeroHash } from 'viem';
+import type { Address, Hex, PublicClient } from 'viem';
 import { encodeManifest, digestForCid } from '../../storage/manifest.ts';
 import type { Manifest } from '../../storage/manifest.ts';
 import { useGovernance } from '../governance.tsx';
 import { address, field, hex, MetadataFields, PeriodFields, publishOrImport, readPolicy, uint, useAction, useVotingToken, WalletPrompt } from './common.tsx';
 import type { TopicProps } from './common.tsx';
 import { governance, tokenAbi } from './contracts.ts';
+import { useERC20Weight } from './useERC20Weight.ts';
 
-type Review = { manifest: Manifest; cid: string; topicManifest?: Manifest; topicCid: string; token: Address;
+type Review = { manifest: Manifest; cid: string; topicManifest?: Manifest; topicCid: string; bond: Address; guarded: boolean;
   destination: Address; data: Hex; start?: bigint; needsAllowance: boolean; allowance: bigint; account?: Address };
 
+async function readBond(client: PublicClient, democracy: Address) {
+  const contract = { abi: governance, address: democracy };
+  try {
+    return { bond: await client.readContract({ ...contract, functionName: 'bondAsset' }), guarded: true };
+  } catch (e) {
+    const missing = e instanceof BaseError && e.walk(cause => cause instanceof ContractFunctionZeroDataError
+      || cause instanceof ContractFunctionRevertedError && (!cause.raw || cause.raw === '0x'));
+    if (!missing) throw e;
+    return { bond: await client.readContract({ ...contract, functionName: 'token' }), guarded: false };
+  }
+}
+
 export function ProposalForm({ democracy, topic }: TopicProps) {
-  const { account, addresses, client, chainId, storage, topics, transact } = useGovernance();
+  const { account, addresses, client, chainId, currentBlockHash, storage, topics, transact } = useGovernance();
   const { token: votingToken } = useVotingToken(democracy.address);
   const nativeETH = !!votingToken && votingToken.toLowerCase() === addresses.NativeETHWeight?.toLowerCase();
+  const erc20Layout = useERC20Weight(votingToken);
+  const [bondConfig, setBondConfig] = useState<Awaited<ReturnType<typeof readBond>>>();
+  useEffect(() => { setBondConfig(undefined); }, [client, democracy.address]);
+  useEffect(() => {
+    let active = true;
+    void readBond(client, democracy.address).then(result => { if (active) setBondConfig(result); }, () => {});
+    return () => { active = false; };
+  }, [client, democracy.address, currentBlockHash]);
   const [mode, setMode] = useState('topic');
   const [review, setReview] = useState<Review>();
   const [created, setCreated] = useState<Address>();
@@ -29,6 +50,8 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     if (mode === 'advanced') {
       destination = address(field(form, 'destination'), 'destination');
       data = hex(field(form, 'calldata'), 'calldata');
+    } else if (mode === 'bond') {
+      data = encodeFunctionData({ abi: governance, functionName: 'setBondAsset', args: [address(field(form, 'bondAsset') || zeroAddress, 'bond asset', true)] });
     } else if (mode === 'allowance') {
       data = encodeFunctionData({ abi: governance, functionName: 'changeTopicAllowance', args: [
         hex(field(form, 'targetTopic'), 'topic', 32), [address(field(form, 'destination'), 'permission destination', true)],
@@ -39,46 +62,53 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
       const parent = hex(field(form, 'parent'), 'parent topic', 32);
       const id = keccak256(encodePacked(['bytes32','string'], [parent, label]));
       const policy = readPolicy(form);
+      const proposalFactory = address(field(form, 'proposalFactory') || topic.proposalFactory, 'proposal factory');
       const dests: Address[] = [], sigs: Hex[] = [];
       if (field(form, 'destination') || field(form, 'selector')) {
         dests.push(address(field(form, 'destination'), 'permission destination', true));
         sigs.push(hex(field(form, 'selector'), 'selector', 4));
       }
       topicManifest = { version: 1, kind: 'topic', chainId, title: label, description: field(form, 'topicDescription'),
-        context: { democracy: democracy.address, topic: id, parent, proposalFactory: topic.proposalFactory, policy, destinations: dests, selectors: sigs } };
+        context: { democracy: democracy.address, topic: id, parent, proposalFactory, policy, destinations: dests, selectors: sigs } };
       const digest = topicCid ? digestForCid(topicCid) : sha256(encodeManifest(topicManifest));
       data = encodeFunctionData({ abi: governance, functionName: 'addTopicWithManifest', args: [
-        id, topic.proposalFactory, parent, BigInt(policy.stake), policy.quorum,
+        id, proposalFactory, parent, BigInt(policy.stake), policy.quorum,
         [BigInt(policy.startDelay), BigInt(policy.votingDelay), BigInt(policy.tabulationDelay)], dests, sigs, digest
       ] });
     }
-    const [allowed, token] = await Promise.all([
+    const [allowed, { bond, guarded }] = await Promise.all([
       client.readContract({ abi: governance, address: democracy.address, functionName: 'isTopicAllowed', args: [topic.id, destination, data] }),
-      client.readContract({ abi: governance, address: democracy.address, functionName: 'token' })
+      readBond(client, democracy.address)
     ]);
     if (!allowed) throw Error('This topic does not have permission to call that destination and selector.');
     await client.call({ account: democracy.address, to: destination, data });
-    const allowance = topic.stake && account ? await client.readContract({ abi: tokenAbi, address: token, functionName: 'allowance', args: [account, democracy.address] }) : 0n;
+    const allowance = topic.stake && account ? await client.readContract({ abi: tokenAbi, address: bond, functionName: 'allowance', args: [account, democracy.address] }) : 0n;
     const fixedStart = field(form, 'start');
     const start = fixedStart ? uint(fixedStart, 'voting start', 1n) : undefined;
     if (start !== undefined && start < await client.getBlockNumber() + topic.startDelay + 1n) throw Error('Choose a later voting start block.');
     setReview({ manifest: { version: 1, kind: 'proposal', chainId, title: field(form, 'title'), description: field(form, 'description'),
       context: { democracy: democracy.address }, action: { topic: topic.id, destination, data } },
-      cid: field(form, 'cid'), topicManifest, topicCid, token, destination, data, start, needsAllowance: allowance < topic.stake, allowance, account });
+      cid: field(form, 'cid'), topicManifest, topicCid, bond, guarded, destination, data, start, needsAllowance: allowance < topic.stake, allowance, account });
   }
   async function approveStake(r: Review) {
     if (!account || r.account !== account) throw Error('Review again with the connected wallet.');
     const desired = r.allowance > 0n ? 0n : topic.stake;
-    await transact({ address: r.token, abi: tokenAbi, functionName: 'approve', args: [democracy.address, desired] });
-    setReview({ ...r, allowance: desired, needsAllowance: desired < topic.stake });
+    if ((await readBond(client, democracy.address)).bond !== r.bond) throw Error('The proposal bond asset changed. Review the proposal again.');
+    await transact({ address: r.bond, abi: tokenAbi, functionName: 'approve', args: [democracy.address, desired] });
+    const allowance = await client.readContract({ address: r.bond, abi: tokenAbi, functionName: 'allowance', args: [account, democracy.address] });
+    if (allowance !== desired) throw Error('The bond token did not set the requested allowance. Review the proposal again.');
+    setReview({ ...r, allowance, needsAllowance: allowance < topic.stake });
     return desired ? 'Stake allowance confirmed.' : 'Previous allowance cleared.';
   }
   async function submit(r: Review) {
     if (r.topicManifest) await publishOrImport(storage, r.topicManifest, r.topicCid);
     const ref = await publishOrImport(storage, r.manifest, r.cid);
     const start = r.start ?? await client.getBlockNumber({ cacheTime: 0 }) + topic.startDelay + 4n;
-    const receipt = await transact({ address: democracy.address, abi: governance, functionName: 'newProposalWithManifest',
-      args: [topic.id, r.destination, r.data, start, ref.digest] });
+    const call = { address: democracy.address, abi: governance };
+    const args = [topic.id, r.destination, r.data, start, ref.digest] as const;
+    const receipt = r.guarded && topic.stake > 0n
+      ? await transact({ ...call, functionName: 'newProposalWithBond', args: [...args, r.bond] })
+      : await transact({ ...call, functionName: 'newProposalWithManifest', args });
     const event = parseEventLogs({ abi: governance, logs: receipt.logs, eventName: 'ProposalCreated' }).find(e => e.address.toLowerCase() === democracy.address.toLowerCase());
     setCreated(event?.args.approval); setReview(undefined);
     return 'Proposal created.';
@@ -88,17 +118,20 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
       <fieldset disabled={task.busy}>
         <MetadataFields noun="Proposal" />
         <label>Action<select aria-label="Action" value={mode} onChange={e => setMode(e.target.value)}>
-          <option value="topic">Add topic</option><option value="allowance" disabled={!children.some(t => t.id !== zeroHash)}>Change topic permission</option><option value="advanced">Advanced calldata</option>
+          <option value="topic">Add topic</option><option value="allowance" disabled={!children.some(t => t.id !== zeroHash)}>Change topic permission</option>
+          {bondConfig?.guarded && <option value="bond">Change proposal bond asset</option>}<option value="advanced">Advanced calldata</option>
         </select></label>
         {mode === 'topic' && <>
           <label>New topic name<input name="topicTitle" required maxLength={160} /></label>
           <label>Topic description<textarea name="topicDescription" rows={2} /></label>
           <label>Parent topic<select name="parent" defaultValue={topic.id}>{children.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}</select></label>
-          <PeriodFields topic={topic} nativeETH={nativeETH} />
+          <PeriodFields topic={topic} nativeETH={nativeETH} proofWeight={!!erc20Layout} separateBond={!!bondConfig && bondConfig.bond !== votingToken} />
           <details><summary>Initial permission and pinned topic manifest</summary><PermissionFields />
+            <label>Proposal factory address<input name="proposalFactory" defaultValue={topic.proposalFactory} required spellCheck={false} /></label>
             <label>Pinned topic CID<input name="topicCid" spellCheck={false} /></label>
           </details>
         </>}
+        {mode === 'bond' && <label>New ERC-20 proposal bond address<input name="bondAsset" spellCheck={false} placeholder="Leave empty to use the voting asset" /></label>}
         {mode === 'allowance' && <>
           <label>Target topic<select name="targetTopic" required>{children.filter(t => t.id !== zeroHash).map(t => <option key={t.id} value={t.id}>{t.title}</option>)}</select></label>
           <PermissionFields required /><label>Permission<select aria-label="Permission" name="allowed"><option value="true">Allow</option><option value="false">Revoke</option></select></label>
@@ -112,7 +145,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     {review && <div className="review"><h3>Proposal review</h3>
       <dl><dt>Destination</dt><dd>{review.destination}</dd><dt>Function selector</dt><dd>{review.data.length >= 10 ? review.data.slice(0, 10) : 'No selector'}</dd>
         <dt>Permission</dt><dd>Allowed by {topic.title}</dd><dt>Action simulation</dt><dd>Successful from the democracy address</dd>
-        <dt>Stake</dt><dd>{String(topic.stake)} base units of {review.token}</dd><dt>Voting starts</dt><dd>{review.start?.toString() ?? `Current block + ${topic.startDelay + 4n} at submission`}</dd></dl>
+        <dt>Stake</dt><dd>{String(topic.stake)} base units of {review.bond}</dd><dt>Voting starts</dt><dd>{review.start?.toString() ?? `Current block + ${topic.startDelay + 4n} at submission`}</dd></dl>
       <details><summary>Exact calldata</summary><code>{review.data}</code></details>
       <WalletPrompt />{account && account !== review.account && <p>Review again with the connected account.</p>}
       {review.needsAllowance ? <button type="button" disabled={task.busy || !account || account !== review.account} onClick={() => void task.run(() => approveStake(review))}>{review.allowance ? 'Clear previous stake allowance' : 'Approve stake allowance'}</button> :

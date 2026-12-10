@@ -20,6 +20,7 @@
     "typecheck": "tsc --noEmit",
     "test:integration": "forge build && node --test test/integration/*.test.ts",
     "storage:serve": "node storage/server.ts",
+    "test:prover": "forge build && node --test prover/tests/*.test.ts",
     "test:storage": "node --test test/storage/*.test.ts",
     "test:dashboard": "node --test test/dashboard/*.test.ts test/actions/*.test.ts",
     "test:browser": "npm run build:ui && node --test test/browser/*.test.ts"

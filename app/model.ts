@@ -11,7 +11,7 @@ export interface DemocracyItem extends RecordMetadata {
   address: Address;
   parent: Address;
   parentTopic: Hex;
-  launch?: { token: Address; approval: TrustChoice; veto: TrustChoice };
+  launch?: { token: Address; approval: TrustChoice; veto: TrustChoice; bondAsset?: Address; proposalFactory?: Address };
 }
 export interface TrustChoice { source: Address; specialize: boolean; defaultDelegate: Address }
 export interface TopicItem extends RecordMetadata {
@@ -46,4 +46,4 @@ export function shorten(value: string) {
   return value.slice(0, 6) + '…' + value.slice(-4);
 }
 export function same(a: string, b: string) { return a.toLowerCase() === b.toLowerCase(); }
-export const outcomes = ['Executed', 'Rejected', 'Vetoed', 'Permission revoked'];
+export const outcomes = ['Executed', 'Rejected', 'Vetoed', 'Permission revoked', 'Cancelled with unfinished tally'];

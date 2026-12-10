@@ -1,23 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity 0.9.0;
 
-import {ERC20Token} from "../token/ERC20Token.sol";
 import {MiniMeToken} from "../token/MiniMeToken.sol";
 import {IDelegation} from "./delegation/IDelegation.sol";
 import {DelegationFactory} from "./delegation/DelegationFactory.sol";
 import {IProposal} from "./proposal/IProposal.sol";
 import {ProposalFactory} from "./proposal/ProposalFactory.sol";
 import {WeightRequirements} from "./WeightRequirements.sol";
+import {ProposalBond} from "./ProposalBond.sol";
+import {ERC20Token} from "../token/ERC20Token.sol";
+
+interface IPackedRecovery {
+    function packedTabulationEnd() external view returns (uint256);
+}
 
 /**
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
  */
 abstract contract DemocracyCore {
-    enum Settlement { Executed, Rejected, Vetoed, PermissionRevoked }
+    enum Settlement { Executed, Rejected, Vetoed, PermissionRevoked, CancelledIncomplete }
+
+    uint256 public constant TALLY_RETRY_BLOCKS = 7200;
 
     event TopicCreated(bytes32 indexed topic, bytes32 indexed parent, bytes32 manifestHash);
     event ProposalCreated(address indexed approval, address indexed veto, bytes32 indexed topic, bytes32 manifestHash);
     event ProposalSettled(address indexed approval, Settlement outcome);
+    event BondAssetConfigured(ERC20Token configuredAsset);
 
     struct Topic {
         bytes32 parent;
@@ -33,7 +41,7 @@ abstract contract DemocracyCore {
 
     struct ProposalData {
         address proponent;
-        MiniMeToken stakeToken;
+        ERC20Token stakeToken;
         IProposal vetoProposal;
         uint256 lockedStake;
         bytes32 topic;
@@ -52,6 +60,7 @@ abstract contract DemocracyCore {
     // Topic policies are immutable. Keep their cumulative requirements for token rotation.
     bool private needsSnapshotSupply;
     bool private needsTokenBonds;
+    ERC20Token private configuredBondAsset;
 
     modifier selfOnly {
         require(msg.sender == address(this), "Unauthorized");
@@ -67,7 +76,64 @@ abstract contract DemocracyCore {
         return (action.destination, action.data);
     }
 
+    function bondAsset() public view returns (ERC20Token) {
+        return address(configuredBondAsset) == address(0) ? ERC20Token(address(token)) : configuredBondAsset;
+    }
+
+    function proposalBond(address approval) external view returns (ERC20Token asset, uint256 amount) {
+        ProposalData storage proposal = proposals[approval];
+        return (proposal.stakeToken, proposal.lockedStake);
+    }
+
+    /// @notice First block at which an unfinished packed pair can be cancelled. Legacy and settled pairs return zero.
+    function unfinishedCancellationBlock(IProposal approval) public view returns (uint256) {
+        IProposal veto = proposals[address(approval)].vetoProposal;
+        if (address(veto) == address(0)) return 0;
+        uint256 approvalEnd = _packedEnd(approval);
+        if (approvalEnd == 0) return 0;
+        uint256 vetoEnd = _packedEnd(veto);
+        if (vetoEnd == 0) return 0;
+        uint256 last = approvalEnd > vetoEnd ? approvalEnd : vetoEnd;
+        return last + TALLY_RETRY_BLOCKS + 1;
+    }
+
+    function _packedEnd(IProposal track) private view returns (uint256) {
+        (bool ok, bytes memory value) = address(track).staticcall(abi.encodeCall(IPackedRecovery.packedTabulationEnd, ()));
+        return ok && value.length == 32 ? abi.decode(value, (uint256)) : 0;
+    }
+
+    /// @notice Refund the recorded bond to the proposer when either packed tally remains unfinished after its grace period.
+    function cancelUnfinishedProposal(IProposal approval) external {
+        uint256 earliest = unfinishedCancellationBlock(approval);
+        require(earliest != 0 && block.number >= earliest, "Cancellation unavailable");
+        ProposalData storage proposal = proposals[address(approval)];
+        require(!approval.isFinalized() || !proposal.vetoProposal.isFinalized(), "Both tracks finalized");
+        ERC20Token asset = proposal.stakeToken;
+        address proponent = proposal.proponent;
+        uint256 amount = proposal.lockedStake;
+        delete proposals[address(approval)];
+        if (amount != 0) ProposalBond.move(asset, proponent, amount, true);
+        emit ProposalSettled(address(approval), Settlement.CancelledIncomplete);
+    }
+
+    /// @notice Select a bond asset for future proposals. Zero follows the voting source.
+    function setBondAsset(ERC20Token asset) external selfOnly {
+        _configureBondAsset(asset);
+    }
+
+    function _configureBondAsset(ERC20Token asset) internal {
+        configuredBondAsset = asset;
+        if (address(asset) != address(0) || needsTokenBonds) WeightRequirements.requireTokenBond(bondAsset());
+        emit BondAssetConfigured(asset);
+    }
+
     function newProposalWithManifest(bytes32 topic, address destination, bytes calldata data, uint256 blockStart, bytes32 manifestHash) external {
+        require(manifestHash != bytes32(0), "Missing manifest");
+        _newProposal(topic, destination, data, blockStart, manifestHash);
+    }
+
+    function newProposalWithBond(bytes32 topic, address destination, bytes calldata data, uint256 blockStart, bytes32 manifestHash, ERC20Token expectedBondAsset) external {
+        require(address(expectedBondAsset) == address(bondAsset()), "Bond asset changed");
         require(manifestHash != bytes32(0), "Missing manifest");
         _newProposal(topic, destination, data, blockStart, manifestHash);
     }
@@ -79,8 +145,9 @@ abstract contract DemocracyCore {
         require(isTopicAllowed(_topicId, _destination, _data)); //require call allowance
         require(blockStart >= block.number + topic.startBlockDelay, "Bad blockStart");
         MiniMeToken proposalToken = token;
+        ERC20Token stakeToken = bondAsset();
         if(topic.stakeValue > 0) {
-            require(proposalToken.transferFrom(msg.sender, address(this), topic.stakeValue), "Stake payment failed");
+            ProposalBond.move(stakeToken, msg.sender, topic.stakeValue, false);
         }
         uint256 blockEnd = blockStart + topic.votingBlockDelay;
         bytes32 dataHash = keccak256(
@@ -94,7 +161,7 @@ abstract contract DemocracyCore {
         IProposal vetoProposal = topic.proposalFactory.createProposal(proposalToken, topic.vetoDelegation, dataHash, topic.tabulationBlockDelay, blockEnd, topic.startBlockDelay, topic.quorum);
 
         emit ProposalCreated(address(approveProposal), address(vetoProposal), _topicId, manifestHash);
-        proposals[address(approveProposal)] = ProposalData(msg.sender, proposalToken, vetoProposal, topic.stakeValue, _topicId, _destination, _data);
+        proposals[address(approveProposal)] = ProposalData(msg.sender, stakeToken, vetoProposal, topic.stakeValue, _topicId, _destination, _data);
     }
 
     function executeProposal(
@@ -115,7 +182,7 @@ abstract contract DemocracyCore {
             outcome = Settlement.Rejected;
         } else {
             if (pdata.lockedStake > 0) {
-                require(pdata.stakeToken.transfer(pdata.proponent, pdata.lockedStake), "Stake refund failed");
+                ProposalBond.move(pdata.stakeToken, pdata.proponent, pdata.lockedStake, true);
             }
             if(isTopicAllowed(pdata.topic, pdata.destination, pdata.data)){
                 (success, r) = pdata.destination.call(pdata.data);
@@ -136,7 +203,7 @@ abstract contract DemocracyCore {
                 && selector != ERC20Token.approve.selector
         ) return;
 
-        // The proposal's MiniMe token promises a bool. Other contracts can share
+        // The proposal's bond token must return a bool. Other contracts can share
         // these selectors without declaring a return value.
         if (result.length == 0 && action.destination != address(action.stakeToken) && action.destination.code.length > 0) {
             return;
@@ -262,7 +329,9 @@ abstract contract DemocracyCore {
         require(address(_token) != address(0), "Bad call");
         _token.balanceOfAt(address(this), block.number);
         if (needsSnapshotSupply) WeightRequirements.requireSupply(_token);
-        if (needsTokenBonds) WeightRequirements.requireTokenBond(_token);
+        if (needsTokenBonds && address(configuredBondAsset) == address(0)) {
+            WeightRequirements.requireTokenBond(ERC20Token(address(_token)));
+        }
         token = _token;
     }
 
@@ -272,7 +341,7 @@ abstract contract DemocracyCore {
             needsSnapshotSupply = true;
         }
         if (stake != 0 && !needsTokenBonds) {
-            WeightRequirements.requireTokenBond(token);
+            WeightRequirements.requireTokenBond(bondAsset());
             needsTokenBonds = true;
         }
     }

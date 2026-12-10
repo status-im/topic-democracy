@@ -28,16 +28,16 @@ export function explain(error: unknown) {
   return String(error);
 }
 export function useVotingToken(democracy: Address) {
-  const { client } = useGovernance();
+  const { client, currentBlockHash } = useGovernance();
   const [token, setToken] = useState<Address>();
   const [error, setError] = useState('');
+  useEffect(() => { setToken(undefined); setError(''); }, [client, democracy]);
   useEffect(() => {
     let active = true;
-    setToken(undefined); setError('');
     client.readContract({ address: democracy, abi: governance, functionName: 'token' })
-      .then(value => { if (active) setToken(value); }, err => { if (active) setError(explain(err)); });
+      .then(value => { if (active) { setToken(value); setError(''); } }, err => { if (active) setError(explain(err)); });
     return () => { active = false; };
-  }, [client, democracy]);
+  }, [client, democracy, currentBlockHash]);
   return { token, error };
 }
 export function useAction() {
@@ -83,9 +83,11 @@ export async function publishOrImport(storage: ManifestStore, manifest: Manifest
   }
   return imported;
 }
-export function PeriodFields({ topic, nativeETH = false }: { topic: TopicItem; nativeETH?: boolean }) {
+export function PeriodFields({ topic, nativeETH = false, proofWeight = false, separateBond = false }:
+  { topic: TopicItem; nativeETH?: boolean; proofWeight?: boolean; separateBond?: boolean }) {
+  const zeroStake = (nativeETH || proofWeight) && !separateBond;
   return <div className="form-grid">
-    <label>Stake in base units<input key={String(nativeETH)} name="stake" defaultValue={nativeETH ? '0' : String(topic.stake)} inputMode="numeric" readOnly={nativeETH} required /></label>
+    <label>Stake in base units<input key={String(zeroStake)} name="stake" defaultValue={zeroStake ? '0' : String(topic.stake)} inputMode="numeric" readOnly={zeroStake} required /></label>
     <label>Quorum<select key={String(nativeETH)} name="quorum" defaultValue={nativeETH ? 2 : topic.quorum}>
       {!nativeETH && <><option value="0">Qualified · over 60% of supply</option><option value="1">Absolute · over 50% of supply</option></>}
       <option value="2">Simple majority</option>

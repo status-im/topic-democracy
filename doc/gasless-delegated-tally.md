@@ -1,10 +1,57 @@
 # A cheap proof for mass delegated voting
 
-**Prototype one validity proof for the complete tally of each approval or veto ballot.** Voters would keep signing with their existing wallets. Relayers would publish batches to a public inbox before voting closes. An independent prover would verify the ballots, resolve delegations at the closing block, and submit the totals and a succinct proof. Voters also need a receipt against the accepted inbox and a way to submit through another relayer if their ballot is missing.
+**Packed proposals accept signed ballots in a public inbox and settle each approval or veto track independently.** Voters sign with their existing wallets. Anyone can publish a batch before close, reconstruct it from logs, and sponsor a single ballot. Each track supports a permissionless on-chain recount. A verifier-enabled factory also accepts a RISC Zero Groth16 receipt for the complete tally. [Packed proposal](../contracts/democracy/proposal/PackedProposal.sol) · [Tally program](../prover/tally/src/lib.rs)
+
+## Running a packed election
+
+1. When spawning a democracy, choose **Ballot processing**. **Complete token electorate** covers a specific reviewed token whose positive raw balances sum exactly to its supply. **Enrolled electorate** covers all addresses admitted to that track before its voting deadline. Anyone can enroll a holder. A delegate can cast a vote with zero personal balance and without enrollment. Approval and veto have separate inboxes and electorates.
+2. In **Portable signed ballots**, sign and export the ballot file. A sponsor imports the file and chooses **Publish ballots to inbox**. To verify inclusion independently, import the original file and leave the batch position empty. **Check ballot inclusion** finds the exact record in the published inbox and reports its batch, record index and block. A known batch position narrows the search. If your ballot is missing and voting is still open, anyone can publish it directly. [Receipt checks](../test/integration/inbox-receipt.test.ts)
+3. For an on-chain recount, replay every batch, then count each holder. A relayer can repeat either step in bounded transactions. With a proof-based weight adapter, pin the adapter’s closing block within 256 blocks and prove each required historical value. The complete-token policy needs proven supply for its coverage check under every quorum. An enrolled track needs a reported-supply proof only for a supply-relative quorum. Incomplete counts keep the outcome pending. [Wallet workflow](../app/actions-ui/BallotExchange.tsx) · [Cross-asset elections](../test/integration/packed-governance.test.ts)
+4. For a succinct proof, pin the **track’s** closing block within 256 blocks. For complete-token coverage or a supply-relative quorum, also pin the weight adapter's snapshot if it needs historical proofs, and prove its reported supply. The guest authenticates individual balances itself. Run the exporter and prover against a historical proof-capable RPC. Submit the resulting JSON through **Submit tally receipt**. The contract checks the fixed program, configured weight source, sealed inbox, track, action, closing hash, and totals. Finalize both tracks, then settle the proposal. [Guest verification](../prover/methods/guest/src/main.rs) · [Proof contract](../contracts/democracy/proposal/PackedProposal.sol)
+
+The reference exporter reads accepted logs in chain order, checks their count and running digest, and follows the effective delegation of every represented source. For a conserving MiniMe clone it discovers holder candidates through the parent lineage and checks the sum. For enrollment it reconstructs the admission set and checks on-chain membership and cardinality. The guest independently authenticates balances and edges against the closing execution state with Steel, recovers signatures, and checks coverage. The reference exporter can also accept a candidate address file for a reviewed conserving ERC-20 with a different holder discovery mechanism. [Exporter](../scripts/export-election.ts) · [Reference implementation](../utils/referenceTally.ts)
+
+When selecting an external weight source or delegation contract for a receipt-enabled track, review its historical getters. The proof executes them at the closing block. A later on-chain recount asks for that same height. Both paths require the same answer, including after a proxy upgrade. A getter that depends on the relayer, transaction origin, available gas or a later block's mutable state cannot provide that guarantee. The repository’s delegation checkpoints and voting-weight adapters implement the historical reads used in these tests.
+
+```sh
+node scripts/export-election.ts "$RPC_URL" "$TRACK" election.json
+topic-prover execute "$RPC_URL" election.json recount.json
+topic-prover prove "$RPC_URL" election.json receipt.json
+```
+
+For complete coverage of a regular additive ERC-20, the exporter uses the underlying token's transfer events to discover candidate holders. For tokens with allocations outside that history, supply a JSON array of candidate addresses with `node scripts/export-election.ts "$RPC_URL" "$TRACK" election.json holders.json`. In both cases, the closing balances must sum exactly to the authenticated supply. An omitted positive holder prevents proof generation. Enrolled elections discover their holders from the track's events. [ERC-20 census test](../test/integration/reference-election.test.ts)
+
+Build the guest and host on Linux or WSL. The tested CPU prover used a running Docker daemon, Rust 1.94 for the host, the RISC Zero Rust guest toolchain 1.94.1 and version 3.1.0 of both `cargo-risczero` and `r0vm`. Both Cargo lockfiles are versioned. `topic-prover image-id` prints the digest to pin with the official Groth16 verifier when creating the factory. The receipt contains the seal and totals in approve, reject, conflict, unrepresented and eligible-weight order. An execution-only result contains a null seal. [RISC Zero toolchain installation](https://dev.risczero.com/api/zkvm/install) · [Prover host](../prover/host/src/main.rs) · [Verifier builder](../prover/tools/build-verifier.py)
+
+```sh
+RISC0_BUILD_LOCKED=1 cargo build --locked --release --manifest-path prover/Cargo.toml -p topic-prover
+export PATH="$PWD/prover/target/release:$PATH"
+python3 prover/tools/build-verifier.py /tmp/topic-verifier.json
+export TOPIC_VERIFIER_ARTIFACT=/tmp/topic-verifier.json
+npm run test:prover
+```
+
+Publish the exact guest binaries alongside the program IDs when configuring a deployment. An independent relayer can check the binary against the image pinned by the track or weight adapter, then use it for `execute` or `prove`. This also works when the relayer's local compiler produces a different build.
+
+```sh
+topic-prover export-elf tally.elf
+weight-prover export-elf weight.elf
+export TOPIC_TALLY_ELF="$PWD/tally.elf" TOPIC_WEIGHT_ELF="$PWD/weight.elf"
+topic-prover image-id
+weight-prover image-id
+```
+
+The proof tests deploy the verifier on isolated Anvil nodes. The guest supports Cancun Anvil (31337) and Ethereum mainnet rules through Osaka. It checks the actual header format and rejects unsupported Amsterdam headers. The Cargo files pin the Steel v3.0.0 release commit. [Steel release source](https://github.com/Wollac/steel/tree/4cc27367913b712408c04e2facdfaf35b5146a8c) · [RISC Zero Ethereum verification](https://dev.risczero.com/api/blockchain-integration/risc-zero-on-eth)
+
+For a local dashboard deployment, start Cancun Anvil and set `TOPIC_TALLY_IMAGE_ID` to the output of `topic-prover image-id`. Supply either `TOPIC_VERIFIER_ARTIFACT` from the builder above or an already deployed `TOPIC_TALLY_VERIFIER` address on that Anvil node. Run `npm run deploy:local`. The script records the verifier and program in the manifest and configures the complete-token factory to accept receipts. With ordinary local settings it deploys packed factories that use the on-chain recount.
+
+To use receipts with enrollment, select the voting asset in **Spawn sub-democracy**, choose the enrolled ballot option with validity proofs and click **Deploy enrolled receipt factory**. The dashboard verifies that the new factory pins the selected source, verifier and program. The deploying wallet controls the factory’s implementation for future proposals. To reuse an existing factory, select **Choose a proposal factory** and enter its address. [Factory constructors](../contracts/democracy/proposal/PackedProposalFactory.sol) · [Dashboard launch test](../test/browser/enrolled-factory.test.ts)
+
+For a packed approval/veto pair, recounts or receipt submission can continue past the nominal tabulation deadline. If either track is still unfinished 7,201 blocks after the later deadline, anyone can cancel the proposal. Cancellation records a terminal outcome and refunds the original bond. A pair that has already finalized uses ordinary settlement. A missing veto never authorizes execution. [Recovery tests](../test/foundry/UnfinishedTally.t.sol)
 
 ## What the proof must count
 
-Today, one `voteSigned` call commits a whole batch cheaply. Each counted signed ballot still needs a separate reveal, signature check and Merkle path. Each counted nonvoter needs a claim against their closing balance and delegate chain. If a nearer voter appears during tabulation, someone must update affected claims before the deadline. A complete tally would count every eligible balance automatically. That can change an outcome where volunteers previously submitted only some claims. [Current ballot and claim processing](../contracts/democracy/proposal/Proposal.sol#L99-L188)
+On the claims-based factory, one `voteSigned` call commits a whole batch cheaply. Each counted signed ballot still needs a separate reveal, signature check and Merkle path. Each counted nonvoter needs a claim against their closing balance and delegate chain. If a nearer voter appears during tabulation, someone must update affected claims before the deadline. A complete tally would count every eligible balance automatically. That can change an outcome where volunteers previously submitted only some claims. [Current ballot and claim processing](../contracts/democracy/proposal/Proposal.sol#L99-L188)
 
 | Input | Rule for the tally |
 | --- | --- |
@@ -61,8 +108,50 @@ This sizing uses the current 65-byte recoverable signature plus one byte of choi
 
 As an external comparison, DAVINCI reports **84.3 seconds** for a steady batch of **512 ballots** with two active fields and one refresh per ballot, on one RTX 5090. Its proof was **768 bytes plus 512 bytes of public values**. Two-blob settlement on Gnosis Chain used **460,000–500,000 execution gas**, with blob fees separately payable. Those are measurements of its election program. Topic Democracy's Ethereum snapshot reads and delegation traversal require their own measurements. [DAVINCI performance evaluation](https://spec.davinci.vote/#performance-evaluation)
 
-## Prototype decision
+## Reference recount measurements
 
-Start with a deterministic reference tally and a zkVM implementation using the same fixtures. Limit the first proving adapter to a known MiniMe lineage and the repository's own delegation contracts, including inherited topic choices. Verify an actual proof through a new proposal factory on Anvil and keep the Solidity claim-based factory available for other proposals. Use complete elections to compare end states against the existing contracts after all claims have been submitted.
+On an AMD Ryzen 9 9950X with Node v24.21.0, the TypeScript reference implementation replayed the following corpora in 512-record batches. The repeated-signature runs exercised publication volume and deduplication. Signature generation was outside the timed section. Each run also allocated closing balances over graphs with 1,000 or 10,000 holders and 100 or 20,000 intermediate nodes. The largest graph took 22–27 ms after ballot recovery for the three repeated-signature runs. Process peak RSS includes fixture construction. [Reproducible benchmark](../scripts/benchmark-tally.ts)
 
-Benchmark 10,000, 100,000 and 1,000,000 signed records, **varying holder count and graph size independently**. Include a default delegate with many followers, zero-balance delegates, deep shared paths, cycles with and without voters, overwritten direct votes, conflicting signatures in different batches, and a child token with inherited balances. Require an independent party to reconstruct the inputs and tally. Check that an omitted inbox batch, omitted holder, wrong snapshot or swapped veto proof prevents settlement. Measure total publication bytes and fees, archive and witness-fetch time, proof time and peak memory on named hardware, full verifier transaction gas and time from close to executable outcome. The choice between a general zkVM, a specialized circuit or optimistic settlement should turn on those results and the governance deadline.
+| Signed records | Distinct signatures | Packed data | Replay wall time | Process CPU time | Peak RSS |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 256 | 0.66 MB | 0.30 s | 0.31 s | 144 MiB |
+| 100,000 | 256 | 6.6 MB | 0.54 s | 0.58 s | 191 MiB |
+| 1,000,000 | 256 | 66 MB | 3.10 s | 3.20 s | 419 MiB |
+| 10,000 | 10,000 | 0.66 MB | 10.06 s | 10.14 s | 201 MiB |
+| 100,000 | 100,000 | 6.6 MB | 115.51 s | 115.16 s | 396 MiB |
+| 1,000,000 | 1,000,000 | 66 MB | 1,256.00 s | 1,255.27 s | 2,124 MiB |
+
+Run `node scripts/benchmark-tally.ts` for the three repeated-signature scales. For the largest distinct-signature case, run `node --max-old-space-size=8192 scripts/benchmark-tally.ts 1000000 1000000`. After signature recovery, allocating weight for 10,000 holders through the graph with 20,000 intermediate nodes took 218 ms.
+
+## Measured ballot publication and proof settlement
+
+One relayer published batches of up to 512 packed records to an Osaka Anvil 1.10.1 node. The corpus cycled through 512 genuine, distinct EIP-712 signatures. The benchmark checked each transaction's calldata and emitted records, then compared the final digest and record count to the sealed inbox. The gas column sums the relayer's transaction receipts. [Publication benchmark](../scripts/benchmark-inbox.ts)
+
+| Signed records | Transactions | Calldata bytes | Publication gas | Gas per record |
+| ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 20 | 661,360 | 26,764,660 | 2,676.47 |
+| 100,000 | 196 | 6,613,328 | 267,557,990 | 2,675.58 |
+| 1,000,000 | 1,954 | 66,132,872 | 2,675,448,980 | 2,675.45 |
+
+Reproduce with `forge build` and `node scripts/benchmark-inbox.ts`. Anvil mined these transactions locally. On Ethereum, publication would need block space over the voting window and each sponsor would pay the prevailing fee.
+
+In separate small elections, a holder delegated to a zero-weight signer and a sponsor published the ballot. The RISC Zero prover produced a Groth16 receipt over the closing state. On Anvil, the official verifier rejected altered totals, accepted the original receipt, and the track finalized. The timings include witness retrieval and proving on the Ryzen 9 9950X workstation with concurrent workloads. Submission gas excludes deployment, ballot publication, the separate closing-block pin and finalization. [Tally receipt tests](../prover/tests/receipt.test.ts)
+
+| Operation | Proof generation | Seal | Submission gas |
+| --- | ---: | ---: | ---: |
+| Inherited MiniMe balance, complete electorate | 510.1 s | 260 bytes | 366,794 |
+| Regular ERC-20 balance, enrolled electorate | 412.0 s | 260 bytes | 347,924 |
+| Native ETH balance, enrolled electorate | 392.5 s | 260 bytes | 348,116 |
+| Historical supply call through an ERC-20 proxy | 340.3 s | 260 bytes | 303,333 |
+
+The table used Cancun Anvil. Repeating the MiniMe proof on an Osaka node with mainnet chain rules took 280.6 s and 366,818 gas to submit. The proxy measurement used the separate weight program and authenticated a past supply of 32 after the token reported 96. A million-record publication and an independent CPU recount have been measured. The proving time and memory needed to settle a million distinct ballots remain open. [Weight receipt test](../prover/tests/view-weight.test.ts)
+
+On a separate execution-only pass over those Cancun fixtures, retrieving the state witnesses from local Anvil took 59–61 ms per tally and 13 ms for the proxy supply. The three tally guests used 2.00–2.22 million user cycles across three segments each. The proxy read used 421,297 user cycles in one segment. GNU `time -v` reported a peak process RSS of 9.19 GiB for the tally proof test run and 9.16 GiB for the separate proxy proof run. These figures exclude memory used by Docker's Groth16 service. Both hosts print witness preflight time separately from execution or proving time.
+
+To measure how the proving program scales with distinct signatures and funded holders, run `node scripts/benchmark-guest.ts` after building the host and contracts. Each signer held one unit, and two additional holders routed their balances through the delegation graph. Each guest journal matched the on-chain digest and independently calculated totals. These runs execute the real zkVM program without producing a Groth16 seal. [Guest benchmark](../scripts/benchmark-guest.ts)
+
+| Distinct signed ballots | Positive-balance holders | Export | State preflight | Guest execution | User cycles | Segments |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 3 | 0.027 s | 0.079 s | 0.418 s | 2,780,781 | 4 |
+| 32 | 34 | 0.072 s | 0.389 s | 1.077 s | 26,828,812 | 30 |
+| 512 | 514 | 1.260 s | 9.503 s | 11.440 s | 402,574,941 | 432 |

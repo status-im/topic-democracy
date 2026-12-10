@@ -1,0 +1,10 @@
+[workspace]
+members = ["tally", "host", "methods"]
+resolver = "2"
+
+# Host and guest use the signed Boundless Steel v3.0.0 commit from release author Wollac's
+# mirror. The upstream tag and mirror both identify 4cc27367913b712408c04e2facdfaf35b5146a8c.
+# https://github.com/boundless-xyz/steel/releases/tag/v3.0.0
+
+[profile.release]
+lto = "thin"

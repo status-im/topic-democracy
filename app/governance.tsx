@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { createPublicClient, createWalletClient, custom, defineChain, getAddress, http, zeroHash } from 'viem';
+import { createPublicClient, createWalletClient, custom, defineChain, encodeDeployData, getAddress, http, zeroHash } from 'viem';
 import type { Abi, Address, EIP1193Provider, Hex, PublicClient, TransactionReceipt, WalletClient } from 'viem';
 import type { ballot } from '../utils/signedVote.ts';
 import { createManifestStore } from '../storage/manifest.ts';
@@ -11,12 +11,14 @@ import { emptyDirectory, same } from './model.ts';
 import type { Directory } from './model.ts';
 
 interface Write { address: Address; abi: Abi; functionName: string; args?: readonly unknown[]; value?: bigint }
+interface CreateContract { abi: Abi; bytecode: Hex; args?: readonly unknown[] }
 interface ProviderOption { id: string; name: string; provider: EIP1193Provider }
 interface Governance extends Directory {
-  client: PublicClient; addresses: Deployment['addresses']; chainId: number; currentBlock: bigint; currentBlockHash: Hex;
+  client: PublicClient; addresses: Deployment['addresses']; viewWeightImageId?: Hex; tallyImageId?: Hex; chainId: number; currentBlock: bigint; currentBlockHash: Hex;
   storage: ReturnType<typeof createManifestStore>; wallet?: WalletClient; account?: Address;
   connect: (id?: string) => Promise<void>; providers: ProviderOption[]; walletError: string;
   transact: (call: Write) => Promise<TransactionReceipt>; sign: (data: ReturnType<typeof ballot>) => Promise<Hex>;
+  deploy: (contract: CreateContract) => Promise<TransactionReceipt>;
   refresh: () => void; loading: boolean; error: string;
 }
 const Context = createContext<Governance | null>(null);
@@ -123,21 +125,30 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
     if (canonical.hash !== currentBlockHash) { refresh(); throw new Error('The chain reorganized. Review the updated action before signing.'); }
     return { wallet, account };
   }
-  const transact = async (call: Write) => {
-    const { account } = await checkedWallet();
-    const { request } = await client.simulateContract({ ...call, account });
-    const { wallet } = await checkedWallet();
-    const hash = await wallet.writeContract({ ...request, account, chain });
+  const confirm = async (hash: Hex) => {
     const receipt = await client.waitForTransactionReceipt({ hash });
     if (receipt.status !== 'success') throw new Error('Transaction reverted: ' + hash);
     if (alive.current) refresh();
     return receipt;
+  };
+  const transact = async (call: Write) => {
+    const { account } = await checkedWallet();
+    const { request } = await client.simulateContract({ ...call, account });
+    const { wallet } = await checkedWallet();
+    return confirm(await wallet.writeContract({ ...request, account, chain }));
+  };
+  const deploy = async (contract: CreateContract) => {
+    const { account } = await checkedWallet();
+    await client.estimateGas({ account, data: encodeDeployData(contract) });
+    const { wallet } = await checkedWallet();
+    return confirm(await wallet.deployContract({ ...contract, account, chain }));
   };
   const sign = async (data: ReturnType<typeof ballot>) => {
     const { wallet, account } = await checkedWallet();
     if (Number(data.domain.chainId) !== chain.id) throw new Error('Ballot belongs to another chain.');
     return wallet.signTypedData({ ...data, account });
   };
-  return <Context.Provider value={{ ...directory, client, storage, chainId: chain.id, currentBlock, currentBlockHash, addresses: config.addresses, account, wallet, connect,
-    providers, walletError, transact, sign, refresh, loading, error }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ ...directory, client, storage, chainId: chain.id, currentBlock, currentBlockHash, addresses: config.addresses,
+    viewWeightImageId: config.viewWeightImageId, tallyImageId: config.tallyImageId, account, wallet, connect,
+    providers, walletError, transact, deploy, sign, refresh, loading, error }}>{children}</Context.Provider>;
 }

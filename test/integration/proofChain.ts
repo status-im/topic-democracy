@@ -11,8 +11,9 @@ import { foundry } from 'viem/chains';
 
 const run = promisify(execFile);
 
-export async function startProofChain(t: TestContext) {
-  const anvil = spawn('anvil', ['--host', '127.0.0.1', '--port', '0', '--hardfork', 'cancun'],
+export async function startProofChain(t: TestContext, network = { chainId: 31337, hardfork: 'cancun' }) {
+  const anvil = spawn('anvil', ['--host', '127.0.0.1', '--port', '0', '--hardfork', network.hardfork,
+    '--chain-id', String(network.chainId)],
     { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
   const closed = once(anvil, 'close');
   t.after(async () => { anvil.kill(); await closed; });
@@ -23,7 +24,7 @@ export async function startProofChain(t: TestContext) {
   }
   assert.ok(rpcUrl, 'Anvil exited before its RPC endpoint was ready');
   const endpoint = rpcUrl;
-  const client = createTestClient({ mode: 'anvil', chain: foundry, transport: http(endpoint), cacheTime: 0 })
+  const client = createTestClient({ mode: 'anvil', chain: { ...foundry, id: network.chainId }, transport: http(endpoint), cacheTime: 0 })
     .extend(publicActions).extend(walletActions);
   const [deployer] = await client.getAddresses();
 
@@ -32,8 +33,8 @@ export async function startProofChain(t: TestContext) {
     assert.equal(receipt.status, 'success', `Transaction ${receipt.transactionHash} reverted`);
     return receipt;
   }
-  async function deploy(name: string, args: readonly unknown[] = []) {
-    const path = new URL(`../../out/${name}.sol/${name}.json`, import.meta.url);
+  async function deploy(name: string, args: readonly unknown[] = [], source = name) {
+    const path = new URL(`../../out/${source}.sol/${name}.json`, import.meta.url);
     const { abi, bytecode } = JSON.parse(await readFile(path, 'utf8')) as { abi: Abi; bytecode: { object: Hex } };
     const receipt = await mined(client.deployContract({ account: deployer, abi, bytecode: bytecode.object, args }));
     assert.ok(receipt.contractAddress);
@@ -49,5 +50,5 @@ export async function startProofChain(t: TestContext) {
     assert.equal(keccak256(header), (await client.getBlock({ blockNumber: height })).hash);
     return header;
   }
-  return { client, mined, deploy, mineTo, readHeader };
+  return { client, rpcUrl: endpoint, mined, deploy, mineTo, readHeader };
 }
