@@ -2,6 +2,8 @@
 
 A governance dashboard and Ethereum contracts for topic-specific delegation. Anyone can spawn an independent democracy and choose its approval and veto trust networks. Each can reuse an existing delegation or specialize it with a child delegation, local overrides, and an optional default. A democracy can use its own snapshot voting token. The parent link records provenance. Adding a topic or changing permissions inside a democracy requires a successful governance proposal. [Delegation draft](doc/eip-2502.md)
 
+An existing fixed-layout ERC-20 can supply historical voting weight through a permissionless storage-proof adapter. Token transfers stay on the original contract. The adapter works with standalone proposals and democracies configured with a zero proposal bond. [Adapter setup and proof submission](doc/regular-token-voting.md#using-the-permissionless-storage-proof-adapter)
+
 ### Run the dashboard locally
 
 Install the prerequisites under [Contract development](#contract-development) and run `npm ci`. Start a local IPFS node using `docker compose -f storage/compose.yaml up -d`, or run a local Kubo daemon with its RPC on port 5001 and gateway on port 8080. The Compose volume keeps pinned manifests across restarts.
