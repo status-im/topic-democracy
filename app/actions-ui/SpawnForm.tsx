@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { parseEventLogs, zeroAddress } from 'viem';
 import type { Address } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import type { TopicItem } from '../model.ts';
-import { delegation, factory, governance, tokenAbi } from './contracts.ts';
-import { address, explain, field, MetadataFields, PeriodFields, publishOrImport, readPolicy, useAction, WalletPrompt } from './common.tsx';
+import { delegation, factory, tokenAbi } from './contracts.ts';
+import { address, field, MetadataFields, PeriodFields, publishOrImport, readPolicy, useAction, useVotingToken, WalletPrompt } from './common.tsx';
 import type { TopicProps } from './common.tsx';
 
 function TrustSelector({ role, topic, topics }: { role: 'approval' | 'veto'; topic: TopicItem; topics: TopicItem[] | readonly TopicItem[] }) {
@@ -52,29 +52,26 @@ function relationship(role: Launch['approval']) {
 export function SpawnForm({ democracy, topic }: TopicProps) {
   const { account, addresses, chainId, client, storage, topics, transact } = useGovernance();
   const task = useAction();
-  const [parentToken, setParentToken] = useState<Address>();
-  const [tokenError, setTokenError] = useState('');
+  const { token: parentToken, error: tokenError } = useVotingToken(democracy.address);
+  const [assetMode, setAssetMode] = useState('parent');
+  const [customToken, setCustomToken] = useState('');
+  const weightSource = assetMode === 'native' ? addresses.NativeETHWeight : assetMode === 'parent' ? parentToken : customToken;
+  const nativeETH = !!addresses.NativeETHWeight && weightSource?.toLowerCase() === addresses.NativeETHWeight.toLowerCase();
   const [review, setReview] = useState<Launch>();
   const [created, setCreated] = useState<Address>();
-  useEffect(() => {
-    let active = true;
-    setParentToken(undefined); setTokenError('');
-    client.readContract({ address: democracy.address, abi: governance, functionName: 'token' })
-      .then(value => { if (active) setParentToken(value); }, err => { if (active) setTokenError(explain(err)); });
-    return () => { active = false; };
-  }, [client, democracy.address]);
   async function prepare(data: FormData) {
     setReview(undefined); setCreated(undefined);
     const launch = { approval: readTrust(data, 'approval'), veto: readTrust(data, 'veto'), policy: readPolicy(data),
-      token: address(field(data, 'token'), 'voting token'), title: field(data, 'title'), description: field(data, 'description'), cid: field(data, 'cid') };
+      token: address(weightSource ?? '', 'voting weight source'), title: field(data, 'title'), description: field(data, 'description'), cid: field(data, 'cid') };
     const at = await client.getBlockNumber();
     const trustReads = [...new Set([launch.approval.source, launch.veto.source])].filter(src => src !== zeroAddress).flatMap(src => [
       client.readContract({ address: src, abi: delegation, functionName: 'delegatedTo', args: [account ?? zeroAddress] }),
       client.readContract({ address: src, abi: delegation, functionName: 'delegatedToAt', args: [account ?? zeroAddress, at] })
     ]);
     await Promise.all([...trustReads,
-      client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'balanceOfAt', args: [account ?? zeroAddress, at] }),
-      client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'totalSupplyAt', args: [at] })
+      client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'balanceOfAt', args: [account ?? zeroAddress, at], blockNumber: at }),
+      launch.policy.quorum !== 2 && client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'totalSupplyAt', args: [at], blockNumber: at }),
+      launch.policy.stake !== '0' && client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'allowance', args: [account ?? zeroAddress, democracy.address], blockNumber: at })
     ]);
     setReview(launch);
   }
@@ -94,14 +91,20 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
     <form onChange={() => { setReview(undefined); setCreated(undefined); }} onSubmit={e => { e.preventDefault(); const data = new FormData(e.currentTarget); void task.run(() => prepare(data)); }}>
       <fieldset disabled={task.busy}>
         <MetadataFields noun="Democracy" />
-        <label>Snapshot voting token<input key={parentToken ?? ''} name="token" defaultValue={parentToken} required spellCheck={false} /></label>
+        <label>Voting asset<select value={assetMode} onChange={e => setAssetMode(e.target.value)}>
+          <option value="parent">Use the parent democracy’s voting asset</option>
+          {addresses.NativeETHWeight && <option value="native">Native ETH</option>}
+          <option value="custom">Use another snapshot contract</option>
+        </select></label>
+        {assetMode === 'custom' && <label>Snapshot voting token<input value={customToken} onChange={e => setCustomToken(e.target.value)} required spellCheck={false} /></label>}
+        {nativeETH && <p>Wallet ETH at each track’s closing block determines voting weight. Native ETH uses simple majority and a zero proposal bond.</p>}
         {tokenError && <p role="alert">{tokenError}</p>}
         <TrustSelector role="approval" topic={topic} topics={topics} /><TrustSelector role="veto" topic={topic} topics={topics} />
-        <PeriodFields topic={topic} /><button type="submit">Review sub-democracy</button>
+        <PeriodFields topic={topic} nativeETH={nativeETH} /><button type="submit">Review sub-democracy</button>
       </fieldset>
     </form>
     {review && <div className="review"><h3>Launch review</h3><dl>
-      <dt>Voting token</dt><dd>{review.token}</dd><dt>Approval</dt><dd>{relationship(review.approval)}</dd><dt>Veto</dt><dd>{relationship(review.veto)}</dd>
+      <dt>Voting asset</dt><dd>{nativeETH && 'Native ETH · '}{review.token}</dd><dt>Approval</dt><dd>{relationship(review.approval)}</dd><dt>Veto</dt><dd>{relationship(review.veto)}</dd>
       <dt>Stake</dt><dd>{review.policy.stake} base units</dd>
     </dl><WalletPrompt /><button type="button" disabled={task.busy || !account} onClick={() => void task.run(() => submit(review))}>Create sub-democracy</button></div>}
     {task.notice}{created && <a href={'#/democracy/' + created}>Open sub-democracy</a>}

@@ -9,7 +9,7 @@ import type { Address, Hash } from 'viem';
 
 const run = promisify(execFile);
 const names = ['MiniMeTokenFactory', 'MiniMeToken', 'TestStatusNetwork', 'Delegation',
-  'DelegationFactory', 'Proposal', 'ProposalFactory', 'DemocracyFactory'] as const;
+  'DelegationFactory', 'Proposal', 'ProposalFactory', 'DemocracyFactory', 'NativeETHWeight'] as const;
 const spawned = parseAbiItem('event DemocracySpawned(address indexed democracy,address indexed parent,bytes32 indexed parentTopic,bytes32 manifestHash)');
 
 export async function deployLocal(rpcUrl: string, manifestPath: string) {

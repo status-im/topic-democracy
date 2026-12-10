@@ -32,10 +32,9 @@ contract SpawnedDemocracy is DemocracyCore {
     ) external {
         require(msg.sender == factory && address(token) == address(0), "Unauthorized");
         require(periods[1] != 0, "Missing voting period");
-        // Read the two snapshot interfaces the proposal uses for vote weights and quorum.
         votingToken.balanceOfAt(address(this), block.number);
-        votingToken.totalSupplyAt(block.number);
         token = votingToken;
+        _registerWeightRequirements(stake, quorum);
         delegationFactory = delegations;
         topics[bytes32(0)] = Topic(
             bytes32(0),

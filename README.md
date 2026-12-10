@@ -4,6 +4,8 @@ A governance dashboard and Ethereum contracts for topic-specific delegation. Any
 
 An existing fixed-layout ERC-20 can supply historical voting weight through a permissionless storage-proof adapter. Token transfers stay on the original contract. The adapter works with standalone proposals and democracies configured with a zero proposal bond. [Adapter setup and proof submission](doc/regular-token-voting.md#using-the-permissionless-storage-proof-adapter)
 
+To use native ETH, select **Voting asset → Native ETH** when spawning a sub-democracy. Each track counts the holder’s ETH balance at the end of its own closing block using simple majority and a zero proposal bond. During tabulation, enter a holder address, choose **Prove ETH balance**, then tabulate its direct or delegated vote. Anyone can submit the proof. New local deployments include the adapter. [Native ETH snapshots](doc/regular-token-voting.md#native-eth-voting)
+
 ### Run the dashboard locally
 
 Install the prerequisites under [Contract development](#contract-development) and run `npm ci`. Start a local IPFS node using `docker compose -f storage/compose.yaml up -d`, or run a local Kubo daemon with its RPC on port 5001 and gateway on port 8080. The Compose volume keeps pinned manifests across restarts.

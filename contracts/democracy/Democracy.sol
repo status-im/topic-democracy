@@ -7,6 +7,7 @@ import {IDelegation} from "./delegation/IDelegation.sol";
 import {DelegationFactory} from "./delegation/DelegationFactory.sol";
 import {IProposal} from "./proposal/IProposal.sol";
 import {ProposalFactory} from "./proposal/ProposalFactory.sol";
+import {WeightRequirements} from "./WeightRequirements.sol";
 
 /**
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
@@ -47,6 +48,10 @@ abstract contract DemocracyCore {
     
     mapping (bytes32 => Topic) topics;
     mapping (address => ProposalData) proposals;
+
+    // Topic policies are immutable. Keep their cumulative requirements for token rotation.
+    bool private needsSnapshotSupply;
+    bool private needsTokenBonds;
 
     modifier selfOnly {
         require(msg.sender == address(this), "Unauthorized");
@@ -201,6 +206,7 @@ abstract contract DemocracyCore {
         require(votingBlockDelay > 0, "Bad parameter votingBlockDelay");
         Topic memory parentTopic = topics[_parentTopic];
         require(address(parentTopic.approveDelegation) != address(0), "Invalid parent topic");
+        _registerWeightRequirements(_stakeValue, quorum);
 
         topics[topicId] = Topic(
             _parentTopic,
@@ -254,7 +260,21 @@ abstract contract DemocracyCore {
 
     function setToken(MiniMeToken _token) external selfOnly {
         require(address(_token) != address(0), "Bad call");
+        _token.balanceOfAt(address(this), block.number);
+        if (needsSnapshotSupply) WeightRequirements.requireSupply(_token);
+        if (needsTokenBonds) WeightRequirements.requireTokenBond(_token);
         token = _token;
+    }
+
+    function _registerWeightRequirements(uint256 stake, IProposal.QuorumType quorum) internal {
+        if (quorum != IProposal.QuorumType.Simple && !needsSnapshotSupply) {
+            WeightRequirements.requireSupply(token);
+            needsSnapshotSupply = true;
+        }
+        if (stake != 0 && !needsTokenBonds) {
+            WeightRequirements.requireTokenBond(token);
+            needsTokenBonds = true;
+        }
     }
 
     function isTopicAllowed(
@@ -300,6 +320,7 @@ contract Democracy is DemocracyCore {
     ) {
         token = _token;
         delegationFactory = _delegationFactory;
+        _registerWeightRequirements(_stakeValue, _quorumType);
 
         topics[bytes32(0)] = Topic(
             bytes32(0),
