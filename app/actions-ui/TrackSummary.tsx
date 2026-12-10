@@ -101,7 +101,7 @@ export function useTrackState(address: Address) {
   }, [address, account, addresses.NativeETHWeight, client, currentBlock, currentBlockHash]);
   return { state, error };
 }
-export function TrackSummary({ name, state, error }: { name: string; state?: TrackState; error: string }) {
+export function TrackSummary({ name, address, state, error }: { name: string; address: Address; state?: TrackState; error: string }) {
   const { currentBlock } = useGovernance();
   if (!state) return <article className="panel"><h3>{name}</h3><p role="status">{error || 'Loading track…'}</p></article>;
   const p = state.progress;
@@ -127,6 +127,7 @@ export function TrackSummary({ name, state, error }: { name: string; state?: Tra
     {state.asset && <><dt>ERC-20 voting asset</dt><dd><code>{state.asset}</code></dd></>}
     {state.view && <><dt>ERC-20 view verifier</dt><dd><code>{state.view.verifier}</code></dd>
       <dt>ERC-20 view program</dt><dd><code>{state.view.imageId}</code></dd></>}
+    <dt>Track address</dt><dd><code>{address}</code></dd>
     <dt>Voting weight source</dt><dd><code>{state.token}</code></dd><dt>Delegation contract</dt><dd><code>{state.delegation}</code></dd>
   </dl></article>;
 }

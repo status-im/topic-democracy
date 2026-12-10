@@ -14,14 +14,20 @@ export interface Deployment {
   tallyImageId?: Hex;
   gateways: string[];
   publishUrl?: string;
+  relayerUrl?: string;
 }
 export const local: Network = { name: 'Local Anvil', manifest: './31337.json' };
 
-function httpUrl(value: unknown, base: string) {
+function httpUrl(value: unknown, base?: string) {
   if (typeof value !== 'string' || !value.trim()) throw new Error('A URL is missing from the deployment configuration.');
   const url = new URL(value, base);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Expected an HTTP or HTTPS URL.');
   return url.href;
+}
+export function relayEndpoint(value: unknown) {
+  const url = new URL(httpUrl(value));
+  if (url.search || url.hash) throw Error('The public relayer URL must be a ballot endpoint without a query or fragment.');
+  return url.href.replace(/\/+$/, '');
 }
 export async function listNetworks(): Promise<Network[]> {
   const response = await fetch('./networks.json', { cache: 'no-store' });
@@ -63,5 +69,6 @@ export async function loadDeployment(network: Network): Promise<Deployment> {
   const publisher = data.publishUrl === undefined && dev ? 'http://127.0.0.1:8787/manifests' : data.publishUrl;
   return { chainId: data.chainId, rpcUrl: httpUrl(data.rpcUrl, response.url), deploymentBlock: data.deploymentBlock, addresses,
     viewWeightImageId: data.viewWeightImageId, tallyImageId: data.tallyImageId,
+    relayerUrl: data.relayerUrl === undefined ? undefined : relayEndpoint(data.relayerUrl),
     gateways: gateways.map(value => httpUrl(value, response.url)), publishUrl: publisher ? httpUrl(publisher, response.url) : undefined };
 }

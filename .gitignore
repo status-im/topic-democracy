@@ -48,6 +48,7 @@ npm-debug.log
 /cache/
 /broadcast/
 /deployments/
+/.relayer/
 /prover/target/
 /prover/methods/guest/target/
 

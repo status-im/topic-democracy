@@ -15,6 +15,8 @@ Install the prerequisites under [Contract development](#contract-development) an
 3. Start `npm run storage:serve` in another terminal. This publishes metadata selected in the forms.
 4. Run `npm run dev` and open the local Vite URL. Browse without a wallet. To submit transactions, connect a browser wallet configured for the local Anvil chain. Use a development account funded by that node.
 
+To sponsor ballot publication, run `npm run relayer:serve` with a funded signer and the packed approval or veto tracks you want to cover. Set the dashboard manifest’s `relayerUrl` to the service’s `/ballots` endpoint. Voters can then choose **Sign and send to relayer** and check their ballot’s position on-chain. [Relayer setup and HTTP API](doc/gasless-delegated-tally.md#running-the-ballot-relayer)
+
 Open **Democracies → Root democracy → Spawn sub-democracy**. Choose each delegation source independently, review its controller and inheritance, then submit. A fresh browser can discover the child from the factory logs. To create a governed topic instead, open **New proposal → Add topic**. The proposal page shows the two voting periods, snapshot token weights, and separate tabulation, finalization and settlement actions. **Portable signed ballots** exports individual EIP-712 votes and complete batches for another participant to publish or reveal.
 
 The local test token starts with zero supply. To give your development wallet voting weight, call `mint(uint256)` on the deployed `TestStatusNetwork` from that wallet before the voting snapshot. Amounts are in token base units. [Local test mint](contracts/status/TestStatusNetwork.sol)
@@ -31,7 +33,7 @@ Use the output of `npm run deploy:local` as the deployment manifest format. Each
 
 Creation events carry the SHA-256 digest of a versioned UTF-8 JSON manifest. The IPFS adapter maps it to a raw CIDv1. Readers verify the bytes and match proposal actions against both on-chain ballot contracts. The publisher checks a durable Kubo pin and reads its contents back before acknowledging publication. Forms can also import a verified, already-pinned CID. Additional storage providers can implement the byte-level `ContentBackend` interface. [Manifest adapter](storage/manifest.ts) · [Publisher](storage/server.ts)
 
-The publisher accepts JSON up to 64 KiB. Set `PUBLISH_ORIGINS` to a comma-separated list of dashboard origins, `KUBO_RPC` to the operator's private Kubo API, and `PUBLISH_HOST` and `PUBLISH_PORT` for the HTTP listener. The defaults allow Vite on localhost or 127.0.0.1 port 5173 and bind the publisher to 127.0.0.1 port 8787. `PUBLISH_PER_IP` and `PUBLISH_TOTAL` set requests per minute. Back up the pin volume or replicate pins to another node for availability. Wallet signatures and ballot files stay with the participants.
+The publisher accepts JSON up to 64 KiB. Set `PUBLISH_ORIGINS` to a comma-separated list of dashboard origins, `KUBO_RPC` to the operator's private Kubo API, and `PUBLISH_HOST` and `PUBLISH_PORT` for the HTTP listener. The defaults allow Vite on localhost or 127.0.0.1 port 5173 and bind the publisher to 127.0.0.1 port 8787. `PUBLISH_PER_IP` and `PUBLISH_TOTAL` set requests per minute. Back up the pin volume or replicate pins to another node for availability. Sending a ballot to the optional relayer shares its signed choice with the sponsor, who publishes it in the public proposal inbox.
 
 ## Introduction
 
