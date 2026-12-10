@@ -10,20 +10,32 @@
     "node": ">=24.2.0"
   },
   "scripts": {
-    "build": "forge build",
+    "dev": "vite",
+    "build": "forge build && npm run build:ui",
+    "build:ui": "vite build",
+    "preview": "vite preview",
+    "storage:serve": "node storage/server.ts",
     "deploy:local": "node scripts/deploy-local.ts",
-    "test": "forge test && npm run typecheck && npm run test:integration",
+    "test": "forge test && npm run typecheck && npm run test:storage && npm run test:dashboard && npm run test:integration",
     "typecheck": "tsc --noEmit",
     "test:integration": "node --test test/integration/governance.test.ts",
-    "storage:serve": "node storage/server.ts",
-    "test:storage": "node --test test/storage/*.test.ts"
+    "test:storage": "node --test test/storage/*.test.ts",
+    "test:dashboard": "node --test test/dashboard/*.test.ts test/actions/*.test.ts",
+    "test:browser": "npm run build:ui && node --test test/browser/*.test.ts"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.2",
     "@types/node": "24.19.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
     "typescript": "7.0.2",
-    "viem": "2.58.10"
+    "vite": "8.4.2"
   },
   "dependencies": {
-    "multiformats": "14.0.8"
+    "lucide-react": "1.89.0",
+    "multiformats": "14.0.8",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "viem": "2.58.10"
   }
 }

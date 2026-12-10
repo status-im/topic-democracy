@@ -32,7 +32,7 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
   try {
     await run('forge', ['script', 'script/DeployLocal.s.sol:DeployLocal', '--rpc-url', rpcUrl,
       '--sender', sender, '--unlocked', '--broadcast', '--slow', '--non-interactive'],
-    { env: { ...process.env, FOUNDRY_BROADCAST: broadcast }, windowsHide: true });
+    { env: { ...process.env, FOUNDRY_BROADCAST: broadcast, FOUNDRY_CACHE_PATH: join(broadcast, 'cache') }, windowsHide: true });
     const path = join(broadcast, 'DeployLocal.s.sol', String(chainId), 'run-latest.json');
     const { transactions } = JSON.parse(await readFile(path, 'utf8')) as {
       transactions: { transactionType: string; contractName: string; contractAddress: string; hash: Hash }[]

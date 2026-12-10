@@ -1,6 +1,33 @@
 # Topic Democracy
 
-A liquid democracy of topics with a hierarchy of delegates.
+A governance dashboard and Ethereum contracts for topic-specific delegation. Anyone can spawn an independent democracy and choose its approval and veto trust networks. Each can reuse an existing delegation or specialize it with a child delegation, local overrides, and an optional default. A democracy can use its own snapshot voting token. The parent link records provenance. Adding a topic or changing permissions inside a democracy requires a successful governance proposal. [Delegation draft](doc/eip-2502.md)
+
+### Run the dashboard locally
+
+Install the prerequisites under [Contract development](#contract-development) and run `npm ci`. Start a local IPFS node using `docker compose -f storage/compose.yaml up -d`, or run a local Kubo daemon with its RPC on port 5001 and gateway on port 8080. The Compose volume keeps pinned manifests across restarts.
+
+1. Start `anvil --hardfork cancun --chain-id 31337 --block-time 2` in one terminal. Timed mining advances voting and tabulation when there are no transactions.
+2. Run `npm run deploy:local` to create the local root and write the deployment manifest.
+3. Start `npm run storage:serve` in another terminal. This publishes metadata selected in the forms.
+4. Run `npm run dev` and open the local Vite URL. Browse without a wallet. To submit transactions, connect a browser wallet configured for the local Anvil chain. Use a development account funded by that node.
+
+Open **Democracies → Root democracy → Spawn sub-democracy**. Choose each delegation source independently, review its controller and inheritance, then submit. A fresh browser can discover the child from the factory logs. To create a governed topic instead, open **New proposal → Add topic**. The proposal page shows the two voting periods, snapshot token weights, and separate tabulation, finalization and settlement actions. **Portable signed ballots** exports individual EIP-712 votes and complete batches for another participant to publish or reveal.
+
+The local test token starts with zero supply. To give your development wallet voting weight, call `mint(uint256)` on the deployed `TestStatusNetwork` from that wallet before the voting snapshot. Amounts are in token base units. [Local test mint](contracts/status/TestStatusNetwork.sol)
+
+### Configure networks and storage
+
+The static site reads `networks.json` beside its index at runtime. With no catalog it uses `31337.json`. During development put these files in `deployments/`. For a static deployment, build with `npm run build:ui` and serve `dist/` with the intended public network files beside its index. Example catalog:
+
+```json
+[{ "name": "Local Anvil", "manifest": "./31337.json" }]
+```
+
+Use the output of `npm run deploy:local` as the deployment manifest format. Each network needs its numeric `chainId`, HTTP `rpcUrl`, factory `deploymentBlock`, and `addresses` for `DemocracyFactory`, `Democracy` (a root launched by that factory), `DelegationFactory`, `ProposalFactory`, and `MiniMeToken`. On other networks set `gateways` to an array of IPFS gateway base URLs and optionally set `publishUrl` to the operator's full `/manifests` endpoint. Keep credentials out of these public files. The directory reads canonical logs from that deployment block and replays them on a chain reorganization.
+
+Creation events carry the SHA-256 digest of a versioned UTF-8 JSON manifest. The IPFS adapter maps it to a raw CIDv1. Readers verify the bytes and match proposal actions against both on-chain ballot contracts. The publisher checks a durable Kubo pin and reads its contents back before acknowledging publication. Forms can also import a verified, already-pinned CID. Additional storage providers can implement the byte-level `ContentBackend` interface. [Manifest adapter](storage/manifest.ts) · [Publisher](storage/server.ts)
+
+The publisher accepts JSON up to 64 KiB. Set `PUBLISH_ORIGINS` to a comma-separated list of dashboard origins, `KUBO_RPC` to the operator's private Kubo API, and `PUBLISH_HOST` and `PUBLISH_PORT` for the HTTP listener. The defaults allow Vite on localhost or 127.0.0.1 port 5173 and bind the publisher to 127.0.0.1 port 8787. `PUBLISH_PER_IP` and `PUBLISH_TOTAL` set requests per minute. Back up the pin volume or replicate pins to another node for availability. Wallet signatures and ballot files stay with the participants.
 
 ## Introduction
 
@@ -125,7 +152,7 @@ npm run build
 npm test
 ```
 
-`npm test` runs the Forge suites, checks TypeScript, and exercises a signed ballot, a child-topic action and a veto on a fresh Anvil node. The integration suite starts and stops its own node. [Governance coverage](test/checkpoint-governance.md) · [Token and delegation coverage](test/checkpoint-token.md)
+`npm test` runs Forge, TypeScript, storage, directory, portable ballot and viem integration checks. Set `KUBO_BINARY` to the path of the Kubo executable for the real pin and garbage-collection test. Run `npx playwright install chromium`, then `npm run test:browser` for Chromium coverage with isolated Anvil, Kubo, and publisher instances. The browser runner also accepts `ipfs` on PATH. [Governance coverage](test/checkpoint-governance.md) · [Token and delegation coverage](test/checkpoint-token.md)
 
 ### Local deployment
 
@@ -133,4 +160,4 @@ Start `anvil --hardfork cancun --chain-id 31337` in one terminal. Run `npm run d
 
 Finalized proposals keep their results on chain. Democracy consumes an action once, and a failed target call or stake refund reverts the transaction so execution can be retried. A finalized proposal's controller can recover its ETH separately with `withdrawEther(recipient)`.
 
-The React delegation app is retained for a separate frontend migration. Commit `61136a9` contains its Embark environment and the Solidity 0.7.3 checkpoint.
+Commit `61136a9` contains the Embark app and Solidity 0.7.3 checkpoint. The new dashboard requires the discovery events and read methods on the factory-backed contracts. Existing immutable deployments continue using their original interface.
