@@ -1,0 +1,56 @@
+import { useState } from 'react';
+import type { Address } from 'viem';
+import { useGovernance } from '../governance.tsx';
+import { address, hex, uint, useAction, WalletPrompt } from './common.tsx';
+import { mainnetWETH9CodeHash, prepareERC20Adapter, prepareWETH9Adapter } from './erc20Proof.ts';
+import { prepareViewAdapter } from './viewWeight.ts';
+
+export function ERC20WeightSetup({ factory, onSelect }: { factory: Address; onSelect: (adapter?: Address) => void }) {
+  const { account, addresses, client, transact, viewWeightImageId } = useGovernance();
+  const [asset, setAsset] = useState('');
+  const [balances, setBalances] = useState('');
+  const [supply, setSupply] = useState('');
+  const [holder, setHolder] = useState('');
+  const [accounting, setAccounting] = useState('stored');
+  const [verifier, setVerifier] = useState<string>(addresses.TallyVerifier ?? '');
+  const [image, setImage] = useState<string>(viewWeightImageId ?? '');
+  const [reviewedHash, setReviewedHash] = useState<string>(mainnetWETH9CodeHash);
+  const task = useAction();
+  async function prepare() {
+    if (!account) throw Error('Connect a wallet to prepare an adapter.');
+    const token = address(asset.trim(), 'ERC-20 token');
+    let adapter: Address;
+    if (accounting === 'view') {
+      adapter = await prepareViewAdapter(client, transact, factory, { asset: token, verifier: address(verifier.trim(), 'receipt verifier'), imageId: hex(image.trim(), 'ERC-20 view program ID', 32) });
+    } else if (accounting === 'weth9') {
+      adapter = await prepareWETH9Adapter(client, transact, factory, token, hex(reviewedHash.trim(), 'reviewed WETH9 runtime hash', 32));
+    } else {
+      adapter = await prepareERC20Adapter(client, transact, factory, {
+        asset: token, balancesSlot: uint(balances.trim(), 'balances mapping slot'), totalSupplySlot: uint(supply.trim(), 'total supply slot')
+      }, address(holder.trim() || account, 'sample holder'));
+    }
+    onSelect(adapter);
+    return `ERC-20 voting adapter ready at ${adapter}.`;
+  }
+  return <fieldset disabled={task.busy} onChange={() => onSelect(undefined)}><legend>ERC-20 voting adapter</legend>
+    <label>Token accounting<select value={accounting} onChange={e => setAccounting(e.target.value)}>
+      <option value="stored">Stored balances and supply</option><option value="weth9">Canonical WETH9 accounting</option>
+      <option value="view">Proven ERC-20 contract calls</option>
+    </select></label>
+    <label>ERC-20 token address<input value={asset} onChange={e => setAsset(e.target.value)} spellCheck={false} required /></label>
+    {accounting === 'view' ? <>
+      <label>Receipt verifier address<input value={verifier} onChange={e => setVerifier(e.target.value)} required spellCheck={false} /></label>
+      <label>ERC-20 view program ID<input value={image} onChange={e => setImage(e.target.value)} required spellCheck={false} /></label>
+      <small>Use the deployed verifier and reviewed program that authenticates balanceOf and totalSupply against the closing block. This policy supports proxies and computed balances.</small>
+    </> : accounting === 'weth9' ? <>
+      <label>Reviewed runtime code hash<input value={reviewedHash} onChange={e => setReviewedHash(e.target.value)} required spellCheck={false} /></label>
+      <small>The default hash matches Ethereum mainnet WETH9. For another reviewed deployment, confirm its balance mapping occupies slot 3 and totalSupply() returns the contract’s ETH balance. Only holder ledger balances contribute votes.</small>
+    </> : <><p>Use a non-upgradeable token with a full-width balance mapping and supply word. Enter their slots from its verified storage layout.</p>
+    <label>Balances mapping slot<input value={balances} onChange={e => setBalances(e.target.value)} inputMode="numeric" required /></label>
+    <label>Total supply slot<input value={supply} onChange={e => setSupply(e.target.value)} inputMode="numeric" required /></label>
+    <label>Sample holder address<input value={holder} onChange={e => setHolder(e.target.value)} placeholder={account} spellCheck={false} /></label>
+    <small>The dashboard compares these slots with the token’s supply and the sample holder’s balance. Choose a holder with a positive balance to check the mapping.</small></>}
+    <WalletPrompt /><button type="button" disabled={!account} onClick={() => void task.run(prepare)}>Find or deploy ERC-20 adapter</button>
+    {task.notice}
+  </fieldset>;
+}

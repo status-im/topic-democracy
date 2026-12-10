@@ -1,4 +1,4 @@
-import { decodeFunctionData, encodePacked, keccak256, parseAbi, parseAbiItem, zeroHash } from 'viem';
+import { decodeFunctionData, encodePacked, keccak256, parseAbi, parseAbiItem, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex, PublicClient } from 'viem';
 import { factory } from './actions-ui/contracts.ts';
 import { createManifestStore } from '../storage/manifest.ts';
@@ -84,7 +84,7 @@ export class GovernanceIndex {
       if (tx?.to && same(tx.to, this.config.addresses.DemocracyFactory) && tx.blockHash === log.blockHash) {
         const { args } = decodeFunctionData({ abi: factory, data: tx.input });
         const [from, topic, token, approval, veto] = args;
-        if (same(from, parent) && topic === parentTopic && digest === args[8]) launch = { token, approval, veto };
+        if (same(from, parent) && topic === parentTopic && digest === args[8]) launch = { token, approval, veto, ...args[9] };
       }
       democracies.push({ address, parent, parentTopic, digest, launch, title: same(address, this.config.addresses.Democracy) ? 'Root democracy' : 'Democracy ' + shorten(address) });
       keys.push({ democracy: address, id: zeroHash, digest: zeroHash });
@@ -128,6 +128,8 @@ export class GovernanceIndex {
           checkContext(context.parentTopic, item.parentTopic, 'parent topic');
           if (item.launch) {
             checkContext(context.token, item.launch.token, 'launch token');
+            checkContext(context.bondAsset, item.launch.bondAsset ?? zeroAddress, 'configured bond asset');
+            checkContext(context.proposalFactory, item.launch.proposalFactory ?? zeroAddress, 'configured proposal factory');
             checkRole(context.approval, item.launch.approval); checkRole(context.veto, item.launch.veto);
           }
         }

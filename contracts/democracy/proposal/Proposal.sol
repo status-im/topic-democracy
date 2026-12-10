@@ -35,7 +35,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
     uint256 public tabulationBlockEnd;
     uint256 public lastTabulationBlock;
     bytes32[] public signatures;
-    mapping(address => RecordedBallot) private ballots;
+    mapping(address => RecordedBallot) internal ballots;
     mapping(address => address) public tabulated;
     mapping(uint8 => uint256) public results;
     mapping(address => uint256) private claimedWeight;
@@ -73,7 +73,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         QuorumType quorumType,
         address payable ballotController
     ) external onlyDuringConstruction {
-        if (quorumType != QuorumType.Simple) WeightRequirements.requireSupply(snapshotToken);
+        _validateSource(snapshotToken, quorumType);
         token = snapshotToken;
         quorum = quorumType;
         zeroTabulationDelay = tabulationDelay == 0;
@@ -83,6 +83,10 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         voteBlockEnd = startBlock + votingDelay;
         tabulationBlockEnd = voteBlockEnd + (tabulationDelay == 0 ? 1 : tabulationDelay);
         controller = ballotController;
+    }
+
+    function _validateSource(MiniMeToken source, QuorumType policy) internal view virtual {
+        if (policy != QuorumType.Simple) WeightRequirements.requireSupply(source);
     }
 
     /// @notice The configured delay, including zero when the one-block minimum applies.
@@ -104,7 +108,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
      * Anyone can pay to prove and tabulate a committed ballot after voting closes.
      * @param _signatures Merkle root with leaves keccak256(0x00 || vote digest || voter || signature)
      */
-    function voteSigned(bytes32 _signatures) external override votingPeriod {
+    function voteSigned(bytes32 _signatures) external virtual override votingPeriod {
         emit VoteSignatures(signatures.length, _signatures);
         signatures.push(_signatures);
     }
@@ -117,7 +121,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
      * this is important because the safest delegates would be a Multisig
      * @param _vote vote
      */
-    function voteDirect(Vote _vote) external override votingPeriod {
+    function voteDirect(Vote _vote) public virtual override votingPeriod {
         require(_vote == Vote.Approve || _vote == Vote.Reject, "Bad _vote parameter");
         ballots[msg.sender] = RecordedBallot(_vote, true);
         emit Voted(_vote, msg.sender);
@@ -127,7 +131,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
      * @notice tabulates influence of a direct vote
      * @param _voter address which called voteDirect
      */
-    function tabulateDirect(address _voter) external override tabulationPeriod {
+    function tabulateDirect(address _voter) external virtual override tabulationPeriod {
         Vote vote = ballots[_voter].choice;
         require(vote != Vote.Null, "Not voted");
         setTabulation(_voter, _voter, vote);
@@ -142,6 +146,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
      */
     function tabulateSigned(Vote _vote, uint256 _position, bytes32[] calldata _proof, bytes calldata _signature)
         external
+        virtual
         override
         tabulationPeriod
     {
@@ -174,7 +179,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
      * @param _source holder which not voted but have a delegate that voted
      * @param _cached true if should use lookup values from precomputed
      */
-    function tabulateDelegated(address _source, bool _cached) external override tabulationPeriod {
+    function tabulateDelegated(address _source, bool _cached) external virtual override tabulationPeriod {
         require(ballots[_source].choice == Vote.Null, "Source already voted");
         address claimer = delegateOfAt(_source, voteBlockEnd, _cached);
         setTabulation(_source, claimer, ballots[claimer].choice);
@@ -203,7 +208,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
     /**
      * @notice finalizes and set result
      */
-    function finalize() external override tabulationFinished {
+    function finalize() public virtual override tabulationFinished {
         require(result == Vote.Null, "Already finalized");
         Vote finalResult = calculateResult();
         emit FinalResult(finalResult);
@@ -278,7 +283,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
             if (quorum == QuorumType.Absolute) {
                 approved = approvals > (totalTokens / 2);
             } else if (quorum == QuorumType.Qualified) {
-                approved = approvals > (totalTokens * 3) / 5;
+                approved = approvals > (totalTokens / 5) * 3 + ((totalTokens % 5) * 3) / 5;
             }
         }
         finalResult = approved ? Vote.Approve : Vote.Reject;

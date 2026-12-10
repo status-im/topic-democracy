@@ -2,9 +2,9 @@
 
 A governance dashboard and Ethereum contracts for topic-specific delegation. Anyone can spawn an independent democracy and choose its approval and veto trust networks. Each can reuse an existing delegation or specialize it with a child delegation, local overrides, and an optional default. A democracy can use its own snapshot voting token. The parent link records provenance. Adding a topic or changing permissions inside a democracy requires a successful governance proposal. [Delegation draft](doc/eip-2502.md)
 
-An existing fixed-layout ERC-20 can supply historical voting weight through a permissionless storage-proof adapter. Token transfers stay on the original contract. The adapter works with standalone proposals and democracies configured with a zero proposal bond. [Adapter setup and proof submission](doc/regular-token-voting.md#using-the-permissionless-storage-proof-adapter)
+Under **Spawn sub-democracy → Voting asset**, choose a regular ERC-20 or native ETH. The dashboard can prove a reviewed storage layout, canonical WETH9 accounting, or the historical result of an ERC-20 contract call, including a proxy or computed balance. Holders keep their assets in their wallets. A democracy can set a zero proposal bond or select a separate ERC-20 for bonds. [Asset setup and proof submission](doc/regular-token-voting.md#using-the-permissionless-storage-proof-adapter)
 
-To use native ETH, select **Voting asset → Native ETH** when spawning a sub-democracy. Each track counts the holder’s ETH balance at the end of its own closing block using simple majority and a zero proposal bond. During tabulation, enter a holder address, choose **Prove ETH balance**, then tabulate its direct or delegated vote. Anyone can submit the proof. New local deployments include the adapter. [Native ETH snapshots](doc/regular-token-voting.md#native-eth-voting)
+Under **Ballot processing**, choose the complete token electorate for a reviewed balance-conserving token, or the enrolled electorate for assets such as ETH. Voters sign EIP-712 ballots off-chain. Anyone can publish them, check inclusion, and reconstruct the outcome. Each track accepts an independent validity proof when configured with a verifier, or a permissionless on-chain recount. Both approval and veto must finish before a proposal can execute. [Gasless voting and proving instructions](doc/gasless-delegated-tally.md#running-a-packed-election)
 
 ### Run the dashboard locally
 
@@ -67,7 +67,7 @@ Even with advanced democratic properties on delegation, a last minute vote could
 - The veto opens on the approval proposal's final voting block and stays open through that block plus the topic's `startBlockDelay`. With a zero delay, voters have only the shared block to veto. Veto voting can close before the approval tally is final.
 - Veto process is a totally brand new Proposal, that if Approved causes the cancelation of execution proposal.
 - Veto phase gives a second chance of canceling a pending execution proposal.
-- To be executed a proposal needs to be Approved in “Vote” phase and rejected/ignored in “Veto” phase.
+- Execution requires a finalized approval in favor and a finalized veto against vetoing the action.
 - Veto uses different delegation.
 - Veto could have different voting and quorum rules.
 
@@ -88,20 +88,9 @@ Sub democracies can implement their own rules and become governed by the same tr
 
 Sign the EIP-712 message `Ballot(uint8 choice)` with choice 1 for Reject or 2 for Approve. The domain has name `Topic Democracy`, version `1`, the voting chain ID, and the proposal instance as `verifyingContract`. Pass the result of `ballot(chainId, proposal, choice)` to viem's `signTypedData`. [Ballot helpers](utils/signedVote.ts)
 
-Each Merkle leaf is `keccak256(0x00 || voteDigest || voter || signature)`, with the 32-byte digest from `getVoteHash(choice)`, the 20-byte voter address, and a canonical 65-byte signature. Use `voteLeaf` for each ballot and `ballotTree` to produce the root and inclusion proofs. Each internal node hashes its two children in ascending byte order. A direct vote takes precedence. If both signed choices from one voter are proven before tabulation closes, their own and delegated weight goes into the neutral `Conflict` tally.
+**Packed inbox.** Sign once and send the ballot file to any relayer. Anyone can publish one or more records before the deadline. The dashboard can look up the signed record in a confirmed batch. A later direct vote supersedes signed choices for that voter. Otherwise two opposing valid choices count as Conflict, including delegated weight. Publication and proving cost gas or compute for the relayer. [Complete tally workflow](doc/gasless-delegated-tally.md#running-a-packed-election)
 
-Absolutely free to vote, outsourcing the cost to the execution of proposal.
-
-Topic Democracy enables users to set delegates and vote in proposals, by sending their signature in a specific status.im #channels, volunteers can include all signatures in one transaction near voting period end. 
-Proposals are first voted by users and later tabulated, only if an inchain consequence is required the proposal is processed in chain. 
-The processing of proposals is done by stake, which can be proven as wrong to transfer the stake to prover. (TBD)
-
-Anyone can be a volunteer to include merkle root of voters signatures in the proposals.
-- A likely volunteer would be proponent, however it would only include approval votes. 
-- Volunteering voters could include their signed vote along other user’s vote.
-- Voters should wait for volunteer merkle proof response and verify vote inclusion.
-Gas intense operations are done in tabulation, using signatures and merkle proofs provided by volunteers or collected from whisper channels. 
-Tabulation opens in the block after voting ends and closes at the proposal's fixed `tabulationBlockEnd`, inclusive. The topic's tabulation delay sets the number of blocks available, with a minimum of one. Anyone can finalize in the following block. A proposal with no counted votes is rejected, so an unused veto can expire.
+**Legacy claims.** The default proposal factory accepts a sorted-pair Merkle root. Each leaf is `keccak256(0x00 || voteDigest || voter || signature)`. A sponsor reveals each counted signed ballot and submits delegated claims between the voting close and the fixed tabulation deadline. Both factories apply the topic's quorum rules independently to approval and veto.
 
 #### Delegations
 

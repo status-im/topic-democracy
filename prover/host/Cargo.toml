@@ -1,0 +1,16 @@
+[package]
+name = "topic-prover"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+
+[dependencies]
+tally-methods = { path = "../methods" }
+topic-tally = { path = "../tally" }
+risc0-zkvm = { version = "=3.1.0", default-features = false, features = ["client"] }
+risc0-steel = { git = "https://github.com/Wollac/steel", rev = "4cc27367913b712408c04e2facdfaf35b5146a8c", features = ["host"] }
+alloy-primitives = "1"
+anyhow = "1"
+serde_json = "1"
+hex = "0.4"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
