@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity 0.9.0;
 
-import {DemocracyCore, MiniMeToken, DelegationFactory, ProposalFactory, Delegation, Proposal} from "./Democracy.sol";
+import {DemocracyCore, MiniMeToken, DelegationFactory, ProposalFactory, IDelegation, IProposal} from "./Democracy.sol";
 import {MinimalProxy} from "../deploy/ERC1167.sol";
 
 struct DelegationChoice {
-    Delegation source;
+    IDelegation source;
     bool specialize;
     address defaultDelegate;
 }
@@ -27,7 +27,7 @@ contract SpawnedDemocracy is DemocracyCore {
         DelegationChoice calldata approval,
         DelegationChoice calldata veto,
         uint256 stake,
-        Proposal.QuorumType quorum,
+        IProposal.QuorumType quorum,
         uint256[3] calldata periods
     ) external {
         require(msg.sender == factory && address(token) == address(0), "Unauthorized");
@@ -50,7 +50,7 @@ contract SpawnedDemocracy is DemocracyCore {
         );
     }
 
-    function _resolve(DelegationChoice calldata choice) private returns (Delegation) {
+    function _resolve(DelegationChoice calldata choice) private returns (IDelegation) {
         if (address(choice.source) != address(0)) {
             choice.source.delegatedTo(address(this));
             choice.source.delegatedToAt(address(this), block.number);
@@ -85,7 +85,7 @@ contract DemocracyFactory {
         DelegationChoice calldata approval,
         DelegationChoice calldata veto,
         uint256 stake,
-        Proposal.QuorumType quorum,
+        IProposal.QuorumType quorum,
         uint256[3] calldata periods,
         bytes32 manifestHash
     ) external returns (SpawnedDemocracy democracy) {

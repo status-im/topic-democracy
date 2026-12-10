@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity 0.9.0;
 
-import "../token/MiniMeToken.sol";
-import "./delegation/DelegationFactory.sol";
-import "./proposal/ProposalFactory.sol";
+import {MiniMeToken} from "../token/MiniMeToken.sol";
+import {IDelegation} from "./delegation/IDelegation.sol";
+import {DelegationFactory} from "./delegation/DelegationFactory.sol";
+import {IProposal} from "./proposal/IProposal.sol";
+import {ProposalFactory} from "./proposal/ProposalFactory.sol";
 
 /**
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
@@ -17,11 +19,11 @@ abstract contract DemocracyCore {
 
     struct Topic {
         bytes32 parent;
-        Delegation approveDelegation;
-        Delegation vetoDelegation;
+        IDelegation approveDelegation;
+        IDelegation vetoDelegation;
         ProposalFactory proposalFactory;
         uint256 stakeValue;
-        Proposal.QuorumType quorum;
+        IProposal.QuorumType quorum;
         uint256 startBlockDelay;
         uint256 votingBlockDelay;
         uint256 tabulationBlockDelay;
@@ -30,7 +32,7 @@ abstract contract DemocracyCore {
     struct ProposalData {
         address proponent;
         MiniMeToken stakeToken;
-        Proposal vetoProposal;
+        IProposal vetoProposal;
         uint256 lockedStake;
         bytes32 topic;
         address destination;
@@ -82,15 +84,15 @@ abstract contract DemocracyCore {
                 _data
             )
         );
-        Proposal approveProposal = topic.proposalFactory.createProposal(proposalToken, topic.approveDelegation, dataHash, topic.tabulationBlockDelay, blockStart, topic.votingBlockDelay, topic.quorum);
-        Proposal vetoProposal = topic.proposalFactory.createProposal(proposalToken, topic.vetoDelegation, dataHash, topic.tabulationBlockDelay, blockEnd, topic.startBlockDelay, topic.quorum);
+        IProposal approveProposal = topic.proposalFactory.createProposal(proposalToken, topic.approveDelegation, dataHash, topic.tabulationBlockDelay, blockStart, topic.votingBlockDelay, topic.quorum);
+        IProposal vetoProposal = topic.proposalFactory.createProposal(proposalToken, topic.vetoDelegation, dataHash, topic.tabulationBlockDelay, blockEnd, topic.startBlockDelay, topic.quorum);
 
         emit ProposalCreated(address(approveProposal), address(vetoProposal), _topicId, manifestHash);
         proposals[address(approveProposal)] = ProposalData(msg.sender, proposalToken, vetoProposal, topic.stakeValue, _topicId, _destination, _data);
     }
 
     function executeProposal(
-        Proposal proposal
+        IProposal proposal
     ) 
         external 
         returns (bool success, bytes memory r) 
@@ -144,7 +146,7 @@ abstract contract DemocracyCore {
         ProposalFactory _proposalFactory,
         bytes32 parentTopic,
         uint256 _stakeValue,
-        Proposal.QuorumType quorum,
+        IProposal.QuorumType quorum,
         uint256[3] calldata periods,
         address[] calldata allowedDests,
         bytes4[] calldata allowedSigs,
@@ -172,7 +174,7 @@ abstract contract DemocracyCore {
         ProposalFactory _proposalFactory,
         bytes32 _parentTopic,
         uint256 _stakeValue,
-        Proposal.QuorumType quorum,
+        IProposal.QuorumType quorum,
         uint256 startBlockDelay,
         uint256 votingBlockDelay,
         uint256 tabulationBlockDelay
@@ -270,10 +272,10 @@ contract Democracy is DemocracyCore {
         MiniMeToken _token,
         DelegationFactory _delegationFactory,
         ProposalFactory _proposalFactory,
-        Delegation _parentApproveDelegation,
-        Delegation _parentVetoDelegation,
+        IDelegation _parentApproveDelegation,
+        IDelegation _parentVetoDelegation,
         uint256 _stakeValue,
-        Proposal.QuorumType _quorumType,
+        IProposal.QuorumType _quorumType,
         uint256 startBlockDelay,
         uint256 votingBlockDelay,
         uint256 tabulationBlockDelay
@@ -311,7 +313,7 @@ contract Democracy is DemocracyCore {
         ProposalFactory _proposalFactory,
         bytes32 parentTopic,
         uint256 _stakeValue,
-        Proposal.QuorumType quorum,
+        IProposal.QuorumType quorum,
         uint256 startBlockDelay,
         uint256 votingBlockDelay,
         uint256 tabulationBlockDelay,

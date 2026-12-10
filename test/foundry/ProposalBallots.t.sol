@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity 0.9.0;
 
-import {GovernanceFixture, Proposal, ProposalBase, Delegation} from "./GovernanceFixture.sol";
+import {GovernanceFixture, IProposal, Proposal, IDelegation} from "./GovernanceFixture.sol";
 
 contract ProposalBallotsTest is GovernanceFixture {
-    function _digest(address proposal, uint256 chainId, Proposal.Vote choice) private pure returns (bytes32) {
+    function _digest(address proposal, uint256 chainId, IProposal.Vote choice) private pure returns (bytes32) {
         bytes32 domain = keccak256(
             abi.encode(
                 keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
@@ -27,14 +27,14 @@ contract ProposalBallotsTest is GovernanceFixture {
         return keccak256(abi.encodePacked(bytes1(0), digest, signer, sig));
     }
 
-    function _commit(ProposalBase p, uint256 key, Proposal.Vote choice) private returns (bytes memory sig) {
+    function _commit(Proposal p, uint256 key, IProposal.Vote choice) private returns (bytes memory sig) {
         bytes32 digest = _digest(address(p), block.chainid, choice);
         assertEq(p.getVoteHash(choice), digest);
         sig = _signature(key, digest);
         p.voteSigned(_leaf(digest, vm.addr(key), sig));
     }
 
-    function _reveal(ProposalBase p, Proposal.Vote choice, uint256 index, bytes memory sig) private {
+    function _reveal(Proposal p, IProposal.Vote choice, uint256 index, bytes memory sig) private {
         p.tabulateSigned(choice, index, new bytes32[](0), sig);
     }
 
@@ -43,8 +43,8 @@ contract ProposalBallotsTest is GovernanceFixture {
         address bob = vm.addr(2);
         _mint(alice, 6);
         _mint(bob, 4);
-        ProposalBase p = _openProposal();
-        ProposalBase other = _openProposal();
+        Proposal p = _openProposal();
+        Proposal other = _openProposal();
         bytes32 digest = _digest(address(p), block.chainid, YES);
         bytes memory a = _signature(1, digest);
         bytes memory b = _signature(2, digest);
@@ -79,7 +79,7 @@ contract ProposalBallotsTest is GovernanceFixture {
     }
 
     function testBallotSignatureChecksCanonicalScalarAndRecoveryId() public {
-        ProposalBase p = _openProposal();
+        Proposal p = _openProposal();
         address signer = vm.addr(1);
         bytes32 digest = _digest(address(p), block.chainid, YES);
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(1, digest);
@@ -115,17 +115,17 @@ contract ProposalBallotsTest is GovernanceFixture {
     }
 
     function testQualifiedSignedTieRejects() public {
-        _signedQuorum(Proposal.QuorumType.Qualified, 5, 5, false);
+        _signedQuorum(IProposal.QuorumType.Qualified, 5, 5, false);
     }
 
     function testQualifiedQuorumRequiresMoreThanSixtyPercent() public {
-        _signedQuorum(Proposal.QuorumType.Qualified, 6, 4, false);
+        _signedQuorum(IProposal.QuorumType.Qualified, 6, 4, false);
     }
 
-    function _signedQuorum(Proposal.QuorumType quorum, uint256 approvals, uint256 rejects, bool expected) private {
+    function _signedQuorum(IProposal.QuorumType quorum, uint256 approvals, uint256 rejects, bool expected) private {
         _mint(vm.addr(1), approvals);
         _mint(vm.addr(2), rejects);
-        ProposalBase p = _newProposal(quorum, vm.getBlockNumber(), 5);
+        Proposal p = _newProposal(quorum, vm.getBlockNumber(), 5);
         bytes memory yes = _commit(p, 1, YES);
         bytes memory no = _commit(p, 2, NO);
         _tabulation(p);
@@ -143,7 +143,7 @@ contract ProposalBallotsTest is GovernanceFixture {
         _checkConflict(NO, YES);
     }
 
-    function _checkConflict(Proposal.Vote first, Proposal.Vote second) private {
+    function _checkConflict(IProposal.Vote first, IProposal.Vote second) private {
         address signer = vm.addr(1);
         address nearer = vm.addr(2);
         _mint(signer, 7);
@@ -151,7 +151,7 @@ contract ProposalBallotsTest is GovernanceFixture {
         _mint(voter, 3);
         _delegate(nearer, signer);
         _delegate(voter, signer);
-        ProposalBase p = _openProposal();
+        Proposal p = _openProposal();
         bytes memory a = _commit(p, 1, first);
         bytes memory b = _commit(p, 1, second);
         bytes memory c = _commit(p, 2, YES);
@@ -177,7 +177,7 @@ contract ProposalBallotsTest is GovernanceFixture {
         address signer = vm.addr(1);
         _mint(signer, 4);
         _delegate(signer, delegate);
-        ProposalBase p = _openProposal();
+        Proposal p = _openProposal();
         bytes memory sig = _commit(p, 1, YES);
         _vote(p, signer, NO);
         _vote(p, delegate, YES);
@@ -198,7 +198,7 @@ contract ProposalBallotsTest is GovernanceFixture {
         address signer = vm.addr(1);
         _mint(defaultVoter, 3);
         _mint(signer, 7);
-        ProposalBase p = _openProposal();
+        Proposal p = _openProposal();
         _vote(p, defaultVoter, NO);
         bytes memory sig = _commit(p, 1, YES);
         _tabulation(p);
@@ -207,13 +207,13 @@ contract ProposalBallotsTest is GovernanceFixture {
         assertEq(p.tabulated(signer), defaultVoter);
         assertEq(p.results(uint8(NO)), 10);
         vm.expectEmit(address(p));
-        emit Proposal.Voted(YES, signer);
+        emit IProposal.Voted(YES, signer);
         vm.expectEmit(address(p));
-        emit Proposal.Claimed(YES, signer, signer);
+        emit IProposal.Claimed(YES, signer, signer);
         vm.expectEmit(address(p));
-        emit Proposal.PartialResult(NO, 3);
+        emit IProposal.PartialResult(NO, 3);
         vm.expectEmit(address(p));
-        emit Proposal.PartialResult(YES, 7);
+        emit IProposal.PartialResult(YES, 7);
         _reveal(p, YES, 0, sig);
         assertEq(p.results(uint8(YES)), 7);
         assertEq(p.results(uint8(NO)), 3);
@@ -222,13 +222,13 @@ contract ProposalBallotsTest is GovernanceFixture {
     }
 
     function testEmptyDefaultSelfAndTailWithoutVotersTerminate() public {
-        delegation = delegationFactory.createDelegation(Delegation(address(0)));
+        delegation = delegationFactory.createDelegation(IDelegation(address(0)));
         _delegate(voter, delegate);
         _delegate(delegate, defaultVoter);
         _delegate(defaultVoter, delegate);
         address self = makeAddr("self");
         _delegate(self, self);
-        ProposalBase p = _openProposal();
+        Proposal p = _openProposal();
         _tabulation(p);
         address[4] memory sources = [voter, delegate, self, address(0)];
         for (uint256 i; i < sources.length; ++i) {
@@ -254,7 +254,7 @@ contract ProposalBallotsTest is GovernanceFixture {
         _delegate(delegate, nearer);
         _delegate(nearer, farther);
         _delegate(farther, voter);
-        ProposalBase p = _openProposal();
+        Proposal p = _openProposal();
         bytes memory a = _commit(p, 1, YES);
         bytes memory b = _commit(p, 2, YES);
         _tabulation(p);
@@ -283,7 +283,7 @@ contract ProposalBallotsTest is GovernanceFixture {
         _delegate(voter, delegate);
         _delegate(delegate, defaultVoter);
         _mint(voter, 5);
-        ProposalBase p = _openProposal();
+        Proposal p = _openProposal();
         _vote(p, defaultVoter, YES);
         _tabulation(p);
         // Warm the uncached path before measuring so cold reads cannot explain the saving.

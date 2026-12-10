@@ -3,7 +3,7 @@ pragma solidity 0.9.0;
 
 import {DemocracyFixture} from "./Democracy.t.sol";
 import {MiniMeToken} from "../../contracts/token/MiniMeToken.sol";
-import {ProposalBase} from "../../contracts/democracy/proposal/ProposalBase.sol";
+import {Proposal} from "../../contracts/democracy/proposal/Proposal.sol";
 
 contract PausableAction {
     error Paused();
@@ -21,15 +21,15 @@ contract PausableAction {
 }
 
 contract StakeRefundTest is DemocracyFixture {
-    function _approvedAction() private returns (ProposalBase approval) {
-        ProposalBase veto;
+    function _approvedAction() private returns (Proposal approval) {
+        Proposal veto;
         (approval, veto) = _propose(bytes32(0), address(token), abi.encodeCall(token.approve, (delegate, 42)));
         _decide(approval, veto, false);
     }
 
     function testOutstandingProposalRefundsItsOriginalTokenAfterTokenChange() public {
         uint256 startingBalance = token.balanceOf(voter);
-        ProposalBase pending = _approvedAction();
+        Proposal pending = _approvedAction();
         MiniMeToken replacement = MiniMeToken(
             payable(deployCode(
                     "MiniMeToken.sol:MiniMeToken",
@@ -50,7 +50,7 @@ contract StakeRefundTest is DemocracyFixture {
 
     function testRetryAfterRefundReturnsFalse() public {
         uint256 startingBalance = token.balanceOf(voter);
-        ProposalBase pending = _approvedAction();
+        Proposal pending = _approvedAction();
         vm.mockCall(address(token), abi.encodeCall(token.transfer, (voter, STAKE)), abi.encode(false));
         vm.expectRevert("Stake refund failed");
         democracy.executeProposal(pending);
@@ -70,7 +70,7 @@ contract StakeRefundTest is DemocracyFixture {
     function testRevertedActionCanExecuteAfterTheTargetResumes() public {
         PausableAction action = new PausableAction();
         uint256 startingBalance = token.balanceOf(voter);
-        (ProposalBase approval, ProposalBase veto) =
+        (Proposal approval, Proposal veto) =
             _propose(bytes32(0), address(action), abi.encodeCall(action.execute, ()));
         _decide(approval, veto, false);
         vm.expectRevert(PausableAction.Paused.selector);

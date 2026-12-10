@@ -1,39 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity 0.9.0;
 
-import "../../deploy/InstanceFactory.sol";
-import "./DelegationAbstract.sol";
+import {GovernanceInstanceFactory} from "../../deploy/GovernanceInstanceFactory.sol";
+import {Delegation} from "./Delegation.sol";
+import {IDelegation} from "./IDelegation.sol";
 
-/**
- * @title DelegationFactory
- * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
- * @dev Creates initialized delegation instances.
- */
-contract DelegationFactory is TypedInstanceFactory {
+/// @notice Creates a fixed-target delegation and initializes its trust settings atomically.
+contract DelegationFactory is GovernanceInstanceFactory {
+    constructor(Delegation implementation) GovernanceInstanceFactory(implementation) {}
 
-    constructor(DelegationAbstract _base, DelegationAbstract _init)
-        TypedInstanceFactory(_base, _init)
-    { }
-
-    function createDelegation(
-        Delegation /*_parent*/
-    ) 
-        external 
-        returns (DelegationAbstract instance)
-    {
-        return DelegationAbstract(address(defaultCreate()));
+    function createDelegation(IDelegation parent) external returns (Delegation) {
+        return createDelegation(parent, address(0), address(0));
     }
 
-    function createDelegation(
-        Delegation /*_parent*/,
-        address /*_controller*/,
-        address /*_defaultDelegate*/
-    ) 
-        external 
-        returns (DelegationAbstract instance)
+    function createDelegation(IDelegation parent, address initialController, address defaultDelegate)
+        public
+        returns (Delegation)
     {
-        return DelegationAbstract(address(defaultCreate()));
+        bytes memory data = abi.encodeCall(Delegation.initialize, (parent, payable(initialController), defaultDelegate));
+        return Delegation(_createInstance(data));
     }
-    
-
 }

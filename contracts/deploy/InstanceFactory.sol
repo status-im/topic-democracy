@@ -6,8 +6,8 @@ import {ERC1167} from "./ERC1167.sol";
 import {Instance} from "./Instance.sol";
 import {IInstance} from "./IInstance.sol";
 
-/// @notice The controller selects the pair used by future default deployments.
-abstract contract TypedInstanceFactory is Controlled {
+/// @notice Standalone factory for callers supplying separate implementation and initializer contracts.
+contract InstanceFactory is Controlled {
     IInstance public base;
     IInstance public initializer;
 
@@ -31,8 +31,9 @@ abstract contract TypedInstanceFactory is Controlled {
         emit ImplementationSelected(implementation, init);
     }
 
-    function defaultCreate() internal returns (Instance instance) {
-        instance = new Instance(base, initializer, msg.data);
+    /// @dev Pass the original selector and arguments to the configured initializer.
+    fallback() external {
+        Instance instance = new Instance(base, initializer, msg.data);
         emit InstanceCreated(instance);
     }
 
@@ -51,16 +52,6 @@ abstract contract TypedInstanceFactory is Controlled {
         returns (address)
     {
         bytes32 codeHash = keccak256(bytes.concat(type(Instance).creationCode, abi.encode(implementation, init, data)));
-        bytes32 digest = keccak256(abi.encodePacked(bytes1(0xff), address(this), bytes32(salt), codeHash));
-        return address(uint160(uint256(digest)));
-    }
-}
-
-/// @notice Generic factory that accepts arbitrary initializer selectors through its fallback.
-contract InstanceFactory is TypedInstanceFactory {
-    constructor(IInstance implementation, IInstance init) TypedInstanceFactory(implementation, init) {}
-
-    fallback() external {
-        defaultCreate();
+        return ERC1167.predictAddress(codeHash, salt);
     }
 }

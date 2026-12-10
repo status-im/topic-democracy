@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity 0.9.0;
 
-import "./Delegation.sol";
+import {IDelegation} from "./IDelegation.sol";
 
 abstract contract DelegationReader {
     struct CachedDelegate {
@@ -9,8 +9,8 @@ abstract contract DelegationReader {
         uint96 epoch;
     }
 
-    Delegation public delegation;
-    // Pack the cache revision with the delegation address to preserve the proxy layout.
+    IDelegation public delegation;
+    // The address and cache revision share one storage slot.
     uint96 internal delegationCacheEpoch;
     mapping(address => CachedDelegate) private delegationOf;
 

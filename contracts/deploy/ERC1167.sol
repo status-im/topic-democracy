@@ -8,6 +8,22 @@ library ERC1167 {
         if (target.code.length == 0) revert MissingCode(target);
     }
 
+    /// @dev EIP-1014 address for this factory and its complete constructor bytecode hash.
+    function predictAddress(bytes32 codeHash, uint256 salt) internal view returns (address) {
+        bytes32 digest = keccak256(abi.encodePacked(bytes1(0xff), address(this), bytes32(salt), codeHash));
+        return address(uint160(uint256(digest)));
+    }
+
+    /// @dev The constructor checks for code at the initializer or fixed target before it can complete.
+    function delegateInitialize(address initializer, bytes memory data) internal {
+        (bool ok, bytes memory reason) = initializer.delegatecall(data);
+        if (!ok) {
+            assembly ("memory-safe") {
+                revert(add(reason, 32), mload(reason))
+            }
+        }
+    }
+
     /// @dev Final constructor operation. Installs the canonical fixed-target runtime (ERC-1167).
     function install(address implementation) internal view {
         requireCode(implementation);

@@ -2,7 +2,7 @@
 pragma solidity 0.9.0;
 
 import {Vm} from "forge-std/Vm.sol";
-import {GovernanceFixture, ProposalBase, Delegation} from "./GovernanceFixture.sol";
+import {GovernanceFixture, Proposal, IDelegation} from "./GovernanceFixture.sol";
 import {Democracy, DemocracyCore} from "../../contracts/democracy/Democracy.sol";
 import {MiniMeToken} from "../../contracts/token/MiniMeToken.sol";
 
@@ -22,8 +22,8 @@ abstract contract DemocracyFixture is GovernanceFixture {
                     token,
                     delegationFactory,
                     proposalFactory,
-                    Delegation(address(0)),
-                    Delegation(address(0)),
+                    IDelegation(address(0)),
+                    IDelegation(address(0)),
                     STAKE,
                     SIMPLE,
                     START_DELAY,
@@ -39,7 +39,7 @@ abstract contract DemocracyFixture is GovernanceFixture {
 
     function _propose(bytes32 topic, address destination, bytes memory data)
         internal
-        returns (ProposalBase approval, ProposalBase veto)
+        returns (Proposal approval, Proposal veto)
     {
         uint256 start = vm.getBlockNumber() + START_DELAY;
         vm.recordLogs();
@@ -57,10 +57,10 @@ abstract contract DemocracyFixture is GovernanceFixture {
             }
         }
         assertEq(count, 2);
-        return (ProposalBase(instances[0]), ProposalBase(instances[1]));
+        return (Proposal(instances[0]), Proposal(instances[1]));
     }
 
-    function _decide(ProposalBase approval, ProposalBase veto, bool approveVeto) internal {
+    function _decide(Proposal approval, Proposal veto, bool approveVeto) internal {
         vm.roll(approval.blockStart());
         _vote(approval, voter, YES);
         vm.roll(veto.blockStart());
@@ -79,7 +79,7 @@ abstract contract DemocracyFixture is GovernanceFixture {
     }
 
     function _pass(bytes32 topic, address destination, bytes memory data) internal {
-        (ProposalBase approval, ProposalBase veto) = _propose(topic, destination, data);
+        (Proposal approval, Proposal veto) = _propose(topic, destination, data);
         _decide(approval, veto, false);
         (bool success,) = democracy.executeProposal(approval);
         assertTrue(success);
@@ -104,7 +104,7 @@ contract DemocracyTest is DemocracyFixture {
         vm.prank(address(democracy));
         democracy.addTopicWithManifest(topic, proposalFactory, bytes32(0), STAKE, SIMPLE,
             [START_DELAY, VOTING_DELAY, TABULATION_DELAY], destinations, selectors, keccak256("metadata"));
-        (ProposalBase approval, ProposalBase veto) =
+        (Proposal approval, Proposal veto) =
             _propose(topic, address(token), abi.encodeCall(token.approve, (delegate, 42)));
         _decide(approval, veto, false);
         vm.prank(address(democracy));
@@ -119,7 +119,7 @@ contract DemocracyTest is DemocracyFixture {
 
     function testApprovalAndVetoUseTheConfiguredDurations() public {
         uint256 start = vm.getBlockNumber() + START_DELAY;
-        (ProposalBase approval, ProposalBase veto) = _propose(0, delegate, "");
+        (Proposal approval, Proposal veto) = _propose(0, delegate, "");
         assertEq(approval.blockStart(), start);
         assertEq(approval.voteBlockEnd(), start + VOTING_DELAY);
         assertEq(veto.blockStart(), start + VOTING_DELAY);
@@ -130,7 +130,7 @@ contract DemocracyTest is DemocracyFixture {
 
     function testFundedProposalExecutesOnceAndItsFinalizedHistoryRemainsReadable() public {
         bytes memory action = abi.encodeCall(token.approve, (delegate, 42));
-        (ProposalBase approval, ProposalBase veto) = _propose(0, address(token), action);
+        (Proposal approval, Proposal veto) = _propose(0, address(token), action);
         assertEq(token.balanceOf(voter), 100 - STAKE);
         vm.deal(address(approval), 1 ether);
         vm.deal(address(veto), 2 ether);
@@ -159,7 +159,7 @@ contract DemocracyTest is DemocracyFixture {
     }
 
     function testVetoBlocksActionAndLeavesStakeLocked() public {
-        (ProposalBase approval, ProposalBase veto) =
+        (Proposal approval, Proposal veto) =
             _propose(0, address(token), abi.encodeCall(token.approve, (delegate, 42)));
         _decide(approval, veto, true);
         (bool executed,) = democracy.executeProposal(approval);

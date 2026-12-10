@@ -158,24 +158,24 @@ npm test
 
 #### Instance deployment and factory upgrades
 
-Each new proposal, delegation, and democracy uses the canonical 45-byte ERC-1167 runtime. The forwarding address is embedded in the bytecode at offsets 10 through 29. Wallets and explorers can inspect it directly. Solidity's native `new` and `new Instance{salt: …}` handle creation. [ERC-1167](https://eips.ethereum.org/EIPS/eip-1167) · [EIP-1014 CREATE2](https://eips.ethereum.org/EIPS/eip-1014)
+Each new proposal, delegation, and democracy uses the canonical 45-byte ERC-1167 runtime. Wallets and explorers can read the fixed implementation address from bytes 10 through 29. Solidity's native `new` and salted `new` handle creation. [ERC-1167](https://eips.ethereum.org/EIPS/eip-1167) · [EIP-1014 CREATE2](https://eips.ethereum.org/EIPS/eip-1014)
 
 OpenZeppelin Contracts 5.6.1 declares a Solidity 0.8.x pragma for its Clones library. This project keeps Solidity 0.9.0 and assembles the standard runtime in one shared constructor helper. [OpenZeppelin Clones source](https://github.com/OpenZeppelin/openzeppelin-contracts/blob/v5.6.1/contracts/proxy/Clones.sol) · [ERC-1167 helper](contracts/deploy/ERC1167.sol)
 
-Proposal and delegation initializers run once in the constructor, in the new instance’s storage context. The constructor checks for code at the configured targets and propagates initialization errors. Their models retain the slot-zero `base()` getter through `InstanceStorage`. Solidity callers can import the storage-free `IInstance` interface. Plain democracy clones use the same runtime and their factory initializes them in the creation transaction. [Instance constructor](contracts/deploy/Instance.sol) · [OpenZeppelin clone deployment guidance](https://docs.openzeppelin.com/contracts/5.x/api/proxy#Clones)
+Each governance module has three parts. The interface defines the external voting or delegation protocol. The implementation owns the state, initialization, and behavior. The typed factory encodes the initializer call and creates the instance. Contracts interacting with external trust networks can continue to use the narrow delegation interface. [Proposal implementation](contracts/democracy/proposal/Proposal.sol) · [Delegation interface](contracts/democracy/delegation/IDelegation.sol)
 
-Deploy new proposal and delegation factories with `(implementation, initializer)`. The controller calls `setImplementation(implementation, initializer)` to select the pair for future default instances. Existing instances continue using their original implementation. Integrations using the former prototype, extension, emergency, or upgrade-approval methods must migrate. Consumers of the old `InstanceAbstract` Solidity type can use `IInstance` for calls or inherit `InstanceStorage` when sharing the proposal/delegation model layout.
+Deploy `Proposal` and `Delegation` once each, then pass the matching implementation to each factory's one-argument constructor. The clone constructor runs the initializer against that implementation in the new instance's storage context. Initialization errors roll back creation. After the runtime is installed, calls to `initialize` revert. The clone's `base()` getter reads an immutable implementation address, saving a storage write at creation. The controller can call `setImplementation(implementation)` to select the model for future instances. [Governance clone constructor](contracts/deploy/GovernanceInstance.sol)
 
-For deterministic deployment, call `predictInstanceAddress(implementation, initializer, data, salt)` on the **deploying factory**. The address commits to the factory, salt, and full creation bytecode including all constructor arguments. This version has different creation bytecode, so recalculate pending predictions before funding a counterfactual address. Default factories emit `InstanceCreated`. The permissionless `newInstance` path accepts caller-selected models and emits `DeterministicInstanceCreated`.
+The existing proposal/delegation creation overloads, governance calls, events and read methods keep their ABI. For new deterministic deployments, encode `Proposal.initialize` or `Delegation.initialize` and use `predictInstanceAddress(implementation, data, salt)` and `newInstance(implementation, data, salt)` on the **deploying governance factory**. Recalculate pending predictions before funding an address. Existing deployed instances keep their original code and storage. The standalone generic `InstanceFactory` still supports separately supplied implementations and initializers. [Typed factory](contracts/deploy/GovernanceInstanceFactory.sol) · [Generic factory](contracts/deploy/InstanceFactory.sol)
 
 The table compares median factory-call gas across the same four Foundry suites with Solidity 0.9.0 and the repository's Cancun optimizer settings.
 
-| Deployment | Previous factory (`d013bf7`) | ERC-1167 factory |
+| Deployment | Split implementation (`62e2c14`) | Unified implementation |
 | --- | ---: | ---: |
-| Root delegation | 156,884 | 100,089 |
-| Delegation with controller and default | 226,165 | 169,392 |
-| Proposal | 358,016 | 301,249 |
-| Deterministic instance | 243,429 | 187,364 |
+| Root delegation | 100,089 | 71,237 |
+| Delegation with controller and default | 169,392 | 140,193 |
+| Proposal | 301,249 | 229,225 |
+| Deterministic delegation | 187,364 | 161,804 |
 
 Reproduce with `forge test --match-path 'test/foundry/{Delegation,ProposalLifecycle,Democracy,SubDemocracy}.t.sol' --gas-report`.
 
