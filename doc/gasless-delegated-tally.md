@@ -108,6 +108,10 @@ The vault's *Status Democracy / Notes / Waku v2 for Community Directory Curation
 
 ## Which proof to use
 
+Two design notes extend the implemented public inbox. One specifies how a voter could prove a ballot is valid while keeping the choice encrypted. The other specifies what a challenger would have to show to overturn a bonded batch or tally. Both retain a way for voters to establish inclusion before the track closes. [ZK ballot submission and private voting](private-ballot-submission.md) · [Optimistic ballot submission and tally disputes](optimistic-ballot-submission.md)
+
+The cost depends on which operation changes. In the existing benchmarks, publishing 10,000 public records cost 26,764,660 gas across 20 transactions. Verifying and submitting a complete tally receipt for a separate, small ETH election cost 348,116 gas. An optimistic tally with the same inbox still pays the publication cost. To reduce the cost of **casting** at scale, compare the bytes and fees per accepted ballot as well as the gas to settle the result. [Benchmark conditions and results](#measured-ballot-publication-and-proof-settlement)
+
 | Approach | What Ethereum can verify | Fit for this project |
 | --- | --- | --- |
 | **Recursive validity proof of the tally** | A fixed verifier checks that a specific program consumed the entire sealed inbox and correctly allocated the authenticated snapshot supply. Many off-chain proofs can compose into one final proof per track. | Best match for binding execution without a challenger. The expensive engineering is authenticating the electorate and delegation graph, proving ECDSA recovery, and getting a proof on time. [RISC Zero proof composition](https://dev.risczero.com/api/zkvm/composition) · [Vocdoni DAVINCI paper](https://spec.davinci.vote/) |
