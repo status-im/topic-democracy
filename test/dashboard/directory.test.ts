@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import test from 'node:test';
+import {
+  createPublicClient, createTestClient, custom, getContract, http, parseAbi, parseEventLogs,
+  publicActions, sha256, walletActions, zeroAddress, zeroHash,
+} from 'viem';
+import type { Address, EIP1193RequestFn, Hex } from 'viem';
+import { foundry } from 'viem/chains';
+import { GovernanceIndex } from '../../app/directory.ts';
+import { deployLocal } from '../../scripts/deploy-local.ts';
+import { encodeManifest, manifestStore } from '../../storage/manifest.ts';
+import type { Manifest } from '../../storage/manifest.ts';
+
+const factoryAbi = parseAbi([
+  'function spawn(address,bytes32,address,(address source,bool specialize,address defaultDelegate),(address source,bool specialize,address defaultDelegate),uint256,uint8,uint256[3],bytes32) returns (address)',
+  'event DemocracySpawned(address indexed democracy,address indexed parent,bytes32 indexed parentTopic,bytes32 manifestHash)',
+]);
+const democracyAbi = parseAbi([
+  'function newProposalWithManifest(bytes32,address,bytes,uint256,bytes32)',
+  'function addTopicWithManifest(bytes32,address,bytes32,uint256,uint8,uint256[3],address[],bytes4[],bytes32)',
+]);
+
+test('directory follows canonical logs and verifies metadata independently of wallet availability', { timeout: 120_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'topic-democracy-index-'));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const node = spawn('anvil', ['--host','127.0.0.1','--port','0','--hardfork','cancun','--chain-id','31337'], {
+    stdio: ['ignore','pipe','inherit'], windowsHide: true,
+  });
+  const exited = once(node, 'close');
+  t.after(async () => { node.kill(); await exited; });
+  let rpcUrl: string | undefined;
+  for await (const line of createInterface({ input: node.stdout })) {
+    const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(line)?.[1];
+    if (port) { rpcUrl = 'http://127.0.0.1:' + port; break; }
+  }
+  assert.ok(rpcUrl);
+  const config = { ...await deployLocal(rpcUrl, join(dir, 'deployment.json')), gateways: [] };
+  const chain = createTestClient({ mode: 'anvil', chain: foundry, transport: http(rpcUrl), cacheTime: 0 })
+    .extend(publicActions).extend(walletActions);
+  const [account] = await chain.getAddresses();
+  const rpc = http(rpcUrl)({}).request;
+  const ranges: { from: bigint; to: bigint; succeeded: boolean }[] = [];
+  const publicOnly = custom({ request: (async (args: Parameters<EIP1193RequestFn>[0]) => {
+    assert.ok(['eth_getBlockByNumber','eth_getLogs','eth_call','eth_getTransactionByHash','eth_getTransactionReceipt'].includes(args.method),
+      'Unexpected read-only RPC method ' + args.method);
+    if (args.method === 'eth_getLogs') {
+      const [filter] = args.params as [{ fromBlock: Hex; toBlock: Hex }];
+      const from = BigInt(filter.fromBlock), to = BigInt(filter.toBlock);
+      const succeeded = to - from < 3n;
+      ranges.push({ from, to, succeeded });
+      if (!succeeded) throw new Error('Provider allows at most three blocks per query.');
+    }
+    return rpc(args);
+  }) as EIP1193RequestFn }, { retryCount: 0 });
+  const reader = createPublicClient({ chain: foundry, transport: publicOnly, cacheTime: 0 });
+  const blocks = new Map<Hex, Uint8Array<ArrayBuffer>>();
+  const store = manifestStore({
+    async put(bytes, digest) { blocks.set(digest, bytes); },
+    async get(digest) {
+      const bytes = blocks.get(digest);
+      if (!bytes) throw new Error('Manifest unavailable.');
+      return bytes;
+    },
+  });
+  function save(manifest: Manifest) {
+    const bytes = encodeManifest(manifest), digest = sha256(bytes);
+    blocks.set(digest, bytes);
+    return digest;
+  }
+  const index = new GovernanceIndex(reader, config, store);
+  const factory = getContract({ address: config.addresses.DemocracyFactory, abi: factoryAbi, client: chain });
+  const fresh = { source: zeroAddress, specialize: true, defaultDelegate: zeroAddress };
+  const launch = async (parent: Address, title: string, override: Manifest['context'] = {}) => {
+    const digest = save({ version: 1, kind: 'democracy', chainId: foundry.id, title, description: '',
+      context: { parent, parentTopic: zeroHash, token: config.addresses.MiniMeToken, approval: fresh, veto: fresh, ...override } });
+    const hash = await factory.write.spawn([parent, zeroHash, config.addresses.MiniMeToken, fresh, fresh,
+      0n, 2, [3n, 7n, 12n], digest], { account });
+    const receipt = await chain.waitForTransactionReceipt({ hash });
+    assert.equal(receipt.status, 'success');
+    return parseEventLogs({ abi: factoryAbi, logs: receipt.logs })[0].args.democracy;
+  };
+
+  await chain.mine({ blocks: 11 });
+  const bootstrap = await index.scan();
+  assert.deepEqual(bootstrap.directory.democracies.map(d => d.address), [config.addresses.Democracy]);
+  assert.ok(ranges.some(r => !r.succeeded));
+  assert.ok(ranges.filter(r => r.succeeded).every(r => r.to - r.from < 3n));
+  const snapshot = await chain.snapshot();
+  const child = await launch(config.addresses.Democracy, 'Orphaned democracy');
+  const grandchild = await launch(child, 'Orphaned grandchild');
+  ranges.length = 0;
+  const expanded = await index.scan();
+  assert.ok(ranges.every(r => r.from === bootstrap.head + 1n));
+  assert.deepEqual((await index.hydrate(expanded.directory)).democracies.map(d => d.title),
+    ['Root democracy','Orphaned democracy','Orphaned grandchild']);
+
+  await chain.revert({ id: snapshot });
+  const sibling = await launch(config.addresses.Democracy, 'Replacement child');
+  assert.equal(sibling, child, 'A different history can reuse the same contract address');
+  await chain.mine({ blocks: 2 });
+  ranges.length = 0;
+  const canonical = await index.scan();
+  assert.ok(ranges.some(r => r.from === BigInt(config.deploymentBlock)), 'Replay begins at the configured block');
+  const directory = await index.hydrate(canonical.directory);
+  assert.deepEqual(directory.democracies.map(d => d.title), ['Root democracy','Replacement child']);
+  assert.ok(!directory.topics.some(topic => topic.democracy === grandchild));
+
+  const democracy = getContract({ address: child, abi: democracyAbi, client: chain });
+  const authorities = await launch(child, 'Misstated approval role', { approval: { ...fresh, source: account } });
+  const badVeto = await launch(child, 'Misstated veto role', { veto: { ...fresh, specialize: false } });
+  const badParent = await launch(child, 'Misstated parent', { parent: config.addresses.Democracy });
+  const misplaced = await launch(child, 'Misstated parent topic', { parentTopic: sha256('0xff') });
+  // Seed governed topics directly on the isolated fixture. The viem governance suite
+  // independently exercises exactly this self-call through a passed proposal.
+  await chain.setBalance({ address: child, value: 10n ** 18n });
+  await chain.impersonateAccount({ address: child });
+  const topicIds = [sha256('0x01'), sha256('0x02'), sha256('0x03')];
+  for (const [i, id] of topicIds.entries()) {
+    const context = { democracy: i === 0 ? config.addresses.Democracy : child,
+      topic: i === 1 ? zeroHash : id, parent: i === 2 ? id : zeroHash };
+    const digest = save({ version: 1, kind: 'topic', chainId: foundry.id, title: 'Incorrect topic context', description: '', context });
+    const hash = await democracy.write.addTopicWithManifest([id, config.addresses.ProposalFactory, zeroHash, 0n,
+      2, [3n, 7n, 12n], [], [], digest], { account: child, gas: 1_500_000n });
+    assert.equal((await chain.waitForTransactionReceipt({ hash })).status, 'success');
+  }
+  await chain.stopImpersonatingAccount({ address: child });
+  const amended = await index.hydrate((await index.scan()).directory);
+  for (const address of [authorities, badVeto, badParent, misplaced]) {
+    const launch = amended.democracies.find(d => d.address === address)!;
+    assert.ok(launch.metadataError, 'Mismatched launch context must not supply trusted labels');
+    assert.equal(launch.manifest, undefined);
+    assert.deepEqual(launch.launch?.approval, fresh);
+    assert.deepEqual(launch.launch?.veto, fresh);
+    assert.equal(launch.launch?.token, config.addresses.MiniMeToken);
+  }
+  for (const id of topicIds) {
+    const topic = amended.topics.find(t => t.id === id)!;
+    assert.equal(topic.manifest, undefined);
+    assert.ok(topic.metadataError, 'Mismatched governed topic context must remain unverified');
+  }
+  const beforeProposals = await chain.snapshot();
+  const blank: Manifest = { version: 1, kind: 'proposal', chainId: foundry.id, title: 'Mint budget', context: { democracy: child },
+    description: 'A decision', action: { topic: zeroHash, destination: account, data: '0x1234' } };
+  const mismatch = save({ ...blank, title: 'Different destination', action: { ...blank.action!, destination: child } });
+  const wrongNetwork = save({ ...blank, title: 'Other network', chainId: 1 });
+  const wrongKind = save({ version: 1, kind: 'topic', chainId: foundry.id, title: 'Wrong kind', description: '' });
+  const corrupted = save({ ...blank, title: 'Modified content' });
+  blocks.set(corrupted, encodeManifest(blank));
+  const missing = save({ ...blank, title: 'Missing from gateway' });
+  blocks.delete(missing);
+  const matching = save(blank);
+  const otherCommunity = save({ ...blank, context: { democracy: config.addresses.Democracy } });
+  for (const digest of [matching, mismatch, wrongNetwork, wrongKind, corrupted, missing, otherCommunity]) {
+    const start = await chain.getBlockNumber() + 8n;
+    const hash = await democracy.write.newProposalWithManifest([zeroHash, account, '0x1234', start, digest], { account });
+    assert.equal((await chain.waitForTransactionReceipt({ hash })).status, 'success');
+  }
+  const latest = await index.scan();
+  assert.equal(latest.directory.proposals.length, 7);
+  assert.ok(latest.directory.proposals.every(p => !p.verified && p.action?.destination === account));
+  const hydrated = await index.hydrate(latest.directory);
+  const get = (digest: Hex) => hydrated.proposals.find(p => p.digest === digest)!;
+  assert.equal(get(matching).verified, true);
+  assert.equal(get(matching).title, blank.title);
+  const errors: [Hex, RegExp][] = [[mismatch, /on-chain action/], [wrongNetwork, /different chain/],
+    [wrongKind, /record type/], [corrupted, /digest mismatch/], [missing, /unavailable/], [otherCommunity, /./]];
+  for (const [digest, message] of errors) {
+    assert.match(get(digest).metadataError ?? '', message);
+    assert.equal(get(digest).verified, false);
+    assert.deepEqual(get(digest).action, { destination: account, data: '0x1234' });
+  }
+  await chain.revert({ id: beforeProposals });
+  const replacementHash = await democracy.write.newProposalWithManifest([zeroHash, account, '0xabcd',
+    await chain.getBlockNumber() + 8n, matching], { account });
+  assert.equal((await chain.waitForTransactionReceipt({ hash: replacementHash })).status, 'success');
+  await chain.mine({ blocks: 7 });
+  const replacement = (await index.scan()).directory;
+  assert.equal(replacement.proposals.length, 1);
+  const [onChain] = replacement.proposals;
+  assert.equal(onChain.approval, get(matching).approval);
+  assert.equal(onChain.veto, get(matching).veto);
+  assert.equal(onChain.digest, matching);
+  assert.deepEqual(onChain.action, { destination: account, data: '0xabcd' });
+  // Previously hydrated entries must also lose verification when a reread fails.
+  const rechecked = await index.hydrate({ ...replacement, proposals: [{ ...onChain, manifest: blank, verified: true }] });
+  assert.equal(rechecked.proposals[0].verified, false);
+  assert.equal(rechecked.proposals[0].manifest, undefined);
+  assert.match(rechecked.proposals[0].metadataError ?? '', /on-chain action/);
+});

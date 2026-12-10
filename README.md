@@ -1,6 +1,33 @@
 # Topic Democracy
 
-A liquid democracy of topics with a hierarchy of delegates.
+A governance dashboard and Ethereum contracts for topic-specific delegation. Anyone can spawn an independent democracy and choose its approval and veto trust networks. Each can reuse an existing delegation or specialize it with a child delegation, local overrides, and an optional default. A democracy can use its own snapshot voting token. The parent link records provenance. Adding a topic or changing permissions inside a democracy requires a successful governance proposal. [Delegation draft](doc/eip-2502.md)
+
+### Run the dashboard locally
+
+Install the prerequisites under [Contract development](#contract-development) and run `npm ci`. Start a local IPFS node using `docker compose -f storage/compose.yaml up -d`, or run a local Kubo daemon with its RPC on port 5001 and gateway on port 8080. The Compose volume keeps pinned manifests across restarts.
+
+1. Start `anvil --hardfork cancun --chain-id 31337 --block-time 2` in one terminal. Timed mining advances voting and tabulation when there are no transactions.
+2. Run `npm run deploy:local` to create the local root and write the deployment manifest.
+3. Start `npm run storage:serve` in another terminal. This publishes metadata selected in the forms.
+4. Run `npm run dev` and open the local Vite URL. Browse without a wallet. To submit transactions, connect a browser wallet configured for the local Anvil chain. Use a development account funded by that node.
+
+Open **Democracies → Root democracy → Spawn sub-democracy**. Choose each delegation source independently, review its controller and inheritance, then submit. A fresh browser can discover the child from the factory logs. To create a governed topic instead, open **New proposal → Add topic**. The proposal page shows the two voting periods, snapshot token weights, and separate tabulation, finalization and settlement actions. **Portable signed ballots** exports individual EIP-712 votes and complete batches for another participant to publish or reveal.
+
+The local test token starts with zero supply. To give your development wallet voting weight, call `mint(uint256)` on the deployed `TestStatusNetwork` from that wallet before the voting snapshot. Amounts are in token base units. [Local test mint](contracts/status/TestStatusNetwork.sol)
+
+### Configure networks and storage
+
+The static site reads `networks.json` beside its index at runtime. With no catalog it uses `31337.json`. During development put these files in `deployments/`. For a static deployment, build with `npm run build:ui` and serve `dist/` with the intended public network files beside its index. Example catalog:
+
+```json
+[{ "name": "Local Anvil", "manifest": "./31337.json" }]
+```
+
+Use the output of `npm run deploy:local` as the deployment manifest format. Each network needs its numeric `chainId`, HTTP `rpcUrl`, factory `deploymentBlock`, and `addresses` for `DemocracyFactory`, `Democracy` (a root launched by that factory), `DelegationFactory`, `ProposalFactory`, and `MiniMeToken`. On other networks set `gateways` to an array of IPFS gateway base URLs and optionally set `publishUrl` to the operator's full `/manifests` endpoint. Keep credentials out of these public files. The directory reads canonical logs from that deployment block and replays them on a chain reorganization.
+
+Creation events carry the SHA-256 digest of a versioned UTF-8 JSON manifest. The IPFS adapter maps it to a raw CIDv1. Readers verify the bytes and match proposal actions against both on-chain ballot contracts. The publisher checks a durable Kubo pin and reads its contents back before acknowledging publication. Forms can also import a verified, already-pinned CID. Additional storage providers can implement the byte-level `ContentBackend` interface. [Manifest adapter](storage/manifest.ts) · [Publisher](storage/server.ts)
+
+The publisher accepts JSON up to 64 KiB. Set `PUBLISH_ORIGINS` to a comma-separated list of dashboard origins, `KUBO_RPC` to the operator's private Kubo API, and `PUBLISH_HOST` and `PUBLISH_PORT` for the HTTP listener. The defaults allow Vite on localhost or 127.0.0.1 port 5173 and bind the publisher to 127.0.0.1 port 8787. `PUBLISH_PER_IP` and `PUBLISH_TOTAL` set requests per minute. Back up the pin volume or replicate pins to another node for availability. Wallet signatures and ballot files stay with the participants.
 
 ## Introduction
 
@@ -129,7 +156,7 @@ npm run build
 npm test
 ```
 
-`npm run build` compiles the contracts and builds the delegation app from the generated ABIs. `npm test` runs the Forge suites, checks TypeScript, exercises the governance lifecycle on disposable Anvil nodes, and runs the React and helper tests with simulated providers. [Governance coverage](test/checkpoint-governance.md) · [Token and delegation coverage](test/checkpoint-token.md)
+`npm test` runs Forge, TypeScript, storage, directory, React, portable ballot and viem integration checks. Set `KUBO_BINARY` to the path of the Kubo executable for the real pin and garbage-collection test. Run `npx playwright install chromium`, then `npm run test:browser` for Chromium coverage with isolated Anvil, Kubo, and publisher instances. The browser runner also accepts `ipfs` on PATH. [Governance coverage](test/checkpoint-governance.md) · [Token and delegation coverage](test/checkpoint-token.md)
 
 ### Local deployment
 
@@ -140,8 +167,8 @@ The deployer checks the manifest destination before broadcasting. If publication
 ### Delegation app
 
 1. Start Anvil and run the local deployment above.
-2. Run `npm run dev`. Open the local URL printed by Vite and connect an EIP-1193 wallet configured for that Anvil node on chain 31337. Use a funded local test account.
-3. Create a delegation or open `#/<delegation-address>`. Review the chain before confirming a change. Set the delegate to your account to end the chain or to zero to restore inheritance.
+2. Run `npm run dev`. Open `/delegation.html` on the local URL printed by Vite and connect an EIP-1193 wallet configured for that Anvil node on chain 31337. Use a funded local test account.
+3. Create a delegation or open `/delegation.html#/<delegation-address>`. Review the chain before confirming a change. Set the delegate to your account to end the chain or to zero to restore inheritance.
 
 For a static preview, run `npm run build` after deploying, then `npm run preview`. Rebuild after replacing the deployment manifest. ENS lookup requires a resolver on the connected network. A standard local Anvil node uses hexadecimal addresses.
 
@@ -164,3 +191,5 @@ Approve the Democracy contract to collect the proposal deposit. It sends the dep
 Finalized proposals keep their results on chain. If the target reverts or the stake refund fails, the transaction rolls back. Anyone can retry `executeProposal` after the cause is resolved. A successful retry executes the action and refunds the stake once. A finalized proposal's controller can recover its ETH separately with `withdrawEther(recipient)`.
 
 For direct calls with the ERC-20 selectors `transfer`, `transferFrom` and `approve`, Democracy requires a returned value to be ABI-encoded `true`. The proposal's original stake token must always return this value. Other contracts with these selectors can omit the return value. A returned `false` rolls back the action and refund. Democracy passes through the return data of other calls without interpreting it as a boolean.
+
+Commit `61136a9` contains the Embark app and Solidity 0.7.3 checkpoint. The new dashboard requires the discovery events and read methods on the factory-backed contracts. Existing immutable deployments continue using their original interface.
