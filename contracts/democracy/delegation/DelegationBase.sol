@@ -20,7 +20,7 @@ contract DelegationBase is DelegationAbstract {
     /** 
      * @notice Changes the delegation of `msg.sender` to `_to`. 
      *         In case of having a parent proxy, if never defined, fall back to parent proxy. 
-     *         Set `_to` to zero to resume inheriting from the parent.
+     *         If once defined and want to delegate to parent proxy, set `_to` to zero.
      * @param _to To what address the caller address will delegate to.
      */
     function delegate(address _to) override external {
@@ -39,7 +39,7 @@ contract DelegationBase is DelegationAbstract {
 
     /**
      * @notice Reads `_who` configured delegation in this level, 
-     *         or from the parent if the local choice was never set or was reset to zero.
+     *         or from parent level if `_who` never defined/reset to zero.
      * @param _who What address to lookup.
      * @return The address `_who` choosen delegate to.
      */
@@ -54,7 +54,7 @@ contract DelegationBase is DelegationAbstract {
 
     /**
      * @notice Reads `_who` configured delegation at block number `_block` in this level, 
-     *         or from the parent if the local choice was never set or was reset to zero.
+     *         or from parent level if `_who` never defined/reset to zero.
      * @param _who What address to lookup.
      * @param _block Block number of what height in history.
      * @return directDelegate The address `_who` choosen delegate to.

@@ -14,7 +14,7 @@ import {ProposalBase} from "../contracts/democracy/proposal/ProposalBase.sol";
 import {ProposalInit} from "../contracts/democracy/proposal/ProposalInit.sol";
 import {ProposalFactory} from "../contracts/democracy/proposal/ProposalFactory.sol";
 import {InstanceAbstract} from "../contracts/deploy/InstanceAbstract.sol";
-import {Democracy} from "../contracts/democracy/Democracy.sol";
+import {DemocracyFactory, DemocracyCore, DelegationChoice} from "../contracts/democracy/DemocracyFactory.sol";
 
 contract DeployLocal is Script {
     function run() external {
@@ -31,17 +31,18 @@ contract DeployLocal is Script {
         );
         ProposalFactory proposals =
             new ProposalFactory(new ProposalBase(), new ProposalInit(), InstanceAbstract(address(0)));
-        new Democracy(
+        DemocracyFactory democracies = new DemocracyFactory(delegations, proposals);
+        DelegationChoice memory fresh = DelegationChoice(Delegation(address(0)), true, address(0));
+        democracies.spawn(
+            DemocracyCore(address(0)),
+            bytes32(0),
             token,
-            delegations,
-            proposals,
-            Delegation(address(0)),
-            Delegation(address(0)),
+            fresh,
+            fresh,
             0,
             Proposal.QuorumType.Simple,
-            3,
-            7,
-            12
+            [uint256(3), 7, 12],
+            bytes32(0)
         );
         vm.stopBroadcast();
     }

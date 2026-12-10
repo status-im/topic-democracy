@@ -21,7 +21,7 @@ abstract contract ProposalAbstract is InstanceAbstract, DelegationReader, Propos
     bytes32 public dataHash;
     uint public blockStart;
     uint public voteBlockEnd;
-    QuorumType quorum;
+    QuorumType public quorum;
     //votes storage
     bytes32[] public signatures;
     mapping(address => Vote) public voteMap;

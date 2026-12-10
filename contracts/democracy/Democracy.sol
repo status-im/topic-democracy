@@ -9,7 +9,12 @@ import "./proposal/ProposalFactory.sol";
 /**
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
  */
-contract Democracy {
+abstract contract DemocracyCore {
+    enum Settlement { Executed, Rejected, Vetoed, PermissionRevoked }
+
+    event TopicCreated(bytes32 indexed topic, bytes32 indexed parent, bytes32 manifestHash);
+    event ProposalCreated(address indexed approval, address indexed veto, bytes32 indexed topic, bytes32 manifestHash);
+    event ProposalSettled(address indexed approval, Settlement outcome);
 
     struct Topic {
         bytes32 parent;
@@ -46,44 +51,21 @@ contract Democracy {
         _;
     }
 
-    constructor(
-        MiniMeToken _token, 
-        DelegationFactory _delegationFactory, 
-        ProposalFactory _proposalFactory, 
-        Delegation _parentApproveDelegation, 
-        Delegation _parentVetoDelegation, 
-        uint256 _stakeValue,
-        Proposal.QuorumType _quorumType,
-        uint256 startBlockDelay,
-        uint256 votingBlockDelay,
-        uint256 tabulationBlockDelay
-    ) {
-        token = _token;
-        delegationFactory = _delegationFactory;
-
-        topics[bytes32(0)] = Topic(
-            bytes32(0),
-            _delegationFactory.createDelegation(_parentApproveDelegation, payable(address(this)), address(0)),
-            _delegationFactory.createDelegation(_parentVetoDelegation, payable(address(this)), address(0)),
-            _proposalFactory,
-            _stakeValue,
-            _quorumType,
-            startBlockDelay,
-            votingBlockDelay,
-            tabulationBlockDelay
-        );
-        
+    function topicInfo(bytes32 topic) external view returns (Topic memory) {
+        return topics[topic];
     }
 
- 
-    function newProposal(
-        bytes32 _topicId,
-        address _destination,
-        bytes calldata _data,
-        uint256 blockStart
-    ) 
-        external
-    {
+    function proposalAction(address approval) external view returns (address destination, bytes memory data) {
+        ProposalData storage action = proposals[approval];
+        return (action.destination, action.data);
+    }
+
+    function newProposalWithManifest(bytes32 topic, address destination, bytes calldata data, uint256 blockStart, bytes32 manifestHash) external {
+        require(manifestHash != bytes32(0), "Missing manifest");
+        _newProposal(topic, destination, data, blockStart, manifestHash);
+    }
+
+    function _newProposal(bytes32 _topicId, address _destination, bytes calldata _data, uint256 blockStart, bytes32 manifestHash) internal {
         require(_destination != address(0), "Missing destination");
         Topic memory topic = topics[_topicId];
         require(address(topic.approveDelegation) != address(0), "Invalid topic");
@@ -104,6 +86,7 @@ contract Democracy {
         Proposal approveProposal = topic.proposalFactory.createProposal(proposalToken, topic.approveDelegation, dataHash, topic.tabulationBlockDelay, blockStart, topic.votingBlockDelay, topic.quorum);
         Proposal vetoProposal = topic.proposalFactory.createProposal(proposalToken, topic.vetoDelegation, dataHash, topic.tabulationBlockDelay, blockEnd, topic.startBlockDelay, topic.quorum);
 
+        emit ProposalCreated(address(approveProposal), address(vetoProposal), _topicId, manifestHash);
         proposals[address(approveProposal)] = ProposalData(msg.sender, proposalToken, vetoProposal, topic.stakeValue, _topicId, _destination, _data);
     }
 
@@ -118,8 +101,12 @@ contract Democracy {
         require(proposal.isFinalized(), "Approve not finalized");
         require(pdata.vetoProposal.isFinalized(), "Veto not finalized");
         delete proposals[address(proposal)];
-        bool approved = proposal.isApproved() && !pdata.vetoProposal.isApproved();
-        if(approved){
+        Settlement outcome;
+        if (pdata.vetoProposal.isApproved()) {
+            outcome = Settlement.Vetoed;
+        } else if (!proposal.isApproved()) {
+            outcome = Settlement.Rejected;
+        } else {
             if (pdata.lockedStake > 0) {
                 require(pdata.stakeToken.transfer(pdata.proponent, pdata.lockedStake), "Stake refund failed");
             }
@@ -127,8 +114,11 @@ contract Democracy {
                 (success, r) = pdata.destination.call(pdata.data);
                 checkCallResult(success, r);
                 checkTokenResult(pdata, r);
+            } else {
+                outcome = Settlement.PermissionRevoked;
             }
-         }
+        }
+        emit ProposalSettled(address(proposal), outcome);
     }
 
     /// @dev Check ERC-20 write results only. Other actions can legitimately return zero.
@@ -167,32 +157,31 @@ contract Democracy {
         }
     }
 
-    function addTopic(
+    function addTopicWithManifest(
         bytes32 topicId,
         ProposalFactory _proposalFactory,
         bytes32 parentTopic,
         uint256 _stakeValue,
         Proposal.QuorumType quorum,
-        uint256 startBlockDelay,
-        uint256 votingBlockDelay,
-        uint256 tabulationBlockDelay,
+        uint256[3] calldata periods,
         address[] calldata allowedDests,
-        bytes4[] calldata allowedSigs 
-    ) 
+        bytes4[] calldata allowedSigs,
+        bytes32 manifestHash
+    )
         external
-        selfOnly  
-    {       
+        selfOnly
+    {
+        require(manifestHash != bytes32(0), "Missing manifest");
         newTopic(
             topicId,
             _proposalFactory,
             parentTopic,
             _stakeValue,
             quorum,
-            startBlockDelay,
-            votingBlockDelay,
-            tabulationBlockDelay
+            periods[0], periods[1], periods[2]
         );
         allowMultiple(topicId, allowedDests, allowedSigs);
+        emit TopicCreated(topicId, parentTopic, manifestHash);
 
     }
 
@@ -205,7 +194,7 @@ contract Democracy {
         uint256 startBlockDelay,
         uint256 votingBlockDelay,
         uint256 tabulationBlockDelay
-    ) private {
+    ) internal {
         require(address(topics[topicId].approveDelegation) == address(0), "Duplicated topicId");
         require(votingBlockDelay > 0, "Bad parameter votingBlockDelay");
         Topic memory parentTopic = topics[_parentTopic];
@@ -213,8 +202,8 @@ contract Democracy {
 
         topics[topicId] = Topic(
             _parentTopic,
-            delegationFactory.createDelegation(parentTopic.approveDelegation, payable(address(this)), address(0)),
-            delegationFactory.createDelegation(parentTopic.vetoDelegation, payable(address(this)), address(0)),
+            delegationFactory.createDelegation(parentTopic.approveDelegation, address(this), address(0)),
+            delegationFactory.createDelegation(parentTopic.vetoDelegation, address(this), address(0)),
             _proposalFactory,
             _stakeValue,
             quorum,
@@ -228,7 +217,7 @@ contract Democracy {
         bytes32 topicId,
         address[] memory allowedDests,
         bytes4[] memory allowedSigs 
-    ) private {
+    ) internal {
         uint256 len = allowedDests.length;
         require(len == allowedSigs.length);
         for(uint i = 0; i < len; i++) {
@@ -290,5 +279,77 @@ contract Democracy {
         bytes4 calledSig = bytes4(data);
         return allowance[target][calledSig] || allowance[anyTarget][calledSig];
 
+    }
+}
+
+/// @notice Standalone deployment retains the historical constructor and governance ABI.
+contract Democracy is DemocracyCore {
+    constructor(
+        MiniMeToken _token,
+        DelegationFactory _delegationFactory,
+        ProposalFactory _proposalFactory,
+        Delegation _parentApproveDelegation,
+        Delegation _parentVetoDelegation,
+        uint256 _stakeValue,
+        Proposal.QuorumType _quorumType,
+        uint256 startBlockDelay,
+        uint256 votingBlockDelay,
+        uint256 tabulationBlockDelay
+    ) {
+        token = _token;
+        delegationFactory = _delegationFactory;
+
+        topics[bytes32(0)] = Topic(
+            bytes32(0),
+            _delegationFactory.createDelegation(_parentApproveDelegation, address(this), address(0)),
+            _delegationFactory.createDelegation(_parentVetoDelegation, address(this), address(0)),
+            _proposalFactory,
+            _stakeValue,
+            _quorumType,
+            startBlockDelay,
+            votingBlockDelay,
+            tabulationBlockDelay
+        );
+
+    }
+
+    function newProposal(
+        bytes32 _topicId,
+        address _destination,
+        bytes calldata _data,
+        uint256 blockStart
+    )
+        external
+    {
+        _newProposal(_topicId, _destination, _data, blockStart, bytes32(0));
+    }
+
+    function addTopic(
+        bytes32 topicId,
+        ProposalFactory _proposalFactory,
+        bytes32 parentTopic,
+        uint256 _stakeValue,
+        Proposal.QuorumType quorum,
+        uint256 startBlockDelay,
+        uint256 votingBlockDelay,
+        uint256 tabulationBlockDelay,
+        address[] calldata allowedDests,
+        bytes4[] calldata allowedSigs
+    )
+        external
+        selfOnly
+    {
+        newTopic(
+            topicId,
+            _proposalFactory,
+            parentTopic,
+            _stakeValue,
+            quorum,
+            startBlockDelay,
+            votingBlockDelay,
+            tabulationBlockDelay
+        );
+        allowMultiple(topicId, allowedDests, allowedSigs);
+        emit TopicCreated(topicId, parentTopic, bytes32(0));
     }
 }
