@@ -1,19 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
-import { createInterface } from 'node:readline';
 import test from 'node:test';
-import { promisify } from 'node:util';
-import {
-  createTestClient, encodeAbiParameters, getContract, http, isHex, keccak256, parseAbi,
-  parseEventLogs, publicActions, toHex, walletActions, zeroAddress, zeroHash
-} from 'viem';
-import type { Abi, Address, Hash, Hex } from 'viem';
-import { foundry } from 'viem/chains';
+import { encodeAbiParameters, getContract, keccak256, parseAbi, parseEventLogs, toHex, zeroAddress, zeroHash } from 'viem';
+import type { Address, Hash } from 'viem';
 import { expandProofNodes } from '../../utils/storageProof.ts';
+import { startProofChain } from './proofChain.ts';
 
-const run = promisify(execFile);
 const deploymentEvent = parseAbi(['event InstanceCreated(address instance)']);
 const adapterAbi = parseAbi([
   'function pinBlock(uint256 height)', 'function proveToken(uint256 height,bytes headerRlp,bytes[] accountProof)',
@@ -24,40 +15,12 @@ const adapterAbi = parseAbi([
 
 test('a third party proves a past ERC20 balance and counts it for the holder’s elected delegate',
   { timeout: 60_000 }, async t => {
-    const anvil = spawn('anvil', ['--host', '127.0.0.1', '--port', '0', '--hardfork', 'cancun'],
-      { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
-    const closed = once(anvil, 'close');
-    t.after(async () => { anvil.kill(); await closed; });
-    let rpcUrl: string | undefined;
-    for await (const line of createInterface({ input: anvil.stdout })) {
-      const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(line)?.[1];
-      if (port) { rpcUrl = `http://127.0.0.1:${port}`; break; }
-    }
-    assert.ok(rpcUrl);
-    const client = createTestClient({ mode: 'anvil', chain: foundry, transport: http(rpcUrl), cacheTime: 0 })
-      .extend(publicActions).extend(walletActions);
+    const { client, mined, deploy, mineTo, readHeader } = await startProofChain(t);
     const [deployer, holder, delegate, relayer, recipient] = await client.getAddresses();
-
-    async function mined(transaction: Promise<Hash>) {
-      const receipt = await client.waitForTransactionReceipt({ hash: await transaction });
-      assert.equal(receipt.status, 'success');
-      return receipt;
-    }
-    async function deploy(name: string, args: readonly unknown[] = []) {
-      const path = new URL(`../../out/${name}.sol/${name}.json`, import.meta.url);
-      const { abi, bytecode } = JSON.parse(await readFile(path, 'utf8')) as { abi: Abi; bytecode: { object: Hex } };
-      const receipt = await mined(client.deployContract({ account: deployer, abi, bytecode: bytecode.object, args }));
-      assert.ok(receipt.contractAddress);
-      return receipt.contractAddress;
-    }
     async function created(transaction: Promise<Hash>) {
       const receipt = await mined(transaction);
       const [event] = parseEventLogs({ abi: deploymentEvent, logs: receipt.logs, strict: true });
       return event.args.instance;
-    }
-    async function mineTo(target: bigint) {
-      const height = await client.getBlockNumber();
-      if (target > height) await client.mine({ blocks: Number(target - height) });
     }
 
     const token = getContract({ client, address: await deploy('TestToken'), abi: parseAbi([
@@ -96,9 +59,7 @@ test('a third party proves a past ERC20 balance and counts it for the holder’s
     assert.equal(await token.read.balanceOf([holder]), 10n);
     assert.equal(await token.read.totalSupply(), 1_100n);
     await mined(adapter.write.pinBlock([close], { account: relayer }));
-    const header = (await run('cast', ['block', String(close), '--raw', '--rpc-url', rpcUrl], { windowsHide: true })).stdout.trim();
-    assert.ok(isHex(header));
-    assert.equal(keccak256(header), (await client.getBlock({ blockNumber: close })).hash);
+    const header = await readHeader(close);
 
     function balanceSlot(owner: Address) {
       return keccak256(encodeAbiParameters([{ type: 'address' }, { type: 'uint256' }], [owner, 1n]));

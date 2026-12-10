@@ -9,6 +9,7 @@ import {MiniMeToken} from "../../token/MiniMeToken.sol";
 import {IDelegation} from "../delegation/IDelegation.sol";
 import {DelegationReader} from "../delegation/DelegationReader.sol";
 import {IProposal} from "./IProposal.sol";
+import {WeightRequirements} from "../WeightRequirements.sol";
 
 /// @notice One approval or veto ballot, initialized as its fixed-target clone is constructed.
 /// @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
@@ -72,6 +73,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         QuorumType quorumType,
         address payable ballotController
     ) external onlyDuringConstruction {
+        if (quorumType != QuorumType.Simple) WeightRequirements.requireSupply(snapshotToken);
         token = snapshotToken;
         quorum = quorumType;
         zeroTabulationDelay = tabulationDelay == 0;

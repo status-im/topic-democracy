@@ -7,7 +7,7 @@ export interface Deployment {
   chainId: number;
   rpcUrl: string;
   deploymentBlock: number;
-  addresses: Record<typeof names[number], Address>;
+  addresses: Record<typeof names[number], Address> & { NativeETHWeight?: Address };
   gateways: string[];
   publishUrl?: string;
 }
@@ -41,6 +41,11 @@ export async function loadDeployment(network: Network): Promise<Deployment> {
   for (const name of names) {
     if (!isAddress(data.addresses?.[name] ?? '') || data.addresses[name] === zeroAddress) throw new Error('Missing contract address for ' + name);
     addresses[name] = getAddress(data.addresses[name]);
+  }
+  const native = data.addresses?.NativeETHWeight;
+  if (native !== undefined) {
+    if (!isAddress(native) || native === zeroAddress) throw Error('Invalid NativeETHWeight address.');
+    addresses.NativeETHWeight = getAddress(native);
   }
   const dev = data.chainId === 31337;
   const gateways = data.gateways ?? (dev ? ['http://127.0.0.1:8080'] : []);

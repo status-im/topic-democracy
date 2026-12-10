@@ -7,6 +7,7 @@ import { governance, track } from './contracts.ts';
 import { BallotExchange } from './BallotExchange.tsx';
 import { TrackSummary, useTrackState } from './TrackSummary.tsx';
 import type { TrackState } from './TrackSummary.tsx';
+import { proveNativeBalance } from './nativeEthProof.ts';
 
 type ActionProps = { democracy: DemocracyItem; proposal: ProposalItem; verified: boolean };
 export function ProposalActions(props: ActionProps) {
@@ -26,7 +27,7 @@ export function ProposalActions(props: ActionProps) {
   </section>;
 }
 function TrackActions({ democracy, proposal, verified, selected, window, otherResult }: ActionProps & { selected: Address; window?: TrackState; otherResult?: number }) {
-  const { account, client, currentBlock, transact } = useGovernance();
+  const { account, addresses, client, currentBlock, transact } = useGovernance();
   const [holder, setHolder] = useState('');
   const task = useAction();
   const voting = !!window && currentBlock >= window.start && currentBlock <= window.end;
@@ -38,6 +39,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
     return message;
   }
   const source = () => address(holder.trim() || account || '', 'token holder');
+  const nativeETH = !!window && window.token.toLowerCase() === addresses.NativeETHWeight?.toLowerCase();
   async function resolve() {
     const who = source();
     const voted = await client.readContract({ address: selected, abi: track, functionName: 'voteMap', args: [who] });
@@ -59,6 +61,10 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
     <BallotExchange proposal={selected} voting={voting} tabulating={tabulating} verified={verified && proposal.settled === undefined} />
     <fieldset><legend>Tabulation</legend>
       <label>Voter or token holder<input value={holder} placeholder={account || '0x…'} onChange={e => setHolder(e.target.value)} /></label>
+      {nativeETH && window && <>
+        <p>Prove this account’s closing ETH balance before tabulating its vote or delegation. The first proof for a block also registers its header.</p>
+        <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => proveNativeBalance(client, transact, window.token, window.end, source()))}>Prove ETH balance</button>
+      </>}
       <button type="button" disabled={task.busy || !window || currentBlock < window.end} onClick={() => void task.run(resolve)}>Find effective voter</button>
       <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDirect', [source()], 'Direct vote tabulated.'))}>Tabulate direct vote</button>
       <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDelegated', [source(), false], 'Delegated weight tabulated.'))}>Tabulate delegated weight</button>
