@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { createPublicClient, createWalletClient, getAddress, http, isAddress, isHex, parseAbiItem, zeroAddress, zeroHash } from 'viem';
+import { relayEndpoint } from '../app/config.ts';
 import { verifierDeployment } from '../utils/riscZeroVerifier.ts';
 import { foundry } from 'viem/chains';
 import type { Address, Hash } from 'viem';
@@ -30,6 +31,8 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
   const [sender] = await wallet.getAddresses();
   if (!sender) throw new Error('Anvil has no unlocked deployer');
   const env = { ...process.env };
+  delete env.RELAYER_PRIVATE_KEY;
+  const relayerUrl = env.RELAYER_PUBLIC_URL ? relayEndpoint(env.RELAYER_PUBLIC_URL) : undefined;
   const viewWeightImageId = env.TOPIC_WEIGHT_IMAGE_ID;
   const tallyImageId = env.TOPIC_TALLY_IMAGE_ID;
   if (viewWeightImageId !== undefined && (!isHex(viewWeightImageId, { strict: true }) || viewWeightImageId.length !== 66 || viewWeightImageId === zeroHash)) {
@@ -78,6 +81,7 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
       throw new Error('Local democracy clone missing');
     }
     const manifest = { chainId, deploymentBlock: Number(blockNumber), rpcUrl, ...(viewWeightImageId ? { viewWeightImageId } : {}),
+      ...(relayerUrl ? { relayerUrl } : {}),
       ...(tallyImageId && tallyImageId !== zeroHash ? { tallyImageId } : {}),
       addresses: { ...addresses, Democracy: getAddress(democracy), ...(env.TOPIC_TALLY_VERIFIER && env.TOPIC_TALLY_VERIFIER !== zeroAddress
         ? { TallyVerifier: getAddress(env.TOPIC_TALLY_VERIFIER) } : {}) } };

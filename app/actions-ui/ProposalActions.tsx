@@ -20,7 +20,8 @@ export function ProposalActions(props: ActionProps) {
   const selected = role === 'approval' ? approval : veto;
   const other = role === 'approval' ? veto : approval;
   return <section className="action-panel"><h2>Proposal tracks</h2>
-    <div className="track-comparison"><TrackSummary name="Approval" {...approval}/><TrackSummary name="Veto" {...veto}/></div>
+    <div className="track-comparison"><TrackSummary name="Approval" address={props.proposal.approval} {...approval}/>
+      <TrackSummary name="Veto" address={props.proposal.veto} {...veto}/></div>
     <h2>Participate</h2>
     <label>Ballot track<select value={role} onChange={e => setRole(e.target.value === 'approval' ? 'approval' : 'veto')}>
       <option value="approval">Approval</option><option value="veto">Veto</option>
@@ -57,6 +58,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
   const packed = window?.enrollment === undefined ? undefined : { enrollmentRequired: window.enrollment, proofEnabled: !!window.proofEnabled };
   const task = useAction();
   const voting = !!window && currentBlock >= window.start && currentBlock <= window.end;
+  const canRelay = !!window && currentBlock + 1n >= window.start && currentBlock < window.end;
   const tabulating = !!window && currentBlock > window.end && currentBlock <= window.last;
   const locked = !verified || proposal.settled !== undefined || !account || task.busy;
   const canProve = !!window && window.result === 0 && currentBlock > window.end && (!!packed || tabulating);
@@ -85,7 +87,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [2], 'Approval vote recorded.'))}>Vote approve</button>
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [1], 'Rejection vote recorded.'))}>Vote reject</button>
     </div>
-    <BallotExchange proposal={selected} voting={voting} tabulating={tabulating} verified={verified && proposal.settled === undefined}
+    <BallotExchange proposal={selected} voting={voting} canRelay={canRelay} tabulating={tabulating} verified={verified && proposal.settled === undefined}
       mode={packed} canCount={!!window && currentBlock > window.end && window.result === 0 && !window.progress?.proven} />
     <fieldset><legend>Tabulation</legend>
       <label>Voter or token holder<input value={holder} placeholder={account || '0x…'} onChange={e => setHolder(e.target.value)} /></label>
