@@ -246,7 +246,7 @@ test('upgrading a sponsor database preserves its pending public publication and 
   const migrated = new RelayStore(path);
   try {
     assert.deepEqual(migrated.pending(31337), { hash, raw, track: zeroAddress, ids: [id] });
-    migrated.confirm(hash, 17n);
+    migrated.confirm(hash, 17n, { number: 42n, hash: zeroHash });
     assert.deepEqual(migrated.status(id), {
       id,
       track: zeroAddress,

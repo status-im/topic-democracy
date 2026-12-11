@@ -14,6 +14,7 @@ const otherTrack = getAddress('0x1000000000000000000000000000000000000000');
 const sponsor = privateKeyToAccount(toHex(1, { size: 32 })).address;
 const raw = '0xf00d';
 const hash = keccak256(raw);
+const block = { number: 10n, hash: keccak256('0x10') };
 async function sign(key: number, choice: 1 | 2, subject = track) {
   const account = privateKeyToAccount(toHex(key, { size: 32 }));
   return { voter: account.address, choice, signature: await account.signTypedData(ballot(chain, subject, choice)) };
@@ -49,8 +50,8 @@ test('durable signed batches retain their original transaction and calldata orde
     // Retrying an accepted ballot is safe even after an operator lowers either limit.
     assert.deepEqual(restarted.enqueue(chain, track, [yes], 1, 1).ids, [ids[0]]);
     const batch = 2n ** 200n;
-    restarted.confirm(hash, batch);
-    restarted.confirm(hash, 0n);
+    restarted.confirm(hash, batch, block);
+    restarted.confirm(hash, 0n, block);
     restarted.fail(hash, 'late worker');
     assert.equal(restarted.pending(chain), undefined);
     ids.forEach((id, i) => assert.deepEqual(restarted.status(id),
@@ -97,7 +98,7 @@ test('stale signed transactions cannot reserve another nonce after the outbox em
     const { ids: [aid, bid] } = first.enqueue(chain, track, [a, b], 2);
     const revision = second.revision(chain);
     first.markSubmitted(chain, track, [aid], hash, raw, revision);
-    first.confirm(hash, 0n);
+    first.confirm(hash, 0n, block);
     assert.throws(() => second.markSubmitted(chain, track, [bid], keccak256('0xf1'), '0xf1', revision), /Another publisher/);
     assert.equal(second.status(bid)?.state, 'queued');
     assert.equal(second.revision(chain), revision + 1);
@@ -122,7 +123,7 @@ test('removing a sponsored track fails its queued records and preserves an alrea
     assert.equal(store.status(retained)?.state, 'queued');
     store.failQueuedOutside(chain, []);
     assert.equal(store.status(retained)?.state, 'failed');
-    store.confirm(hash, 1n);
+    store.confirm(hash, 1n, block);
     assert.equal(store.status(submitted)?.state, 'confirmed');
   } finally { store.close(); }
 });

@@ -17,7 +17,7 @@ export type RelayStatus = {
   error?: string;
 };
 export type RelayEntry = { id: Hex; vote: SignedBallot };
-export type RelayPending = { hash: Hex; raw: Hex; track: Address; ids: Hex[] };
+export type RelayPending = { hash: Hex; raw: Hex; track: Address; ids: Hex[]; repair?: Hex };
 export class QueueFullError extends Error {
   constructor(message = 'The relayer queue is full.') { super(message); }
 }
@@ -70,6 +70,14 @@ export class RelayStore {
           chain_id INTEGER PRIMARY KEY, track TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, raw TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS reservations (chain_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS inclusions (
+          hash TEXT PRIMARY KEY, chain_id INTEGER NOT NULL, track TEXT NOT NULL, raw TEXT NOT NULL,
+          height INTEGER, block_hash TEXT, repair TEXT
+        );
+        CREATE TRIGGER IF NOT EXISTS count_reopened AFTER UPDATE OF state ON ballots
+        WHEN old.state IN ('confirmed','failed') AND new.state = 'submitted' BEGIN
+          UPDATE track_usage SET outstanding=outstanding+coalesce(json_array_length(new.payload, '$.envelopes'),1) WHERE chain_id=new.chain_id AND track=new.track;
+        END;
         COMMIT;
       `);
     } catch (error) {
@@ -175,11 +183,15 @@ export class RelayStore {
 
   pending(chainId: number): RelayPending | undefined {
     // A single SQLite snapshot returns the signed transaction once, together with its ordered records.
-    const row = this.db.prepare(`SELECT hash, track, raw, (
+    const row = this.db.prepare(`SELECT hash, track, raw, repair, (
       SELECT json_group_array(b.id ORDER BY b.ordinal) FROM ballots b WHERE b.tx_hash = o.hash AND b.state = 'submitted'
-    ) AS ids FROM outbox o WHERE chain_id = ?`).get(chainId);
+    ) AS ids FROM (
+      SELECT hash,track,raw,repair,0 AS priority,rowid AS sequence FROM inclusions WHERE chain_id=? AND height IS NULL
+      UNION ALL SELECT hash,track,raw,NULL,1,rowid FROM outbox WHERE chain_id=?
+    ) o ORDER BY priority,sequence LIMIT 1`).get(chainId, chainId);
     if (!row) return;
-    return { hash: row.hash as Hex, track: row.track as Address, raw: row.raw as Hex, ids: JSON.parse(String(row.ids)) as Hex[] };
+    return { hash: row.hash as Hex, track: row.track as Address, raw: row.raw as Hex, ids: JSON.parse(String(row.ids)) as Hex[],
+      ...(row.repair !== null && { repair: row.repair as Hex }) };
   }
 
   revision(chainId: number): number {
@@ -194,8 +206,10 @@ export class RelayStore {
       if (expectedRevision !== undefined && this.revision(chainId) !== expectedRevision) {
         throw Error('Another publisher reserved a transaction while this batch was being prepared.');
       }
-      const inserted = this.db.prepare('INSERT INTO outbox VALUES (?, ?, ?, ?) ON CONFLICT(chain_id) DO NOTHING')
-        .run(chainId, address, hash.toLowerCase(), raw);
+      const inserted = this.db.prepare(`INSERT INTO outbox SELECT ?, ?, ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM inclusions WHERE chain_id=? AND height IS NULL)
+        ON CONFLICT(chain_id) DO NOTHING`)
+        .run(chainId, address, hash.toLowerCase(), raw, chainId);
       if (!inserted.changes) throw Error('The sponsor already has a pending transaction.');
       const submit = this.db.prepare(`UPDATE ballots SET state = 'submitted', tx_hash = ?, ordinal = ?
         WHERE id = ? AND chain_id = ? AND track = ? AND state = 'queued'`);
@@ -206,9 +220,18 @@ export class RelayStore {
     });
   }
 
-  confirm(hash: Hex, batch: bigint, privatePositions?: bigint[][]) {
+  private anchor(hash: Hex, block: { number: bigint; hash: Hex }) {
+    this.db.prepare(`INSERT INTO inclusions (hash,chain_id,track,raw,height,block_hash)
+        SELECT hash,chain_id,track,raw,?,? FROM outbox WHERE hash=?
+        ON CONFLICT(hash) DO NOTHING`).run(block.number, block.hash, hash.toLowerCase());
+    this.db.prepare('UPDATE inclusions SET height=?,block_hash=? WHERE hash=? AND height IS NULL')
+      .run(block.number, block.hash, hash.toLowerCase());
+  }
+
+  confirm(hash: Hex, batch: bigint, block: { number: bigint; hash: Hex }, privatePositions?: bigint[][]) {
     if (batch < 0n) throw Error('Invalid inbox batch position.');
     this.write(() => {
+      this.anchor(hash, block);
       if (privatePositions) {
         const update = this.db.prepare("UPDATE ballots SET private_indices = ? WHERE tx_hash = ? AND state = 'submitted' AND ordinal = ?");
         privatePositions.forEach((positions, ordinal) => {
@@ -220,10 +243,43 @@ export class RelayStore {
     });
   }
 
-  fail(hash: Hex, message: string) {
+  anchors(chainId: number) {
+    return this.db.prepare('SELECT DISTINCT height,block_hash FROM inclusions WHERE chain_id=? AND height IS NOT NULL ORDER BY height')
+      .all(chainId).map(row => ({ number: BigInt(row.height as number), hash: row.block_hash as Hex }));
+  }
+
+  finalizeAnchor(chainId: number, blockHash: Hex) {
+    this.db.prepare('DELETE FROM inclusions WHERE chain_id=? AND block_hash=?').run(chainId, blockHash);
+  }
+
+  reopenAnchor(chainId: number, blockHash: Hex) {
     this.write(() => {
+      this.db.prepare(`UPDATE ballots SET state='submitted',batch=NULL,private_indices=NULL,error=NULL WHERE state IN ('confirmed','failed') AND
+        tx_hash IN (SELECT hash FROM inclusions WHERE chain_id=? AND block_hash=?)`).run(chainId, blockHash);
+      const changed = this.db.prepare('UPDATE inclusions SET height=NULL,block_hash=NULL WHERE chain_id=? AND block_hash=?')
+        .run(chainId, blockHash);
+      if (changed.changes) this.db.prepare('UPDATE reservations SET revision=revision+1 WHERE chain_id=?').run(chainId);
+    });
+  }
+
+  // Only a previously mined, now orphaned nonce may be retired, and only to unblock another signed transaction.
+  needsNonceRepair(hash: Hex) {
+    return !!this.db.prepare(`SELECT 1 FROM inclusions i WHERE i.hash=? AND i.height IS NULL AND (
+      EXISTS (SELECT 1 FROM outbox WHERE chain_id=i.chain_id) OR
+      EXISTS (SELECT 1 FROM inclusions j WHERE j.chain_id=i.chain_id AND j.rowid>i.rowid AND j.height IS NULL))`).get(hash);
+  }
+
+  reserveNonceRepair(hash: Hex, raw: Hex) {
+    return this.write(() => this.needsNonceRepair(hash) && !!this.db.prepare(
+      'UPDATE inclusions SET repair=? WHERE hash=? AND height IS NULL AND repair IS NULL').run(raw, hash).changes);
+  }
+
+  fail(hash: Hex, message: string, block?: { number: bigint; hash: Hex }) {
+    this.write(() => {
+      if (block) this.anchor(hash, block);
       this.db.prepare("UPDATE ballots SET state = 'failed', error = ? WHERE tx_hash = ? AND state = 'submitted'").run(message, hash.toLowerCase());
       this.db.prepare('DELETE FROM outbox WHERE hash = ?').run(hash.toLowerCase());
+      if (!block) this.db.prepare('DELETE FROM inclusions WHERE hash=? AND height IS NULL').run(hash.toLowerCase());
     });
   }
 
