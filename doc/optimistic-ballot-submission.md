@@ -10,6 +10,8 @@
 4. Independently check **both track addresses** with the command below. It reconstructs the public inbox, delegation paths and closing weights, compares all five totals at one chain head and reports the assertion ID and last challenge block. It exits with 0 on agreement or before any assertion, 2 on disagreement and 1 on an error such as unavailable history. A persisted mismatch after correction refers to the original assertion. Check the phase before acting. The checker is read-only. To dispute, get **Post bonded challenge** mined by the last challenge block.
 5. For a dispute, submit a tally receipt under **Portable signed ballots**, or replay all published batches, count the full electorate and select **Resolve with complete recount**. After the applicable deadlines, finalize each track and settle the proposal. A beneficiary can use **Withdraw bond credit** even after proposal settlement. [Proving instructions](gasless-delegated-tally.md#proving-the-tally) · [Dashboard](../app/actions-ui/OptimisticTally.tsx)
 
+For native collateral, the withdrawal recipient must accept plain ETH. If the democracy itself owns the treasury credit, authorize a call from the democracy to the track’s `withdrawBond(recipient)` with a payable treasury recipient. The democracy has no payable receiver of its own. [Bond withdrawals](../contracts/democracy/proposal/OptimisticProposal.sol)
+
 ```sh
 node scripts/export-election.ts "$RPC_URL" "$TRACK" election.json
 npm run tally:check -- "$RPC_URL" "$TRACK"
