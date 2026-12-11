@@ -62,8 +62,8 @@ contract Democracy {
 
         topics[bytes32(0)] = Topic(
             bytes32(0),
-            _delegationFactory.createDelegation(_parentApproveDelegation),
-            _delegationFactory.createDelegation(_parentVetoDelegation),
+            _delegationFactory.createDelegation(_parentApproveDelegation, payable(address(this)), address(0)),
+            _delegationFactory.createDelegation(_parentVetoDelegation, payable(address(this)), address(0)),
             _proposalFactory,
             _stakeValue,
             _quorumType,
@@ -195,8 +195,8 @@ contract Democracy {
 
         topics[topicId] = Topic(
             _parentTopic,
-            delegationFactory.createDelegation(parentTopic.approveDelegation),
-            delegationFactory.createDelegation(parentTopic.vetoDelegation),
+            delegationFactory.createDelegation(parentTopic.approveDelegation, payable(address(this)), address(0)),
+            delegationFactory.createDelegation(parentTopic.vetoDelegation, payable(address(this)), address(0)),
             _proposalFactory,
             _stakeValue,
             quorum,

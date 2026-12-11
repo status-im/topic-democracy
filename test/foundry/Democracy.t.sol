@@ -5,6 +5,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {GovernanceFixture, ProposalBase, Delegation} from "./GovernanceFixture.sol";
 import {Democracy} from "../../contracts/democracy/Democracy.sol";
 import {MiniMeToken} from "../../contracts/token/MiniMeToken.sol";
+import {Controlled} from "../../contracts/common/Controlled.sol";
 
 abstract contract DemocracyFixture is GovernanceFixture {
     uint256 internal constant STAKE = 3;
@@ -15,7 +16,14 @@ abstract contract DemocracyFixture is GovernanceFixture {
 
     function setUp() public override {
         super.setUp();
-        democracy = Democracy(
+        democracy = _newDemocracy();
+        _mint(voter, 100);
+        vm.prank(voter);
+        token.approve(address(democracy), 100);
+    }
+
+    function _newDemocracy() internal returns (Democracy) {
+        return Democracy(
             deployCode(
                 "Democracy.sol:Democracy",
                 abi.encode(
@@ -32,9 +40,6 @@ abstract contract DemocracyFixture is GovernanceFixture {
                 )
             )
         );
-        _mint(voter, 100);
-        vm.prank(voter);
-        token.approve(address(democracy), 100);
     }
 
     function _propose(bytes32 topic, address destination, bytes memory data)
@@ -87,6 +92,24 @@ abstract contract DemocracyFixture is GovernanceFixture {
 }
 
 contract DemocracyTest is DemocracyFixture {
+    function testDemocracyControlsBothDelegationsForRootAndChildTopics() public {
+        vm.recordLogs();
+        Democracy fresh = _newDemocracy();
+        vm.prank(address(fresh));
+        fresh.addTopic(keccak256("child"), proposalFactory, 0, 0, SIMPLE,
+            START_DELAY, VOTING_DELAY, TABULATION_DELAY, new address[](0), new bytes4[](0));
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 instances;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(delegationFactory) && logs[i].topics[0] == keccak256("InstanceCreated(address)")) {
+                address instance = abi.decode(logs[i].data, (address));
+                assertEq(Controlled(instance).controller(), address(fresh));
+                ++instances;
+            }
+        }
+        assertEq(instances, 4);
+    }
+
     function testZeroDestinationIsRejectedBeforeCollectingStake() public {
         uint256 start = vm.getBlockNumber() + START_DELAY;
         vm.prank(voter);
