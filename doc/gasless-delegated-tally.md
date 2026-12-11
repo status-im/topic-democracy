@@ -133,7 +133,7 @@ For a cheap individual receipt, an accepted batch can also commit to an indexed 
 
 ## Costs and evidence
 
-On repository commit `19638e7`, the Foundry medians at the governance proxy were **57,355 gas** for `voteSigned` (one root), **150,992** for `tabulateSigned` (one ballot), and **78,425** for `tabulateDelegated` (one source). These are small-fixture call medians, including negative cases. A million-ballot benchmark needs actual large batches, realistic paths and receipts. The portable UI currently caps a batch at 512 entries. [Foundry ballot scenarios](../test/foundry/ProposalBallots.t.sol) · [Portable batch format](../app/actions-ui/ballotFiles.ts#L7-L30)
+On the original benchmark commit `19638e7` (rebased as `244bff3` with the same contracts), the Foundry medians at the governance proxy were **57,355 gas** for `voteSigned` (one root), **150,992** for `tabulateSigned` (one ballot), and **78,425** for `tabulateDelegated` (one source). These are small-fixture call medians, including negative cases. A million-ballot benchmark needs actual large batches, realistic paths and receipts. The portable UI currently caps a batch at 512 entries. [Foundry ballot scenarios](../test/foundry/ProposalBallots.t.sol) · [Portable batch format](../app/actions-ui/ballotFiles.ts#L7-L30)
 
 Reproduce in PowerShell with the repository's Foundry settings.
 
