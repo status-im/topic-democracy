@@ -92,6 +92,108 @@ test('restores exact signed transaction after crash and reorg, confirming canoni
   for (const [record, id] of ids.entries()) assert.deepEqual(store.status(id), {
     id, track, state: 'confirmed', transactionHash: pending.hash, batch: '0', record
   });
+
+  const beforeConfirmation = await client.snapshot();
+  const laterId = store.enqueue(chainId, track, [await signed(track, bob, 2)], 100).ids[0];
+  await restarted.tick();
+  const later = store.pending(chainId)!;
+  await publishedReceipt(later.hash);
+  await client.mine({ blocks: 1 });
+  await restarted.tick();
+  assert.equal(store.status(laterId)?.state, 'confirmed');
+  store.close();
+  store = new RelayStore(file);
+  const afterConfirmation = await createPublisher(config, store);
+  await client.revert({ id: beforeConfirmation });
+  await afterConfirmation.tick();
+  assert.equal(store.status(laterId)?.state, 'submitted');
+  assert.equal(store.pending(chainId)?.raw, later.raw);
+  await publishedReceipt(later.hash);
+  await client.mine({ blocks: 1 });
+  await afterConfirmation.tick();
+  assert.equal(store.status(laterId)?.state, 'confirmed');
+  assert.equal(await contract.read.batchCount(), 2n);
+});
+
+test('reuses the mined sponsor nonce after a pending publication expires and leaves the pool', async t => {
+  const { client, create, signed, settings, chainId, alice, sponsor, publishedReceipt } = await setup(t);
+  const { track: short, end } = await create(1n, 4n);
+  const { track: longer } = await create(1n, 30n);
+  const store = new RelayStore(':memory:');
+  t.after(() => store.close());
+  const config = { ...settings, tracks: [short, longer], confirmations: 1 };
+  const publisher = await createPublisher(config, store);
+  store.enqueue(chainId, short, [await signed(short, alice, 1)], 10);
+  const [next] = store.enqueue(chainId, longer, [await signed(longer, alice, 2)], 10).ids;
+  await client.setAutomine(false);
+  await publisher.tick();
+  const original = store.pending(chainId)!;
+  // A pending transaction above the block gas limit remains in Anvil's pool as the window closes.
+  await client.setBlockGasLimit({ gasLimit: 50_000n });
+  await client.mine({ blocks: Number(end - await client.getBlockNumber()) });
+  const restarted = await createPublisher(config, store);
+  await restarted.tick();
+  assert.equal(store.pending(chainId)?.hash, original.hash);
+  assert.equal(store.status(next)?.state, 'queued');
+  await client.dropTransaction({ hash: original.hash });
+  await client.setBlockGasLimit({ gasLimit: 30_000_000n });
+  await client.setAutomine(true);
+  await restarted.tick();
+  const later = store.pending(chainId)!;
+  assert.equal(parseTransaction(later.raw).nonce, parseTransaction(original.raw).nonce);
+  await publishedReceipt(later.hash);
+  await restarted.tick();
+  assert.equal(store.status(next)?.state, 'confirmed');
+  assert.equal(await client.getTransactionCount({ address: sponsor.address }), 1);
+});
+
+test('a confirmed pair lost to a reorg can recover the later ballot after the first track closes', async t => {
+  const { client, create, signed, settings, chainId, alice, sponsor, mineTo, publishedReceipt } = await setup(t);
+  const { track: short, end } = await create(1n, 5n), { track: longer } = await create(1n, 40n);
+  const dir = await mkdtemp(join(tmpdir(), 'democracy-reorg-'));
+  const file = join(dir, 'queue.sqlite');
+  let store = new RelayStore(file);
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  const config = { ...settings, tracks: [short, longer], confirmations: 1 };
+  let publisher = await createPublisher(config, store);
+  const ids: Hash[] = [];
+  for (const track of config.tracks) ids.push(store.enqueue(chainId, track, [await signed(track, alice, 2)], 10).ids[0]);
+  const snapshot = await client.snapshot();
+  await publisher.tick();
+  const first = store.pending(chainId)!;
+  await publishedReceipt(first.hash);
+  await publisher.tick();
+  const second = store.pending(chainId)!;
+  await publishedReceipt(second.hash);
+  await publisher.tick();
+  for (const id of ids) assert.equal(store.status(id)?.state, 'confirmed');
+
+  await client.revert({ id: snapshot });
+  await mineTo(end + 1n);
+  await publisher.tick();
+  const repair = store.pending(chainId)!.repair!;
+  const tx = parseTransaction(repair);
+  assert.equal(tx.nonce, parseTransaction(first.raw).nonce);
+  assert.equal(tx.to?.toLowerCase(), sponsor.address.toLowerCase());
+  assert.equal(tx.gas, 21_000n);
+  assert.equal(tx.value ?? 0n, 0n);
+  assert.ok(tx.maxFeePerGas! <= config.maxFeePerGas);
+  await publishedReceipt(keccak256(repair));
+
+  store.close();
+  store = new RelayStore(file);
+  publisher = await createPublisher(config, store);
+  await publisher.tick();
+  assert.equal(store.status(ids[0])?.state, 'failed');
+  assert.equal(store.pending(chainId)?.raw, second.raw);
+  await publisher.tick();
+  await publishedReceipt(second.hash);
+  await publisher.tick();
+  assert.equal(store.status(ids[1])?.state, 'confirmed');
+  assert.equal(await client.getTransactionCount({ address: sponsor.address }), 2);
+  await client.mine({ blocks: 100 });
+  await publisher.tick();
+  assert.deepEqual(store.anchors(chainId), []);
 });
 
 test('limits sponsorship to valid tracks, the inclusive voting window and the gas price cap', async t => {
