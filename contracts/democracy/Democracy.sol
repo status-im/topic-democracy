@@ -348,7 +348,10 @@ abstract contract DemocracyCore {
     }
 
     function _checkFactory(ProposalFactory factory, MiniMeToken source, IProposal.QuorumType quorum) private view {
-        require(Proposal(address(factory.base())).validateSource(source, quorum), "Incompatible proposal factory");
+        address implementation = address(factory.base());
+        (bool ok, bytes memory result) = implementation.staticcall(abi.encodeCall(Proposal.validateSource, (source, quorum)));
+        if (!ok && result.length != 0) checkCallResult(false, result);
+        require(ok && result.length == 32 && bytes32(result) == bytes32(uint256(1)), "Factory lacks source validation");
     }
 
     function _registerFactory(ProposalFactory factory, IProposal.QuorumType quorum) internal {

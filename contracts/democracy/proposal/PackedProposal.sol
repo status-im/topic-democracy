@@ -67,6 +67,7 @@ contract PackedProposal is Proposal {
         if (receiptVerifier != address(0) && receiptVerifier.code.length == 0) {
             revert InvalidProofConfiguration();
         }
+        if (!useEnrollment) WeightRequirements.requireConservingSource(source);
         pinnedSource = source;
         enrollmentRequired = useEnrollment;
         verifier = IReceiptVerifier(receiptVerifier);
