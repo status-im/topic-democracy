@@ -61,6 +61,7 @@ test('dashboard distinguishes rejection and veto, and retries an approved action
   await installWallet(context)
   const page = await context.newPage()
   const settle = page.getByRole('button', { name: 'Settle proposal', exact: true })
+  const actionStatus = page.locator('.section-title').filter({ has: page.getByRole('heading', { name: 'Proposed action', exact: true }) }).locator('.pill')
   for (const [i, pair] of pairs.entries()) {
     await page.goto(url + '/#/democracy/' + democracy + '/proposal/' + pair.approval)
     // A full navigation can reload the shell. Connect after the proposal has been verified.
@@ -74,7 +75,7 @@ test('dashboard distinguishes rejection and veto, and retries an approved action
       assert.equal(reverted.status, 'reverted')
       await settle.click()
       await expect(page.getByRole('alert')).toContainText(/revert|disabled/i)
-      await expect(page.getByText('Open', { exact: true })).toBeVisible()
+      await expect(actionStatus).toHaveText('Open')
       await mined(client.writeContract({ address: status, abi, functionName: 'setOpen', args: [true], account }))
     }
     await expect(settle).toBeEnabled({ timeout: 12_000 }).catch(async e => {
@@ -82,7 +83,7 @@ test('dashboard distinguishes rejection and veto, and retries an approved action
       throw e
     })
     await settle.click()
-    await expect(page.getByText(['Rejected','Vetoed','Executed'][i], { exact: true }).first()).toBeVisible({ timeout: 12_000 })
+    await expect(actionStatus).toHaveText(['Rejected','Vetoed','Executed'][i], { timeout: 12_000 })
     assert.equal(await client.readContract({ address: addresses.MiniMeToken, abi, functionName: 'balanceOf', args: [recipient] }), i === 2 ? 42n : 0n)
   }
 })
