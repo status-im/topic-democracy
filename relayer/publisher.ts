@@ -39,7 +39,7 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
   const client = createPublicClient({ transport: http(settings.rpcUrl, { retryCount: 0 }), cacheTime: 0 });
   const finality = BigInt(confirmations - 1);
   let cursor = 0;
-  let checkedHead: Hex | undefined;
+  let checked: { number: bigint; hash: Hex; revision: number } | undefined;
   let active: Promise<void> | undefined;
 
   async function checkChain() {
@@ -78,6 +78,10 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
   }
 
   async function broadcast(raw: Hex) {
+    // Restarts can lower the operator's limits while the database still holds signed bytes.
+    const tx = parseTransaction(raw);
+    if (tx.type !== 'eip1559' || tx.gas == null || tx.maxFeePerGas == null) throw Error('Invalid stored sponsor transaction.');
+    if (tx.gas > maxGas || tx.maxFeePerGas > maxFeePerGas) return;
     const hash = await client.sendRawTransaction({ serializedTransaction: raw });
     if (hash !== keccak256(raw)) throw Error('RPC returned an unexpected transaction hash.');
   }
@@ -200,18 +204,27 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
   async function run() {
     await checkChain();
     const block = await client.getBlock({ blockTag: 'latest' });
-    if (block.hash !== checkedHead) {
-      const anchors = store.anchors(chainId);
-      if (anchors.length) {
-        // If the provider cannot report finality, keep observing the anchors on each new head.
-        const finalized = await client.getBlock({ blockTag: 'finalized' }).catch(() => undefined);
+    const observed = store.observationRevision();
+    if (!checked || checked.hash !== block.hash || checked.revision !== observed) {
+      if (store.hasAnchors(chainId)) {
+        // An unchanged ancestor authenticates every previously checked block in its prefix.
+        // New observations still need a check, including after another database client writes.
+        const extendsChecked = checked && (checked.hash === block.hash || (block.number > checked.number &&
+          (block.number === checked.number + 1n ? block.parentHash : (await client.getBlock({ blockNumber: checked.number })).hash) === checked.hash));
+        const anchors = store.anchors(chainId, extendsChecked ? checked!.revision : 0);
         for (const anchor of anchors) {
           const canonical = anchor.number <= block.number && (await client.getBlock({ blockNumber: anchor.number })).hash === anchor.hash;
           if (!canonical) store.reopenAnchor(chainId, anchor.hash);
-          else if (finalized && anchor.number <= finalized.number) store.finalizeAnchor(chainId, anchor.hash);
         }
+        const finalized = await client.getBlock({ blockTag: 'finalized' }).catch(() => undefined);
+        // The reads above must describe the same canonical head before its prefix can be trusted.
+        if ((await client.getBlock({ blockNumber: block.number })).hash !== block.hash) {
+          checked = undefined;
+          return;
+        }
+        if (finalized) store.finalizeThrough(chainId, finalized.number < block.number ? finalized.number : block.number, observed);
       }
-      checkedHead = block.hash;
+      checked = { number: block.number, hash: block.hash, revision: observed };
     }
     const revision = store.revision(chainId);
     const pending = store.pending(chainId);
