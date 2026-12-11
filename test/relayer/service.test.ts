@@ -63,7 +63,10 @@ test('sponsors valid HTTP submissions, preserves opposing votes and serves durab
   assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), 'http://localhost:5173');
   assert.equal((await fetch(endpoint, { method: 'OPTIONS', headers: { Origin: 'https://other.example' } })).status, 403);
   assert.equal((await post(file, { 'Content-Type': 'text/plain' })).status, 415);
-  assert.equal((await post('x'.repeat(512 * 1024))).status, 413);
+  const oversized = await post('x'.repeat(512 * 1024));
+  assert.equal(oversized.status, 413);
+  assert.notEqual(oversized.headers.get('connection'), 'close');
+  assert.match((await oversized.json()).error, /512 KiB/);
   assert.equal((await post({ ...file, chainId: chainId + 1 })).status, 400);
   assert.equal((await post({ ...file, proposal: graph })).status, 403);
   assert.equal((await post(makeFile(chainId, track, [b, { ...a, voter: bob.address }]))).status, 400);
