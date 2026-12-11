@@ -221,6 +221,11 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
       const ids = group ? [group.id] : (encrypted.length ? encrypted : plain).map(row => row.id);
       let count = ids.length;
       if (!count) continue;
+      // A previously admitted recursive batch cannot be split when the operator lowers the limit.
+      if (group && group.envelopes.length > batchSize) {
+        store.failQueuedPrivate(group.id, 'Encrypted batch exceeds the configured publication limit.');
+        continue;
+      }
       try {
         await checkWindow(track, block.number, queue.length > 0);
         const base = block.baseFeePerGas;

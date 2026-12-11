@@ -20,6 +20,7 @@ import {
 } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { relayConfig } from '../../relayer/config.ts';
+import { createPublisher } from '../../relayer/publisher.ts';
 import { startRelayer } from '../../relayer/server.ts';
 import { RelayStore } from '../../relayer/store.ts';
 import { privateBatchId, privateRelayId, privateInboxAbi } from '../../utils/privateEnvelope.ts';
@@ -158,6 +159,25 @@ test('ciphertext sponsor verifies before persisting, batches both envelopes and 
   const batchStatus = await confirmed(batchUrl, groupId);
   assert.equal(batchStatus.index, '2');
   assert.equal(batchStatus.count, 2);
+  // A restarted sponsor may have a smaller limit than when this recursive batch entered its queue.
+  const restartedPath = join(tmp, 'reconfigured.sqlite');
+  const previous = new RelayStore(restartedPath);
+  try {
+    previous.enqueueEncryptedBatch(31337, track, envelopes, groupFile.seal, 100, 100);
+  } finally {
+    previous.close();
+  }
+  const restarted = new RelayStore(restartedPath);
+  try {
+    const publisher = await createPublisher({ ...config, batchSize: 1 }, restarted);
+    const nonce = await client.getTransactionCount({ address: sponsor.address });
+    await publisher.tick();
+    assert.equal(restarted.status(groupId)?.state, 'failed');
+    assert.match(restarted.status(groupId)?.error ?? '', /publication limit/);
+    assert.equal(await client.getTransactionCount({ address: sponsor.address }), nonce);
+  } finally {
+    restarted.close();
+  }
   const db = new DatabaseSync(database, { readOnly: true });
   try {
     const payloads = db.prepare("SELECT payload FROM ballots WHERE format='private' ORDER BY rowid").all();
