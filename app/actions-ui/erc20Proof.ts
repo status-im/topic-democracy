@@ -38,6 +38,7 @@ export async function prepareERC20Adapter(client: PublicClient, transact: Submit
     client.getStorageAt({ address: asset, blockNumber, slot: balanceKey(sampleHolder, balancesSlot) }),
     client.getStorageAt({ address: asset, blockNumber, slot: toHex(totalSupplySlot, { size: 32 }) })
   ]);
+  if (balance === 0n) throw Error('Choose a sample holder with a positive token balance to verify the balances mapping slot.');
   if (balance !== BigInt(balanceWord ?? 0) || supply !== BigInt(supplyWord ?? 0)) {
     throw Error('The supplied storage layout disagrees with the token’s balanceOf or totalSupply at the same block.');
   }
