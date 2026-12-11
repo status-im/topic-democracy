@@ -132,7 +132,12 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   await expect(sendVeto).toBeEnabled(wait);
   const beforeVeto = await client.snapshot();
   await publisher.tick();
-  assert.equal(await client.getBlockNumber(), end);
+  const vetoTx = store.pending(chainId);
+  assert.ok(vetoTx);
+  assert.equal(vetoTx.track, veto);
+  const vetoReceipt = await client.waitForTransactionReceipt({ hash: vetoTx.hash });
+  assert.equal(vetoReceipt.status, 'success');
+  assert.equal(vetoReceipt.blockNumber, end);
   await expect(signVeto).toBeDisabled(wait);
   await expect(sendVeto).toBeDisabled(wait);
   await press(page, 'Check ballot inclusion');
