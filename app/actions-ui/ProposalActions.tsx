@@ -3,10 +3,10 @@ import type { Address } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import type { DemocracyItem, ProposalItem } from '../model.ts';
 import { address, useAction, WalletPrompt } from './common.tsx';
-import { governance, track } from './contracts.ts';
+import { governance, track, unsupportedRead } from './contracts.ts';
 import { PrivateBallots } from './PrivateBallots.tsx';
 import { BallotExchange } from './BallotExchange.tsx';
-import { completeTally, needsSupply, TrackSummary, useTrackState } from './TrackSummary.tsx';
+import { acceptsVoteAt, completeTally, needsSupply, TrackSummary, useTrackState } from './TrackSummary.tsx';
 import type { TrackState } from './TrackSummary.tsx';
 import { proveNativeBalance } from './nativeEthProof.ts';
 import { proveERC20Weight } from './erc20Proof.ts';
@@ -35,20 +35,26 @@ export function ProposalActions(props: ActionProps) {
 }
 
 function UnfinishedRecovery({ democracy, proposal, verified }: ActionProps) {
-  const { account, client, currentBlock, transact } = useGovernance();
-  const [earliest, setEarliest] = useState(0n);
+  const { account, client, currentBlock, currentBlockHash, transact } = useGovernance();
+  const [earliest, setEarliest] = useState<bigint | 'unavailable'>();
+  const [attempt, retry] = useState(0);
   const task = useAction();
   useEffect(() => {
     let active = true;
-    client.readContract({ address: democracy.address, abi: governance, functionName: 'unfinishedCancellationBlock', args: [proposal.approval] })
-      .then(value => { if (active) setEarliest(value); }, () => { if (active) setEarliest(0n); });
+    client.readContract({ address: democracy.address, abi: governance, functionName: 'unfinishedCancellationBlock', args: [proposal.approval], blockNumber: currentBlock })
+      .catch(unsupportedRead)
+      .then(value => { if (active) setEarliest(value ?? 0n); }, () => { if (active) setEarliest('unavailable'); });
     return () => { active = false; };
-  }, [client, democracy.address, proposal.approval]);
+  }, [client, democracy.address, proposal.approval, currentBlock, currentBlockHash, attempt]);
+  if (earliest === 'unavailable') return <fieldset><legend>Unfinished tally</legend>
+    <p role="status">The cancellation deadline could not be read.</p>
+    <button type="button" onClick={() => retry(n => n + 1)}>Retry cancellation lookup</button>
+  </fieldset>;
   if (!earliest) return null;
   return <fieldset><legend>Unfinished tally</legend>
     <p>From block {String(earliest)}, anyone can cancel the proposal if either track is unfinished. Cancellation refunds the original bond to the proposer.</p>
-    <button type="button" disabled={!verified || !account || task.busy || currentBlock < earliest} onClick={() => void task.run(async () => {
-      await transact({ address: democracy.address, abi: governance, functionName: 'cancelUnfinishedProposal', args: [proposal.approval] });
+    <button type="button" disabled={!verified || !account || task.busy || currentBlock + 1n < earliest} onClick={() => void task.run(async () => {
+      await transact({ address: democracy.address, abi: governance, functionName: 'cancelUnfinishedProposal', args: [proposal.approval], blockTag: 'pending' });
       return 'Proposal cancelled.';
     })}>Cancel unfinished proposal</button>{task.notice}
   </fieldset>;
@@ -59,7 +65,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
   const packed = window?.enrollment === undefined ? undefined : { enrollmentRequired: window.enrollment, proofEnabled: !!window.proofEnabled };
   const task = useAction();
   const nextBlock = currentBlock + 1n;
-  const voting = !!window && nextBlock >= window.start && nextBlock <= window.end;
+  const voting = !!window && acceptsVoteAt(window, nextBlock);
   const tabulating = !!window && nextBlock > window.end && nextBlock <= window.last;
   const locked = !verified || proposal.settled !== undefined || !account || task.busy;
   const canProve = !!window && window.result === 0 && currentBlock > window.end && (!!packed || tabulating);

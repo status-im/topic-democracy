@@ -19,6 +19,9 @@ const progressAbi = parseAbi([
 type Rules = { address: Address; privateImage?: Hex; start: bigint; end: bigint; last: bigint; delegation: Address; token: Address; asset?: Address; weth?: boolean; view?: ViewPolicy; enrollment?: boolean; proofEnabled?: boolean; decimals: number; unit: string; quorum: number };
 type State = { account?: Address; privateTrack?: Awaited<ReturnType<typeof readPrivateTrack>>; result: number; approves: bigint; rejects: bigint; conflicts: bigint; total?: bigint; effective?: string; progress?: Awaited<ReturnType<typeof tallyProgress>> };
 export type TrackState = Rules & State;
+export function acceptsVoteAt(state: Pick<Rules, 'start' | 'end'>, inclusionBlock: bigint) {
+  return inclusionBlock >= state.start && inclusionBlock <= state.end;
+}
 export function needsSupply(state: Pick<Rules, 'quorum' | 'enrollment'>) {
   return state.quorum !== 2 || state.enrollment === false;
 }
@@ -113,7 +116,10 @@ export function TrackSummary({ name, address, state, error }: { name: string; ad
   const p = state.progress;
   const phase = state.result ? (state.result === 2 ? 'Approved' : 'Rejected') : currentBlock < state.start ? 'Scheduled' : currentBlock <= state.end ? 'Voting' : currentBlock <= state.last ? 'Tabulation' : completeTally(state) ? 'Ready to finalize' : 'Tally pending';
   const amount = (n: bigint) => formatUnits(n, state.decimals) + ' ' + state.unit;
-  return <article className="panel"><h3>{name}</h3><p className="pill">{phase}</p><dl>
+  let votingHint = '';
+  if (!state.result && currentBlock < state.start && acceptsVoteAt(state, currentBlock + 1n)) votingHint = ' · Submit now for the opening block';
+  if (!state.result && currentBlock === state.end) votingHint = ' · Voting submissions closed';
+  return <article className="panel"><h3>{name}</h3><p className="pill">{phase}{votingHint}</p><dl>
     <dt>Voting blocks</dt><dd>{String(state.start)} – {String(state.end)}</dd>
     {(p || state.privateTrack) ? <><dt>Earliest finalization</dt><dd>Block {String(state.last + 1n)}, once the tally is complete</dd></> :
       <><dt>Tabulation blocks</dt><dd>{String(state.end + 1n)} – {String(state.last)}</dd></>}

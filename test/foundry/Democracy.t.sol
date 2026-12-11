@@ -5,6 +5,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {GovernanceFixture, Proposal, IDelegation} from "./GovernanceFixture.sol";
 import {Democracy, DemocracyCore} from "../../contracts/democracy/Democracy.sol";
 import {MiniMeToken} from "../../contracts/token/MiniMeToken.sol";
+import {Delegation} from "../../contracts/democracy/delegation/Delegation.sol";
 
 abstract contract DemocracyFixture is GovernanceFixture {
     uint256 internal constant STAKE = 3;
@@ -87,6 +88,21 @@ abstract contract DemocracyFixture is GovernanceFixture {
 }
 
 contract DemocracyTest is DemocracyFixture {
+    function testDemocracyControlsBothDelegationsForRootAndChildTopics() public {
+        bytes32 child = keccak256("child");
+        vm.prank(address(democracy));
+        democracy.addTopic(child, proposalFactory, 0, 0, SIMPLE,
+            START_DELAY, VOTING_DELAY, TABULATION_DELAY, new address[](0), new bytes4[](0));
+        _assertDelegationControllers(bytes32(0));
+        _assertDelegationControllers(child);
+    }
+
+    function _assertDelegationControllers(bytes32 topicId) private view {
+        DemocracyCore.Topic memory topic = democracy.topicInfo(topicId);
+        assertEq(Delegation(address(topic.approveDelegation)).controller(), address(democracy));
+        assertEq(Delegation(address(topic.vetoDelegation)).controller(), address(democracy));
+    }
+
     function testZeroDestinationIsRejectedBeforeCollectingStake() public {
         uint256 start = vm.getBlockNumber() + START_DELAY;
         vm.prank(voter);

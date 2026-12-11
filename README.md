@@ -62,7 +62,7 @@ A default delegate address is defined, but anyone can change their delegate at a
 Default delegate can be defined as a kickstart curator, for taking actions to unclog approval of needed proposals.
 Once most users are engaged with governance, the default delegate would become irrelevant for approval.
 Once proven that Default Delegate is unnecessary, a removal can be proposed, or the change of it can be requested.
-Sub democracies can set their own default delegate. The parent default delegation would came in priority over the child default delegate. If parent default delegate don’t claims non engaged users influence, child default delegate can claim it.
+A sub-democracy can set its own default delegate. A nonzero local default takes priority over the parent default. Clearing the local default restores the parent default. An individual voter’s explicit delegation still applies before the default is consulted.
 
 #### Veto safety
 Each action has an approval proposal and a veto proposal. Both must be finalized before the action can execute.

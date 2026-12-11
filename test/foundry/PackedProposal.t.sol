@@ -36,6 +36,20 @@ contract PackedProposalTest is GovernanceFixture {
         );
     }
 
+    function testWeth9SourceRequiresEnrollmentIncludingEarlierAdapters() public {
+        address wrapped = deployCode("WrappedLedgerFixture.sol:WrappedLedgerFixture");
+        address adapter = deployCode("WETH9Weight.sol:WETH9Weight", abi.encode(wrapped, wrapped.codehash));
+        MiniMeToken source = MiniMeToken(payable(adapter));
+        vm.expectRevert(WeightRequirements.EnrollmentRequired.selector);
+        new PackedProposal(source, false, address(0), bytes32(0));
+
+        vm.mockCallRevert(adapter, abi.encodeWithSignature("electorateRestriction()"), "");
+        vm.expectRevert(WeightRequirements.EnrollmentRequired.selector);
+        new PackedProposal(source, false, address(0), bytes32(0));
+        PackedProposal enrolled = new PackedProposal(source, true, address(0), bytes32(0));
+        assertTrue(enrolled.validateSource(source, IProposal.QuorumType.Absolute));
+    }
+
     function testWholeSimpleTrackRequiresASnapshotSupplyAtCreation() public {
         MiniMeToken nativeWeight = MiniMeToken(payable(deployCode("NativeETHWeight.sol:NativeETHWeight")));
         ProposalFactory factory = ProposalFactory(

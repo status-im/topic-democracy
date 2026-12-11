@@ -66,8 +66,8 @@ contract SpawnedDemocracy is DemocracyCore {
         token = votingToken;
         if (address(policy.bondAsset) != address(0)) _configureBondAsset(policy.bondAsset);
         ProposalFactory selectedFactory = address(policy.proposalFactory) == address(0) ? proposalsFactory : policy.proposalFactory;
-        require(address(selectedFactory).code.length != 0, "Invalid proposal factory");
         _registerWeightRequirements(stake, quorum);
+        _registerFactory(selectedFactory, quorum);
         delegationFactory = delegations;
         topics[bytes32(0)] = Topic(
             bytes32(0),
