@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import type { TestContext } from 'node:test';
 import { promisify } from 'node:util';
-import { createTestClient, http, isHex, keccak256, publicActions, walletActions } from 'viem';
+import { createTestClient, encodeDeployData, http, isHex, keccak256, publicActions, walletActions } from 'viem';
 import type { Abi, Hash, Hex } from 'viem';
 import { foundry } from 'viem/chains';
 
@@ -36,7 +36,10 @@ export async function startProofChain(t: TestContext, network = { chainId: 31337
   async function deploy(name: string, args: readonly unknown[] = [], source = name) {
     const path = new URL(`../../out/${source}.sol/${name}.json`, import.meta.url);
     const { abi, bytecode } = JSON.parse(await readFile(path, 'utf8')) as { abi: Abi; bytecode: { object: Hex } };
-    const receipt = await mined(client.deployContract({ account: deployer, abi, bytecode: bytecode.object, args }));
+    const contract = { abi, bytecode: bytecode.object, args };
+    // Anvil can slightly underestimate creation gas when it fills an unlocked-account transaction.
+    const estimate = await client.estimateGas({ account: deployer, data: encodeDeployData(contract) });
+    const receipt = await mined(client.deployContract({ ...contract, account: deployer, gas: estimate + estimate / 5n }));
     assert.ok(receipt.contractAddress);
     return receipt.contractAddress;
   }
