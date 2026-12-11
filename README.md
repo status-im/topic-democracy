@@ -171,7 +171,7 @@ The existing proposal/delegation creation overloads, governance calls, events an
 
 The table compares median factory-call gas across the same four Foundry suites with Solidity 0.9.0 and the repository's Cancun optimizer settings.
 
-| Deployment | Split implementation (`62e2c14`) | Unified implementation |
+| Deployment | Split implementation (`cf307b5`) | Unified implementation |
 | --- | ---: | ---: |
 | Root delegation | 100,089 | 71,237 |
 | Delegation with controller and default | 169,392 | 140,193 |
