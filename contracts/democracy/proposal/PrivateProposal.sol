@@ -84,6 +84,7 @@ contract PrivateProposal is Proposal {
         ) {
             revert InvalidConfiguration();
         }
+        if (!useEnrollment) WeightRequirements.requireConservingSource(source);
         pinnedSource = source;
         enrollmentRequired = useEnrollment;
         verifier = IReceiptVerifier(receiptVerifier);

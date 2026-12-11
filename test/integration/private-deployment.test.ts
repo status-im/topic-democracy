@@ -3,9 +3,23 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { getAddress, parseAbi, toHex, zeroAddress } from 'viem';
+import { getAddress, keccak256, parseAbi, toHex, zeroAddress } from 'viem';
 import { deployLocal } from '../../scripts/deploy-local.ts';
 import { startProofChain } from './proofChain.ts';
+
+test('individual and recursive private factories require enrollment for WETH9', async t => {
+  const { client, deploy } = await startProofChain(t);
+  const [coordinator] = await client.getAddresses();
+  const token = await deploy('WrappedLedgerFixture');
+  const adapter = await deploy('WETH9Weight', [token, keccak256((await client.getCode({ address: token }))!)]);
+  const verifier = await deploy('PrivateGroth16ShapeFixture', [], 'PrivateBatch.t');
+  const images = [1, 2, 3].map(n => toHex(n, { size: 32 }));
+  for (const factory of ['PrivateProposalFactory', 'BatchPrivateProposalFactory']) {
+    const args = [verifier, ...images.slice(0, 2), coordinator, ...(factory === 'BatchPrivateProposalFactory' ? images.slice(2) : [])];
+    await assert.rejects(deploy(factory, [adapter, false, ...args]));
+    assert.ok(await deploy(factory, [adapter, true, ...args]));
+  }
+});
 
 test('a private-only verifier configuration deploys a usable public root and publishes all private image IDs', async (t) => {
   const { client, rpcUrl, deploy } = await startProofChain(t);
