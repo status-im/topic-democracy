@@ -3,6 +3,7 @@ pragma solidity 0.9.0;
 
 import {BlockStateProof} from "./BlockStateProof.sol";
 import {StateProofVerifier} from "ethereum-state-proofs/StateProofVerifier.sol";
+import {WeightRequirements} from "../WeightRequirements.sol";
 
 interface IERC20WeightSource {
     function balanceOf(address holder) external view returns (uint256);
@@ -21,6 +22,10 @@ abstract contract ERC20BalanceWeight is BlockStateProof {
     uint256 public immutable balancesSlot;
     mapping(uint256 => bytes32) public storageRoots;
     mapping(uint256 => mapping(bytes32 => ProvenValue)) private weights;
+
+    function electorateRestriction() external view virtual returns (bytes32) {
+        return WeightRequirements.assetRestriction(address(asset));
+    }
 
     constructor(address token, uint256 balancesSlot_) {
         if (token.code.length == 0) revert InvalidToken();
