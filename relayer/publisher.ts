@@ -39,6 +39,7 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
   const client = createPublicClient({ transport: http(settings.rpcUrl, { retryCount: 0 }), cacheTime: 0 });
   const finality = BigInt(confirmations - 1);
   let cursor = 0;
+  let checkedHead: Hex | undefined;
   let active: Promise<void> | undefined;
 
   async function checkChain() {
@@ -82,19 +83,64 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
   }
 
   type Pending = NonNullable<ReturnType<RelayStore['pending']>>;
-  async function reconcile(pending: Pending, head: bigint) {
-    const { hash, track, raw } = pending;
-    const receipt = await client.getTransactionReceipt({ hash }).catch(error => {
+  function receiptFor(hash: Hex) {
+    return client.getTransactionReceipt({ hash }).catch(error => {
       if (error instanceof TransactionReceiptNotFoundError) return undefined;
       throw error;
     });
+  }
+  function transactionFor(hash: Hex) {
+    return client.getTransaction({ hash }).catch(error => {
+      if (error instanceof TransactionNotFoundError) return undefined;
+      throw error;
+    });
+  }
+  async function retire(pending: Pending, head: bigint, message: string) {
+    const { raw, hash } = pending;
+    if (pending.repair) {
+      const replacement = keccak256(pending.repair);
+      const receipt = await receiptFor(replacement);
+      if (receipt) {
+        if (head >= receipt.blockNumber + finality && receipt.transactionHash === replacement &&
+            (await client.getBlock({ blockNumber: receipt.blockNumber })).hash === receipt.blockHash) {
+          store.fail(hash, message, { number: receipt.blockNumber, hash: receipt.blockHash });
+        }
+        return;
+      }
+      if (await transactionFor(replacement)) return;
+    } else if (!store.needsNonceRepair(hash)) {
+      store.fail(hash, message);
+      return;
+    }
+    const tx = parseTransaction(raw);
+    if (tx.type !== 'eip1559' || tx.nonce === undefined) throw Error('Invalid stored sponsor transaction.');
+    const stableNonce = await client.getTransactionCount({ address: account.address, blockNumber: head > finality ? head - finality : 0n });
+    if (stableNonce > tx.nonce) {
+      // One of the receipts may have arrived between reads. Let its normal verifier process it.
+      if (!await receiptFor(hash) && (!pending.repair || !await receiptFor(keccak256(pending.repair)))) store.fail(hash, message);
+      return;
+    }
+    if (await client.getTransactionCount({ address: account.address, blockTag: 'pending' }) !== tx.nonce ||
+        await client.getTransactionCount({ address: account.address, blockNumber: head }) !== tx.nonce) return;
+    if (pending.repair) { await broadcast(pending.repair); return; }
+    if (maxGas < 21_000n || tx.gas! < 21_000n) return;
+    const fee = tx.maxFeePerGas! < maxFeePerGas ? tx.maxFeePerGas! : maxFeePerGas;
+    const tip = tx.maxPriorityFeePerGas! < fee ? tx.maxPriorityFeePerGas! : fee;
+    const replacement = await account.signTransaction({ chainId, type: 'eip1559', nonce: tx.nonce, to: account.address,
+      value: 0n, gas: 21_000n, maxFeePerGas: fee, maxPriorityFeePerGas: tip });
+    if (store.reserveNonceRepair(hash, replacement)) await broadcast(replacement);
+  }
+  async function reconcile(pending: Pending, head: bigint) {
+    const { hash, track, raw } = pending;
+    const receipt = await receiptFor(hash);
     if (receipt) {
       if (head < receipt.blockNumber + finality) return;
       const canonical = async () => (await client.getBlock({ blockNumber: receipt.blockNumber })).hash === receipt.blockHash;
       if (!await canonical()) return;
       if (!receipt.to || !isAddressEqual(receipt.to, track) || !isAddressEqual(receipt.from, account.address) ||
           receipt.transactionHash !== hash) throw Error('RPC returned an inconsistent receipt for the publication.');
-      if (receipt.status !== 'success') { store.fail(hash, 'On-chain ballot publication reverted.'); return; }
+      const block = { number: receipt.blockNumber, hash: receipt.blockHash };
+      if (receipt.status !== 'success') { store.fail(hash, 'On-chain ballot publication reverted.', block); return; }
       const tx = parseTransaction(raw);
       const call = decodeFunctionData({ abi: packedAbi, data: tx.data! });
       if (call.functionName !== 'submitBallots' || !tx.to || !isAddressEqual(tx.to, track) || keccak256(raw) !== hash) {
@@ -108,30 +154,33 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
       const batch = logs[0]?.args;
       if (logs.length !== 1 || !batch || batch.records !== body ||
           batch.bodyHash !== keccak256(body) || size(body) !== pending.ids.length * 66) {
-        store.fail(hash, 'Mined transaction has no matching packed ballot event.');
+        store.fail(hash, 'Mined transaction has no matching packed ballot event.', block);
         return;
       }
       const indexed = await client.readContract({ address: track, abi: packedAbi, functionName: 'batchHash',
         args: [batch.batch], blockNumber: receipt.blockNumber });
       if (!await canonical()) return;
-      if (indexed !== batch.bodyHash) { store.fail(hash, 'Indexed batch commitment differs from the mined event.'); return; }
-      store.confirm(hash, batch.batch);
+      if (indexed !== batch.bodyHash) { store.fail(hash, 'Indexed batch commitment differs from the mined event.', block); return; }
+      store.confirm(hash, batch.batch, block);
       return;
     }
 
     // A transport failure (including a lost send response) never authorizes signing another transaction.
-    const known = await client.getTransaction({ hash }).catch(error => {
-      if (error instanceof TransactionNotFoundError) return undefined;
-      throw error;
-    });
+    if (pending.repair) { await retire(pending, head, 'Orphaned publication retired to unblock the next sponsor nonce.'); return; }
+    const known = await transactionFor(hash);
     if (known?.blockNumber != null) return; // The node has the mined transaction but its receipt is still unavailable.
     if (!known && !tracks.includes(getAddress(track))) {
-      store.fail(hash, 'Track sponsorship was withdrawn before the RPC observed the transaction.');
+      await retire(pending, head, 'Track sponsorship was withdrawn before the RPC observed the transaction.');
+      return;
+    }
+    if (!known && !await client.getCode({ address: track, blockNumber: head })) {
+      await retire(pending, head, 'The sponsored track is absent from the canonical chain.');
       return;
     }
     const end = await client.readContract({ address: track, abi: packedAbi, functionName: 'voteBlockEnd', blockNumber: head });
     if (head >= end) {
-      if (head >= end + finality) store.fail(hash, 'Ballots did not reach the inbox before voting closed.');
+      // Keep the signed nonce reserved while the transaction can still be mined.
+      if (!known && head >= end + finality) await retire(pending, head, 'Ballots did not reach the inbox before voting closed.');
       return;
     }
     if (known) return;
@@ -151,6 +200,19 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
   async function run() {
     await checkChain();
     const block = await client.getBlock({ blockTag: 'latest' });
+    if (block.hash !== checkedHead) {
+      const anchors = store.anchors(chainId);
+      if (anchors.length) {
+        // If the provider cannot report finality, keep observing the anchors on each new head.
+        const finalized = await client.getBlock({ blockTag: 'finalized' }).catch(() => undefined);
+        for (const anchor of anchors) {
+          const canonical = anchor.number <= block.number && (await client.getBlock({ blockNumber: anchor.number })).hash === anchor.hash;
+          if (!canonical) store.reopenAnchor(chainId, anchor.hash);
+          else if (finalized && anchor.number <= finalized.number) store.finalizeAnchor(chainId, anchor.hash);
+        }
+      }
+      checkedHead = block.hash;
+    }
     const revision = store.revision(chainId);
     const pending = store.pending(chainId);
     if (pending) {
@@ -187,7 +249,9 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
           const estimate = await client.estimateGas({ account: account.address, to: track, data, blockTag: 'pending', maxFeePerGas, maxPriorityFeePerGas });
           if (estimate <= maxGas) {
             const gas = estimate + (estimate + 4n) / 5n;
-            const nonce = await client.getTransactionCount({ address: account.address, blockTag: 'pending' });
+            const nonce = await client.getTransactionCount({ address: account.address, blockNumber: block.number });
+            // Never queue a publication behind an unmined transaction belonging to the dedicated signer.
+            if (await client.getTransactionCount({ address: account.address, blockTag: 'pending' }) !== nonce) return;
             const raw = await account.signTransaction({ chainId, type: 'eip1559', to: track, nonce, data,
               gas: gas < maxGas ? gas : maxGas, maxFeePerGas, maxPriorityFeePerGas });
             store.markSubmitted(chainId, track, rows.map(r => r.id), keccak256(raw), raw, revision);
