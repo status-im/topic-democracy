@@ -65,9 +65,9 @@ export async function dashboardFixture(t: TestContext) {
   const browser = await chromium.launch()
   t.after(() => browser.close())
 
-  async function installWallet(context: BrowserContext) {
+  async function installWallet(context: BrowserContext, accountIndex = 0) {
     // Only points at this fixture's ephemeral Anvil unlocked test account.
-    await context.addInitScript(({ rpcUrl }) => {
+    await context.addInitScript(({ rpcUrl, accountIndex }) => {
       let sequence = 0
       const provider = {
         async request({ method, params }: { method: string; params?: unknown[] }) {
@@ -76,13 +76,13 @@ export async function dashboardFixture(t: TestContext) {
             body: JSON.stringify({ jsonrpc: '2.0', id: ++sequence, method: rpcMethod, params: params ?? [] }) })
           const result = await response.json()
           if (result.error) throw Object.assign(new Error(result.error.message), result.error)
-          return rpcMethod === 'eth_accounts' ? result.result.slice(0, 1) : result.result
+          return rpcMethod === 'eth_accounts' ? result.result.slice(accountIndex, accountIndex + 1) : result.result
         },
         on() {}, removeListener() {}
       }
       window.addEventListener('eip6963:requestProvider', () => window.dispatchEvent(new CustomEvent('eip6963:announceProvider',
         { detail: { info: { uuid: 'c979d2a1-1587-409e-ad70-8c321069d381', name: 'Isolated Anvil', rdns: 'test.anvil' }, provider } })))
-    }, { rpcUrl })
+    }, { rpcUrl, accountIndex })
   }
   return { browser, url, rpcUrl, kubo, client, manifest, deployment, installWallet, temp }
 }

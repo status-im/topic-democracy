@@ -5,12 +5,13 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { concatHex, createPublicClient, encodeAbiParameters, getContract, http, parseAbi, parseAbiParameters, parseEventLogs,
+import { concatHex, createPublicClient, encodeAbiParameters, encodeFunctionData, getContract, http, keccak256, parseAbi, parseAbiParameters, parseEventLogs,
   sha256, toHex, zeroAddress, zeroHash, type Address, type Hex } from 'viem';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { privateCommand } from '../../app/actions-ui/privateInbox.ts';
 import { proveERC20Weight } from '../../app/actions-ui/erc20Proof.ts';
 import { exportPrivateElection } from '../../scripts/export-private-election.ts';
-import { exportElection } from '../../scripts/export-election.ts';
+import { exportElection, rules } from '../../scripts/export-election.ts';
 import { ballot } from '../../utils/signedVote.ts';
 import { startProofChain } from '../../test/integration/proofChain.ts';
 import { verifierDeployment } from '../../utils/riscZeroVerifier.ts';
@@ -203,6 +204,110 @@ test('an empty private veto inbox still requires a tally proof for the complete 
   await mined(track.write.finalize({ account: sponsor }));
   assert.equal(await track.read.result(), 1);
   t.diagnostic('Submit empty-inbox receipt: ' + accepted.gasUsed + ' gas');
+});
+
+test('a private democracy pair matches both public ETH tallies with independent keys, delegates and closing balances', async t => {
+  const { client, rpcUrl, deploy, mined, mineTo } = await startProofChain(t);
+  const reader = createPublicClient({ transport: http(rpcUrl), cacheTime: 0 });
+  const [coordinator, sponsor] = await client.getAddresses();
+  const holder = '0x1000000000000000000000000000000000000006';
+  const tmp = await mkdtemp(join(tmpdir(), 'topic-private-pair-'));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const [admission, tally] = await Promise.all([prover(['admission', 'image-id']), prover(['tally', 'image-id'])]);
+  const admissionImageId = admission.stdout as Hex, tallyImageId = tally.stdout as Hex;
+  const delegates = [privateKeyToAccount(generatePrivateKey()), privateKeyToAccount(generatePrivateKey())];
+  const keys = await Promise.all(['approval', 'veto'].map(async name => {
+    const secret = join(tmp, name + '.key');
+    return { secret, publicKey: (await prover(['keygen', secret])).stdout as Hex };
+  }));
+  assert.notEqual(keys[0].publicKey, keys[1].publicKey);
+  const weight = await deploy('NativeETHWeight'), verifier = await deploy('PrivateReceiptFixture', [], 'PrivateProposal.t');
+  const factory = await deploy('PrivateProposalFactory', [weight, true, verifier, admissionImageId, tallyImageId, coordinator]);
+  const publicFactory = getContract({ client, abi: factoryAbi, address: await deploy('EnrolledProposalFactory', [], 'PackedProposalFactory') });
+  const delegationFactory = await deploy('DelegationFactory', [await deploy('Delegation')]);
+  const democracies = getContract({ client, address: await deploy('DemocracyFactory', [delegationFactory, factory]), abi: parseAbi([
+    'function spawn(address,bytes32,address,(address source,bool specialize,address defaultDelegate),(address source,bool specialize,address defaultDelegate),uint256,uint8,uint256[3],bytes32) returns (address)',
+    'event DemocracySpawned(address indexed democracy,address indexed parent,bytes32 indexed parentTopic,bytes32 manifestHash)'
+  ]) });
+  const manifest = sha256(toHex('private approval and veto'));
+  const [approvalPolicy, vetoPolicy] = delegates.map(d => ({ source: zeroAddress, specialize: true, defaultDelegate: d.address }));
+  const [delay, duration, tabulation] = [16n, 16n, 6n];
+  const spawned = await mined(democracies.write.spawn([zeroAddress, zeroHash, weight, approvalPolicy, vetoPolicy, 0n, 2,
+    [delay, duration, tabulation], manifest], { account: coordinator }));
+  const democracy = getContract({ client, address: parseEventLogs({ abi: democracies.abi, eventName: 'DemocracySpawned', logs: spawned.logs })[0].args.democracy,
+    abi: parseAbi(['function newProposalWithManifest(bytes32,address,bytes,uint256,bytes32)', 'function executeProposal(address) returns (bool,bytes)',
+      'function topicInfo(bytes32) view returns ((bytes32 parent,address approveDelegation,address vetoDelegation,address proposalFactory,uint256 stakeValue,uint8 quorum,uint256 startBlockDelay,uint256 votingBlockDelay,uint256 tabulationBlockDelay))',
+      'event ProposalCreated(address indexed approval,address indexed veto,bytes32 indexed topic,bytes32 manifestHash)']) });
+  const target = getContract({ client, address: await deploy('TestToken'), abi: parseAbi(['function mint(uint256)', 'function balanceOf(address) view returns(uint256)']) });
+  const start = await client.getBlockNumber() + delay + 2n;
+  const data = encodeFunctionData({ abi: target.abi, functionName: 'mint', args: [1n] });
+  const topic = await democracy.read.topicInfo([zeroHash]);
+  const registry = getContract({ client, address: await reader.readContract({ address: factory, abi: parseAbi(['function base() view returns(address)']), functionName: 'base' }),
+    abi: parseAbi(['function keyPairScope((address democracy,address proposer,address factory,bytes32 action,uint256 start,uint256 approvalEnd,uint256 vetoEnd,uint256 tabulationDelay,address approveDelegation,address vetoDelegation,uint8 quorum) request) view returns(bytes32)',
+      'function provisionKeyPair(bytes32 scope,bytes32 approvalKey,bytes32 vetoKey)']) });
+  const scope = await registry.read.keyPairScope([{ democracy: democracy.address, proposer: coordinator, factory,
+    action: keccak256(concatHex([zeroHash, target.address, data])), start, approvalEnd: start + duration, vetoEnd: start + duration + delay,
+    tabulationDelay: tabulation, approveDelegation: topic.approveDelegation, vetoDelegation: topic.vetoDelegation, quorum: topic.quorum }]);
+  await assert.rejects(democracy.simulate.newProposalWithManifest([zeroHash, target.address, data, start, manifest], { account: coordinator }));
+  await mined(registry.write.provisionKeyPair([scope, keys[0].publicKey, keys[1].publicKey], { account: coordinator }));
+  const proposal = await mined(democracy.write.newProposalWithManifest([zeroHash, target.address, data, start, manifest], { account: coordinator }));
+  const [created] = parseEventLogs({ abi: democracy.abi, eventName: 'ProposalCreated', logs: proposal.logs });
+  const pair = [];
+  for (const [index, address] of [created.args.approval, created.args.veto].entries()) {
+    const privateTrack = getContract({ client, address, abi: [...trackAbi, ...rules, ...parseAbi(['function encryptionKey() view returns(bytes32)'])] });
+    assert.equal(await privateTrack.read.encryptionKey(), keys[index].publicKey);
+    const [graph, begins, close, action] = await Promise.all([privateTrack.read.delegation(), privateTrack.read.blockStart(),
+      privateTrack.read.voteBlockEnd(), privateTrack.read.dataHash()]);
+    const shadow = await mined(publicFactory.write.createProposal([weight, graph, action, tabulation, begins, close - begins, 2], { account: coordinator }));
+    const [{ args: { instance } }] = parseEventLogs({ abi: factoryAbi, eventName: 'InstanceCreated', logs: shadow.logs });
+    const publicTrack = getContract({ client, address: instance, abi: parseAbi(['function enroll(address[])', 'function submitBallots(bytes)']) });
+    pair.push({ index, privateTrack, publicTrack, begins, close, action, graph });
+  }
+  assert.notEqual(pair[0].graph, pair[1].graph);
+  assert.equal(pair[0].close, pair[1].begins);
+  assert.ok(pair[0].close < pair[1].close);
+  await mined(client.sendTransaction({ account: coordinator, to: holder, value: 3n }));
+  for (const { index, privateTrack, publicTrack, begins, action } of pair) {
+    await mineTo(begins);
+    if (index === 1) await mined(client.sendTransaction({ account: coordinator, to: holder, value: 2n }));
+    const voter = delegates[index], choice = index === 0 ? 2 : 1;
+    const enrollment: Address[] = [holder, voter.address];
+    await mined(privateTrack.write.enroll([enrollment], { account: sponsor }));
+    await mined(publicTrack.write.enroll([enrollment], { account: sponsor }));
+    const salt = toHex(randomBytes(32)), config = await privateTrack.read.configDigest();
+    const publicSignature = await voter.signTypedData(ballot(client.chain.id, publicTrack.address, choice));
+    const signature = await voter.signTypedData(privateCommand(client.chain.id, privateTrack.address, config, choice, salt));
+    const { envelope } = JSON.parse((await prover(['admission', 'execute'], { chainId: client.chain.id, track: privateTrack.address,
+      action, encryptionKey: keys[index].publicKey, admissionImageId, tallyImageId, kind: 0, account: voter.address, choice, salt, signature })).stdout) as Envelope;
+    const digest = await privateTrack.read.admissionJournalDigest([0n, zeroAddress, sha256(envelope)]);
+    await mined(privateTrack.write.submitEncrypted([[envelope], [fixtureSeal(admissionImageId, digest)]], { account: sponsor }));
+    await mined(publicTrack.write.submitBallots([concatHex([toHex(choice, { size: 1 }), publicSignature])], { account: sponsor }));
+  }
+  await mineTo(pair[1].close + 1n);
+  for (const { index, privateTrack, publicTrack, close } of pair) {
+    const voter = delegates[index];
+    assert.equal(await reader.getBalance({ address: voter.address, blockNumber: close }), 0n);
+    const [election, reference] = await Promise.all([exportPrivateElection(reader, privateTrack.address), exportElection(reader, publicTrack.address)]);
+    assert.deepEqual(election.holders, reference.election.holders);
+    assert.ok(election.holders.some(address => address.toLowerCase() === voter.address.toLowerCase()));
+    const input = join(tmp, index + '.json'), output = join(tmp, index + '.result.json');
+    await writeFile(input, JSON.stringify(election));
+    await assert.rejects(prover(['tally', 'execute', rpcUrl, input, keys[1 - index].secret, output]));
+    await prover(['tally', 'execute', rpcUrl, input, keys[index].secret, output]);
+    const result = JSON.parse(await readFile(output, 'utf8'));
+    const { approve, reject, conflict, unrepresented, eligibleWeight } = reference.report;
+    const totals: Totals = [approve, reject, conflict, unrepresented, eligibleWeight];
+    assert.deepEqual(totals, index === 0 ? [3n, 0n, 0n, 0n, 3n] : [0n, 5n, 0n, 0n, 5n]);
+    assert.deepEqual(result.totals.map(BigInt), totals);
+    await mined(privateTrack.write.pinSnapshot({ account: sponsor }));
+    const digest = sha256(result.journal);
+    assert.equal(digest, await privateTrack.read.journalDigest([totals]));
+    await mined(privateTrack.write.submitTallyProof([fixtureSeal(tallyImageId, digest), ...totals], { account: sponsor }));
+  }
+  await mineTo(pair[1].close + tabulation + 1n);
+  for (const { privateTrack } of pair) await mined(privateTrack.write.finalize({ account: sponsor }));
+  await mined(democracy.write.executeProposal([pair[0].privateTrack.address], { account: sponsor }));
+  assert.equal(await target.read.balanceOf([democracy.address]), 1n);
 });
 
 test('private ERC-20 guest matches the public reference across inherited, overridden, default and cyclic delegations', async t => {

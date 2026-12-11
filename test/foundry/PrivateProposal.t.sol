@@ -5,6 +5,7 @@ import {DemocracyFixture, DemocracyCore, Proposal} from "./Democracy.t.sol";
 import {IProposal, ProposalFactory, MiniMeToken} from "./GovernanceFixture.sol";
 import {PrivateProposal} from "../../contracts/democracy/proposal/PrivateProposal.sol";
 import {IReceiptVerifier} from "../../contracts/common/IReceiptVerifier.sol";
+import {ERC20Token} from "../../contracts/token/ERC20Token.sol";
 import {WeightRequirements} from "../../contracts/democracy/WeightRequirements.sol";
 
 /// @dev Tests the contract-to-verifier binding. The end-to-end prover tests exercise the real verifier.
@@ -334,16 +335,128 @@ contract PrivateProposalTest is DemocracyFixture {
         assertFalse(p.isApproved()); // 40 approves out of 100 total supply.
     }
 
-    function _privatePair() private returns (PrivateProposal approval, PrivateProposal veto) {
+    function _preparePair()
+        private
+        returns (PrivateProposal registry, PrivateProposal.KeyPairRequest memory request, bytes memory action)
+    {
         vm.prank(address(democracy));
         democracy.setProposalFactory(bytes32(0), proposalFactory);
-        (Proposal a, Proposal v) = _propose(bytes32(0), address(token), abi.encodeCall(token.approve, (delegate, 42)));
+        registry = PrivateProposal(address(proposalFactory.base()));
+        action = abi.encodeCall(token.approve, (delegate, 42));
+        DemocracyCore.Topic memory topic = democracy.topicInfo(bytes32(0));
+        uint256 start = vm.getBlockNumber() + START_DELAY;
+        request = PrivateProposal.KeyPairRequest({
+            democracy: address(democracy),
+            proposer: voter,
+            factory: address(proposalFactory),
+            action: keccak256(abi.encodePacked(bytes32(0), address(token), action)),
+            start: start,
+            approvalEnd: start + VOTING_DELAY,
+            vetoEnd: start + VOTING_DELAY + START_DELAY,
+            tabulationDelay: TABULATION_DELAY,
+            approveDelegation: address(topic.approveDelegation),
+            vetoDelegation: address(topic.vetoDelegation),
+            quorum: SIMPLE
+        });
+    }
+
+    function _reserve(PrivateProposal registry, bytes32 scope) private {
+        vm.prank(coordinator);
+        registry.provisionKeyPair(scope, KEY, keccak256("veto key"));
+    }
+
+    function _privatePair() private returns (PrivateProposal approval, PrivateProposal veto) {
+        (PrivateProposal registry, PrivateProposal.KeyPairRequest memory request, bytes memory action) = _preparePair();
+        _reserve(registry, registry.keyPairScope(request));
+        (Proposal a, Proposal v) = _propose(bytes32(0), address(token), action);
+        assertEq(PrivateProposal(address(a)).encryptionKey(), KEY);
+        assertEq(PrivateProposal(address(v)).encryptionKey(), keccak256("veto key"));
         return (PrivateProposal(address(a)), PrivateProposal(address(v)));
+    }
+
+    function testGovernanceKeyPairIsScopedConsumedAndAtomicWithBond() public {
+        (PrivateProposal registry, PrivateProposal.KeyPairRequest memory request, bytes memory action) = _preparePair();
+        bytes32 scope = registry.keyPairScope(request);
+        vm.expectRevert(PrivateProposal.InvalidKey.selector);
+        registry.provisionKeyPair(scope, KEY, keccak256("veto key"));
+        vm.expectRevert(PrivateProposal.InvalidKey.selector);
+        vm.prank(coordinator);
+        registry.provisionKeyPair(scope, KEY, KEY);
+        _reserve(registry, scope);
+        vm.expectRevert(PrivateProposal.KeyPairUnavailable.selector);
+        vm.prank(voter);
+        democracy.newProposal(bytes32(0), address(token), action, request.start + 1);
+        assertEq(token.balanceOf(address(democracy)), 0);
+        (bytes32 readyApproval, bytes32 readyVeto) = registry.provisionedKeyPairs(scope);
+        assertEq(readyApproval, KEY);
+        assertEq(readyVeto, keccak256("veto key"));
+        (Proposal approval, Proposal veto) = _propose(bytes32(0), address(token), action);
+        assertEq(PrivateProposal(address(approval)).encryptionKey(), readyApproval);
+        assertEq(PrivateProposal(address(veto)).encryptionKey(), readyVeto);
+        (bytes32 usedApproval, bytes32 usedVeto) = registry.provisionedKeyPairs(scope);
+        assertEq(usedApproval, bytes32(0));
+        assertEq(usedVeto, bytes32(0));
+        vm.expectRevert(PrivateProposal.InvalidKey.selector);
+        _key(PrivateProposal(address(approval)), readyVeto);
+        vm.expectRevert(PrivateProposal.KeyPairUnavailable.selector);
+        vm.prank(voter);
+        democracy.newProposal(bytes32(0), address(token), action, request.start);
+        assertEq(token.balanceOf(address(democracy)), STAKE);
+    }
+
+    function testKeyPairCannotMoveBetweenProposersOrSelectedImplementations() public {
+        (PrivateProposal registry, PrivateProposal.KeyPairRequest memory request, bytes memory action) = _preparePair();
+        request.proposer = delegate;
+        _reserve(registry, registry.keyPairScope(request));
+        vm.expectRevert(PrivateProposal.KeyPairUnavailable.selector);
+        vm.prank(voter);
+        democracy.newProposal(bytes32(0), address(token), action, request.start);
+
+        request.proposer = voter;
+        bytes32 original = registry.keyPairScope(request);
+        _reserve(registry, original);
+        ProposalFactory rotated = _factory(token, false);
+        proposalFactory.setImplementation(rotated.base());
+        assertNotEq(PrivateProposal(address(rotated.base())).keyPairScope(request), original);
+        vm.expectRevert(PrivateProposal.KeyPairUnavailable.selector);
+        vm.prank(voter);
+        democracy.newProposal(bytes32(0), address(token), action, request.start);
+        (bytes32 reserved,) = registry.provisionedKeyPairs(original);
+        assertEq(reserved, KEY);
+        assertEq(token.balanceOf(address(democracy)), 0);
+    }
+
+    function testPrivateCreationGuardsReviewedKeysAndRejectsPublicRotation() public {
+        (PrivateProposal registry, PrivateProposal.KeyPairRequest memory request, bytes memory action) = _preparePair();
+        bytes32 scope = registry.keyPairScope(request);
+        _reserve(registry, scope);
+        bytes32 pairDigest = keccak256(abi.encode(scope, KEY, keccak256("veto key")));
+        bytes32 expected = keccak256(abi.encode(address(proposalFactory), address(registry), pairDigest));
+        bytes32 manifestHash = keccak256("reviewed proposal");
+        ERC20Token bond = democracy.bondAsset();
+
+        vm.expectRevert(DemocracyCore.PrivateKeysChanged.selector);
+        vm.prank(voter);
+        democracy.newPrivateProposalWithBond(bytes32(0), address(token), action, request.start, manifestHash, bond, bytes32(uint256(1)));
+
+        proposalFactory.setImplementation(new Proposal());
+        vm.expectRevert(DemocracyCore.PrivateKeysChanged.selector);
+        vm.prank(voter);
+        democracy.newPrivateProposalWithBond(bytes32(0), address(token), action, request.start, manifestHash, bond, expected);
+        assertEq(token.balanceOf(address(democracy)), 0);
+        (bytes32 reserved,) = registry.provisionedKeyPairs(scope);
+        assertEq(reserved, KEY);
+
+        proposalFactory.setImplementation(registry);
+        vm.prank(voter);
+        democracy.newPrivateProposalWithBond(bytes32(0), address(token), action, request.start, manifestHash, bond, expected);
+        (reserved,) = registry.provisionedKeyPairs(scope);
+        assertEq(reserved, bytes32(0));
+        assertEq(token.balanceOf(address(democracy)), STAKE);
     }
 
     function testLostVetoKeyAllowsCancellationAndRefundOnlyAfterPairRecovery() public {
         (PrivateProposal a, PrivateProposal v) = _privatePair();
-        _key(a, KEY);
         _close(a);
         _prove(a, [uint256(100), 0, 0, 0, 100]);
         _finalize(a);
@@ -366,8 +479,6 @@ contract PrivateProposalTest is DemocracyFixture {
 
     function testProvenApprovalAndVetoUseIndependentClosuresAndKeys() public {
         (PrivateProposal a, PrivateProposal v) = _privatePair();
-        _key(a, KEY);
-        _key(v, keccak256("veto key"));
         _close(a);
         _prove(a, [uint256(60), 10, 0, 30, 100]);
         _close(v);

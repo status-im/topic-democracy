@@ -10,6 +10,7 @@ import {WeightRequirements} from "../WeightRequirements.sol";
 contract PrivateProposal is Proposal {
     error InvalidConfiguration();
     error InvalidKey();
+    error KeyPairUnavailable();
     error UnsupportedSource();
     error UnsupportedEntry();
     error InvalidEnvelope();
@@ -17,6 +18,7 @@ contract PrivateProposal is Proposal {
     error TallyNotReady();
 
     event EncryptionKeySet(bytes32 indexed encryptionKey);
+    event KeyPairProvisioned(bytes32 indexed scope, bytes32 approvalKey, bytes32 vetoKey);
     event HolderEnrolled(address indexed holder);
     event EncryptedBallot(uint256 indexed index, address indexed caller, bytes32 indexed envelopeHash, bytes envelope);
     event SnapshotPinned(uint256 indexed height, bytes32 blockHash);
@@ -28,6 +30,29 @@ contract PrivateProposal is Proposal {
     bytes32 public immutable admissionImageId;
     bytes32 public immutable imageId;
     address public immutable coordinator;
+    /// @notice The implementation holds the coordinator's one-use authorizations for its clones.
+    address public immutable keyPairRegistry;
+
+    struct KeyPairRequest {
+        address democracy;
+        address proposer;
+        address factory;
+        bytes32 action;
+        uint256 start;
+        uint256 approvalEnd;
+        uint256 vetoEnd;
+        uint256 tabulationDelay;
+        address approveDelegation;
+        address vetoDelegation;
+        QuorumType quorum;
+    }
+
+    struct KeyPair {
+        bytes32 approvalKey;
+        bytes32 vetoKey;
+    }
+
+    mapping(bytes32 scope => KeyPair) public provisionedKeyPairs;
 
     uint256 public constant ENVELOPE_SIZE = 166;
     uint256 public constant MAX_BATCH_SIZE = 32;
@@ -62,6 +87,7 @@ contract PrivateProposal is Proposal {
         admissionImageId = admissionImage;
         imageId = tallyImage;
         coordinator = keyCoordinator;
+        keyPairRegistry = address(this);
     }
 
     function _validateSource(MiniMeToken source, QuorumType policy) internal view override {
@@ -69,11 +95,60 @@ contract PrivateProposal is Proposal {
         if (!enrollmentRequired || policy != QuorumType.Simple) WeightRequirements.requireSupply(source);
     }
 
-    /// @notice Register this track's HPKE public key before any encrypted command can be admitted.
+    function keyPairScope(KeyPairRequest memory request) public view returns (bytes32) {
+        return keccak256(abi.encode(block.chainid, keyPairRegistry, request));
+    }
+
+    /// @notice Reserve distinct public keys on the selected implementation before the proposer creates its pair.
+    function provisionKeyPair(bytes32 scope, bytes32 approvalKey, bytes32 vetoKey) external {
+        if (
+            address(this) != keyPairRegistry || msg.sender != coordinator || approvalKey == bytes32(0)
+                || vetoKey == bytes32(0) || approvalKey == vetoKey
+                || provisionedKeyPairs[scope].approvalKey != bytes32(0)
+        ) revert InvalidKey();
+        provisionedKeyPairs[scope] = KeyPair(approvalKey, vetoKey);
+        emit KeyPairProvisioned(scope, approvalKey, vetoKey);
+    }
+
+    /// @notice The creating democracy consumes the authorization for these initialized approval and veto clones.
+    function installKeyPair(address factory, address proposer, PrivateProposal approval, PrivateProposal veto)
+        external returns (bytes32)
+    {
+        if (
+            address(this) != keyPairRegistry || approval.keyPairRegistry() != address(this)
+                || veto.keyPairRegistry() != address(this) || approval.controller() != msg.sender
+                || veto.controller() != msg.sender
+        ) revert InvalidKey();
+        KeyPairRequest memory request;
+        request.democracy = msg.sender;
+        request.proposer = proposer;
+        request.factory = factory;
+        request.action = approval.dataHash();
+        request.start = approval.blockStart();
+        request.approvalEnd = approval.voteBlockEnd();
+        request.vetoEnd = veto.voteBlockEnd();
+        request.tabulationDelay = approval.tabulationBlockDelay();
+        request.approveDelegation = address(approval.delegation());
+        request.vetoDelegation = address(veto.delegation());
+        request.quorum = approval.quorum();
+        if (
+            veto.blockStart() != request.approvalEnd || veto.dataHash() != request.action
+                || veto.tabulationBlockDelay() != request.tabulationDelay || veto.quorum() != request.quorum
+        ) revert InvalidKey();
+        bytes32 scope = keyPairScope(request);
+        KeyPair memory keys = provisionedKeyPairs[scope];
+        if (keys.approvalKey == bytes32(0)) revert KeyPairUnavailable();
+        delete provisionedKeyPairs[scope];
+        approval.setEncryptionKey(keys.approvalKey);
+        veto.setEncryptionKey(keys.vetoKey);
+        return keccak256(abi.encode(scope, keys.approvalKey, keys.vetoKey));
+    }
+
+    /// @notice A standalone track accepts its coordinator's key. The registry installs governance keys during creation.
     function setEncryptionKey(bytes32 key) external {
         if (
-            msg.sender != coordinator || address(token) == address(0) || encryptionKey != bytes32(0)
-                || key == bytes32(0) || block.number > voteBlockEnd
+            (msg.sender != coordinator && msg.sender != keyPairRegistry) || address(token) == address(0)
+                || encryptionKey != bytes32(0) || key == bytes32(0) || block.number > voteBlockEnd
         ) revert InvalidKey();
         encryptionKey = key;
         emit EncryptionKeySet(key);

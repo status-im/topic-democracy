@@ -14,10 +14,17 @@ interface IPackedRecovery {
     function packedTabulationEnd() external view returns (uint256);
 }
 
+interface IPrivateKeyPair {
+    function keyPairRegistry() external view returns (address);
+    function installKeyPair(address factory, address proposer, IProposal approval, IProposal veto) external returns (bytes32);
+}
+
 /**
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
  */
 abstract contract DemocracyCore {
+    error PrivateKeysChanged();
+
     enum Settlement { Executed, Rejected, Vetoed, PermissionRevoked, CancelledIncomplete }
 
     uint256 public constant TALLY_RETRY_BLOCKS = 7200;
@@ -133,12 +140,26 @@ abstract contract DemocracyCore {
     }
 
     function newProposalWithBond(bytes32 topic, address destination, bytes calldata data, uint256 blockStart, bytes32 manifestHash, ERC20Token expectedBondAsset) external {
-        require(address(expectedBondAsset) == address(bondAsset()), "Bond asset changed");
-        require(manifestHash != bytes32(0), "Missing manifest");
+        _checkProposalBond(manifestHash, expectedBondAsset);
         _newProposal(topic, destination, data, blockStart, manifestHash);
     }
 
-    function _newProposal(bytes32 _topicId, address _destination, bytes calldata _data, uint256 blockStart, bytes32 manifestHash) internal {
+    /// @notice Commit to the coordinator's reviewed reservation even if a topic or factory changes before inclusion.
+    function newPrivateProposalWithBond(
+        bytes32 topic, address destination, bytes calldata data, uint256 blockStart,
+        bytes32 manifestHash, ERC20Token expectedBondAsset, bytes32 expectedKeys
+    ) external {
+        _checkProposalBond(manifestHash, expectedBondAsset);
+        if (expectedKeys == bytes32(0)) revert PrivateKeysChanged();
+        if (_newProposal(topic, destination, data, blockStart, manifestHash) != expectedKeys) revert PrivateKeysChanged();
+    }
+
+    function _checkProposalBond(bytes32 manifestHash, ERC20Token expectedBondAsset) private view {
+        require(address(expectedBondAsset) == address(bondAsset()), "Bond asset changed");
+        require(manifestHash != bytes32(0), "Missing manifest");
+    }
+
+    function _newProposal(bytes32 _topicId, address _destination, bytes calldata _data, uint256 blockStart, bytes32 manifestHash) internal returns (bytes32 installedKeys) {
         require(_destination != address(0), "Missing destination");
         Topic memory topic = topics[_topicId];
         require(address(topic.approveDelegation) != address(0), "Invalid topic");
@@ -159,9 +180,21 @@ abstract contract DemocracyCore {
         );
         IProposal approveProposal = topic.proposalFactory.createProposal(proposalToken, topic.approveDelegation, dataHash, topic.tabulationBlockDelay, blockStart, topic.votingBlockDelay, topic.quorum);
         IProposal vetoProposal = topic.proposalFactory.createProposal(proposalToken, topic.vetoDelegation, dataHash, topic.tabulationBlockDelay, blockEnd, topic.startBlockDelay, topic.quorum);
+        installedKeys = _installPrivateKeys(topic.proposalFactory, approveProposal, vetoProposal);
 
         emit ProposalCreated(address(approveProposal), address(vetoProposal), _topicId, manifestHash);
         proposals[address(approveProposal)] = ProposalData(msg.sender, stakeToken, vetoProposal, topic.stakeValue, _topicId, _destination, _data);
+    }
+
+    function _installPrivateKeys(ProposalFactory factory, IProposal approval, IProposal veto) private returns (bytes32) {
+        (bool ok, bytes memory result) = address(approval).staticcall(abi.encodeCall(IPrivateKeyPair.keyPairRegistry, ()));
+        if (ok && result.length == 32) {
+            address registry = abi.decode(result, (address));
+            address implementation = address(factory.base());
+            bytes32 pairDigest = IPrivateKeyPair(registry).installKeyPair(address(factory), msg.sender, approval, veto);
+            return keccak256(abi.encode(address(factory), implementation, pairDigest));
+        }
+        return bytes32(0);
     }
 
     function executeProposal(

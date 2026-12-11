@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, encodeFunctionData, encodePacked, keccak256, parseEventLogs, sha256, zeroAddress, zeroHash } from 'viem';
+import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, encodeAbiParameters, encodeFunctionData, encodePacked, keccak256, parseAbiParameters, parseEventLogs, sha256, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex, PublicClient } from 'viem';
 import { encodeManifest, digestForCid } from '../../storage/manifest.ts';
 import type { Manifest } from '../../storage/manifest.ts';
@@ -7,10 +7,12 @@ import { useGovernance } from '../governance.tsx';
 import { address, field, hex, MetadataFields, PeriodFields, publishOrImport, readPolicy, uint, useAction, useVotingToken, WalletPrompt } from './common.tsx';
 import type { TopicProps } from './common.tsx';
 import { governance, tokenAbi } from './contracts.ts';
+import { creationKeys, ImportedKeyRequest, PrivateCreationKeys, privatePolicy, reservedKeys, type PrivateCreation } from './PrivateCreationKeys.tsx';
+import { privateAbi } from './privateInbox.ts';
 import { useERC20Weight } from './useERC20Weight.ts';
 
 type Review = { manifest: Manifest; cid: string; topicManifest?: Manifest; topicCid: string; bond: Address; guarded: boolean;
-  destination: Address; data: Hex; start?: bigint; needsAllowance: boolean; allowance: bigint; account?: Address };
+  privateKeys?: PrivateCreation; destination: Address; data: Hex; start?: bigint; needsAllowance: boolean; allowance: bigint; account?: Address };
 
 async function readBond(client: PublicClient, democracy: Address) {
   const contract = { abi: governance, address: democracy };
@@ -36,6 +38,12 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     void readBond(client, democracy.address).then(result => { if (active) setBondConfig(result); }, () => {});
     return () => { active = false; };
   }, [client, democracy.address, currentBlockHash]);
+  const [privateFactory, setPrivateFactory] = useState<Awaited<ReturnType<typeof privatePolicy>>>();
+  useEffect(() => {
+    let active = true;
+    void privatePolicy(client, topic.proposalFactory).then(policy => { if (active) setPrivateFactory(policy); }, () => { if (active) setPrivateFactory(undefined); });
+    return () => { active = false; };
+  }, [client, topic.proposalFactory, currentBlockHash]);
   const [mode, setMode] = useState('topic');
   const [review, setReview] = useState<Review>();
   const [created, setCreated] = useState<Address>();
@@ -76,19 +84,22 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
         [BigInt(policy.startDelay), BigInt(policy.votingDelay), BigInt(policy.tabulationDelay)], dests, sigs, digest
       ] });
     }
-    const [allowed, { bond, guarded }] = await Promise.all([
+    const [allowed, { bond, guarded }, policy] = await Promise.all([
       client.readContract({ abi: governance, address: democracy.address, functionName: 'isTopicAllowed', args: [topic.id, destination, data] }),
-      readBond(client, democracy.address)
+      readBond(client, democracy.address), privatePolicy(client, topic.proposalFactory)
     ]);
     if (!allowed) throw Error('This topic does not have permission to call that destination and selector.');
     await client.call({ account: democracy.address, to: destination, data });
     const allowance = topic.stake && account ? await client.readContract({ abi: tokenAbi, address: bond, functionName: 'allowance', args: [account, democracy.address] }) : 0n;
     const fixedStart = field(form, 'start');
-    const start = fixedStart ? uint(fixedStart, 'voting start', 1n) : undefined;
-    if (start !== undefined && start < await client.getBlockNumber() + topic.startDelay + 1n) throw Error('Choose a later voting start block.');
+    const height = await client.getBlockNumber({ cacheTime: 0 });
+    const start = fixedStart ? uint(fixedStart, 'voting start', 1n) : policy ? height + topic.startDelay + 16n : undefined;
+    if (start !== undefined && start < height + topic.startDelay + 1n) throw Error('Choose a later voting start block.');
+    if (policy && !account) throw Error('Connect the proposer wallet to prepare a private key request.');
+    const privateKeys = policy ? await creationKeys(client, chainId, topic, policy, account!, destination, data, start!) : undefined;
     setReview({ manifest: { version: 1, kind: 'proposal', chainId, title: field(form, 'title'), description: field(form, 'description'),
       context: { democracy: democracy.address }, action: { topic: topic.id, destination, data } },
-      cid: field(form, 'cid'), topicManifest, topicCid, bond, guarded, destination, data, start, needsAllowance: allowance < topic.stake, allowance, account });
+      privateKeys, cid: field(form, 'cid'), topicManifest, topicCid, bond, guarded, destination, data, start, needsAllowance: allowance < topic.stake, allowance, account });
   }
   async function approveStake(r: Review) {
     if (!account || r.account !== account) throw Error('Review again with the connected wallet.');
@@ -100,20 +111,40 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     setReview({ ...r, allowance, needsAllowance: allowance < topic.stake });
     return desired ? 'Stake allowance confirmed.' : 'Previous allowance cleared.';
   }
-  async function submit(r: Review) {
+  async function submit(r: Review, reviewedKeys?: readonly [Hex, Hex]) {
+    const policy = await privatePolicy(client, topic.proposalFactory);
+    if (policy?.base !== r.privateKeys?.policy.base || policy?.registry !== r.privateKeys?.policy.registry) throw Error('The proposal factory changed. Review the proposal again.');
+    const pair = r.privateKeys ? await reservedKeys(client, r.privateKeys) : undefined;
+    if (pair && (!reviewedKeys || pair[0] !== reviewedKeys[0] || pair[1] !== reviewedKeys[1])) throw Error('The reserved keys changed. Review this proposal again.');
     if (r.topicManifest) await publishOrImport(storage, r.topicManifest, r.topicCid);
     const ref = await publishOrImport(storage, r.manifest, r.cid);
     const start = r.start ?? await client.getBlockNumber({ cacheTime: 0 }) + topic.startDelay + 4n;
     const call = { address: democracy.address, abi: governance };
     const args = [topic.id, r.destination, r.data, start, ref.digest] as const;
-    const receipt = r.guarded && topic.stake > 0n
+    const pairDigest = r.privateKeys && reviewedKeys && keccak256(encodeAbiParameters(parseAbiParameters('bytes32,bytes32,bytes32'),
+      [r.privateKeys.request.scope, ...reviewedKeys]));
+    const receipt = r.privateKeys && pairDigest ? await transact({ ...call, functionName: 'newPrivateProposalWithBond', args: [
+      ...args, r.bond, keccak256(encodeAbiParameters(parseAbiParameters('address,address,bytes32'), [topic.proposalFactory, r.privateKeys.policy.base, pairDigest]))
+    ] }) : r.guarded && topic.stake > 0n
       ? await transact({ ...call, functionName: 'newProposalWithBond', args: [...args, r.bond] })
       : await transact({ ...call, functionName: 'newProposalWithManifest', args });
     const event = parseEventLogs({ abi: governance, logs: receipt.logs, eventName: 'ProposalCreated' }).find(e => e.address.toLowerCase() === democracy.address.toLowerCase());
+    if (pair) {
+      if (!event) throw Error('Could not identify both created private tracks in the receipt.');
+      const actual = await Promise.all([event.args.approval, event.args.veto].map(track => client.readContract({
+        address: track, abi: privateAbi, functionName: 'encryptionKey', blockNumber: receipt.blockNumber
+      })));
+      if (actual[0] !== pair[0] || actual[1] !== pair[1]) throw Error('The created tracks differ from the reviewed key reservation.');
+    }
     setCreated(event?.args.approval); setReview(undefined);
     return 'Proposal created.';
   }
+  function submission(r: Review, keys?: readonly [Hex, Hex]) {
+    return r.needsAllowance ? <button type="button" disabled={task.busy || !account || account !== r.account} onClick={() => void task.run(() => approveStake(r))}>{r.allowance ? 'Clear previous stake allowance' : 'Approve stake allowance'}</button> :
+      <button type="button" disabled={task.busy || !account || account !== r.account} onClick={() => void task.run(() => submit(r, keys))}>Submit proposal</button>;
+  }
   return <section className="action-panel">
+    {privateFactory && <ImportedKeyRequest key={privateFactory.registry + topic.id} topic={topic} policy={privateFactory} />}
     <form onChange={() => { setReview(undefined); setCreated(undefined); }} onSubmit={e => { e.preventDefault(); const data = new FormData(e.currentTarget); void task.run(() => prepare(data)); }}>
       <fieldset disabled={task.busy}>
         <MetadataFields noun="Proposal" />
@@ -139,6 +170,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
         {mode === 'advanced' && <><label>Destination contract<input name="destination" required spellCheck={false} /></label>
           <label>Calldata<textarea name="calldata" required placeholder="0x…" spellCheck={false} /></label></>}
         <label>Voting start block (optional)<input name="start" placeholder="Schedule automatically" inputMode="numeric" /></label>
+        {privateFactory && <small>Private proposals reserve two keys against a fixed start block. Choose a later block if the coordinator needs time to respond.</small>}
         <button type="submit">Review proposal</button>
       </fieldset>
     </form>
@@ -148,8 +180,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
         <dt>Stake</dt><dd>{String(topic.stake)} base units of {review.bond}</dd><dt>Voting starts</dt><dd>{review.start?.toString() ?? `Current block + ${topic.startDelay + 4n} at submission`}</dd></dl>
       <details><summary>Exact calldata</summary><code>{review.data}</code></details>
       <WalletPrompt />{account && account !== review.account && <p>Review again with the connected account.</p>}
-      {review.needsAllowance ? <button type="button" disabled={task.busy || !account || account !== review.account} onClick={() => void task.run(() => approveStake(review))}>{review.allowance ? 'Clear previous stake allowance' : 'Approve stake allowance'}</button> :
-        <button type="button" disabled={task.busy || !account || account !== review.account} onClick={() => void task.run(() => submit(review))}>Submit proposal</button>}
+      {review.privateKeys ? <PrivateCreationKeys key={review.privateKeys.request.scope} plan={review.privateKeys} topic={topic}>{keys => submission(review, keys)}</PrivateCreationKeys> : submission(review)}
     </div>}
     {task.notice}{created && <a href={'#/democracy/' + democracy.address + '/proposal/' + created}>Open proposal</a>}
   </section>;

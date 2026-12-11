@@ -5,8 +5,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { expect } from '@playwright/test';
-import { concatHex, encodeAbiParameters, encodeFunctionData, getAddress, keccak256, parseAbi, parseAbiParameters,
+import { concatHex, decodeFunctionData, encodeAbiParameters, encodeFunctionData, getAddress, keccak256, parseAbi, parseAbiParameters,
   recoverTypedDataAddress, sha256, toHex, zeroAddress, type Abi, type Address, type Hex } from 'viem';
+import { governance } from '../../app/actions-ui/contracts.ts';
 import { privateAbi, privateCommand } from '../../app/actions-ui/privateInbox.ts';
 import { startPrivateWalletProver } from '../../scripts/private-wallet-prover.ts';
 import { verifierDeployment } from '../../utils/riscZeroVerifier.ts';
@@ -39,8 +40,9 @@ test('a private track uses the local voter prover, publishes ciphertext, verifie
   const [admission, image] = await Promise.all([imageId('admission'), imageId('tally')]);
   const batchImage = keccak256(toHex('private-batch'));
   const sponsor = url + '/v1/private-ballots';
-  await page.route('**/31337.json', route => route.fulfill({ json: { ...deployment, privateRelayerUrl: sponsor,
-    privateAdmissionImageId: admission, privateTallyImageId: image, ...(!realAdmission && { privateBatchImageId: batchImage }), addresses: { ...deployment.addresses, TallyVerifier: verifier } } }));
+  const privateDeployment = { ...deployment, privateRelayerUrl: sponsor,
+    privateAdmissionImageId: admission, privateTallyImageId: image, ...(!realAdmission && { privateBatchImageId: batchImage }), addresses: { ...deployment.addresses, TallyVerifier: verifier } };
+  await page.route('**/31337.json', route => route.fulfill({ json: privateDeployment }));
   const wait = { timeout: 20_000 };
   page.setDefaultTimeout(wait.timeout);
   const press = (name: string) => page.getByRole('button', { name, exact: true }).click();
@@ -54,7 +56,7 @@ test('a private track uses the local voter prover, publishes ciphertext, verifie
   await page.getByLabel('Voting period (blocks)').fill('20');
   await page.getByLabel('Tabulation period (blocks)').fill('5');
   await page.getByLabel('Ballot processing').selectOption('private');
-  await page.getByLabel('Key coordinator wallet').fill(wallet);
+  await page.getByLabel('Key coordinator wallet').fill(recipient);
   if (!realAdmission) {
     await page.getByLabel('Private electorate').selectOption('whole');
     await expect(page.getByRole('checkbox', { name: /sum of all holder balances/ })).toBeVisible(wait);
@@ -62,6 +64,8 @@ test('a private track uses the local voter prover, publishes ciphertext, verifie
   }
   await press('Deploy private factory');
   await expect(page.locator('input[name=receiptFactory]')).toHaveValue(/^0x[0-9a-f]{40}$/i, wait);
+  const privateFactory = getAddress(await page.locator('input[name=receiptFactory]').inputValue());
+  const reviewedBase = await client.readContract({ address: privateFactory, abi: parseAbi(['function base() view returns(address)']), functionName: 'base' });
   await press('Review sub-democracy');
   await expect(page.locator('.review').getByText('Encrypted commands')).toBeVisible();
   await press('Create sub-democracy');
@@ -71,7 +75,33 @@ test('a private track uses the local voter prover, publishes ciphertext, verifie
   await page.getByRole('combobox', { name: /^Action/ }).selectOption('advanced');
   await page.getByLabel('Destination contract').fill(deployment.addresses.MiniMeToken);
   await page.getByLabel('Calldata', { exact: true }).fill(encodeFunctionData({ abi, functionName: 'approve', args: [recipient, 1n] }));
-  await press('Review proposal'); await press('Submit proposal');
+  await press('Review proposal');
+  await expect(page.getByRole('button', { name: 'Submit proposal' })).toHaveCount(0);
+  const download = page.waitForEvent('download'); await press('Export public key request');
+  const publicRequest = await readFile((await (await download).path())!);
+  const coordinatorContext = await browser.newContext(); await installWallet(coordinatorContext, 1);
+  const coordinatorPage = await coordinatorContext.newPage();
+  await coordinatorPage.route('**/31337.json', route => route.fulfill({ json: privateDeployment }));
+  await coordinatorPage.goto(page.url());
+  await coordinatorPage.getByRole('button', { name: 'Connect wallet', exact: true }).first().click();
+  await coordinatorPage.getByText('Provision keys for another proposer').click();
+  const request = JSON.parse(publicRequest.toString());
+  await coordinatorPage.getByLabel('Import public key request').setInputFiles({ name: 'changed.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ ...request, calldata: '0x1234' })) });
+  await expect(coordinatorPage.getByText(/do not match the current proposal/)).toBeVisible(wait);
+  await expect(coordinatorPage.getByRole('button', { name: 'Reserve track keys' })).toHaveCount(0);
+  await coordinatorPage.getByLabel('Import public key request').setInputFiles({ name: 'request.json', mimeType: 'application/json', buffer: publicRequest });
+  const publicKey = () => toHex(Buffer.from(generateKeyPairSync('x25519').publicKey.export({ format: 'jwk' }).x!, 'base64url'));
+  const key = publicKey(), vetoKey = publicKey();
+  await coordinatorPage.getByLabel('Approval X25519 public key').fill(key);
+  await coordinatorPage.getByLabel('Veto X25519 public key').fill(key);
+  await coordinatorPage.getByRole('button', { name: 'Reserve track keys' }).click();
+  await expect(coordinatorPage.getByText('Use two different, nonzero public keys.')).toBeVisible(wait);
+  await coordinatorPage.getByLabel('Veto X25519 public key').fill(vetoKey);
+  await coordinatorPage.getByRole('button', { name: 'Reserve track keys' }).click();
+  await expect(coordinatorPage.getByText('Both public keys reserved for this proposal.')).toBeVisible(wait);
+  await coordinatorContext.close();
+  await press('Submit proposal');
   const open = page.getByRole('link', { name: 'Open proposal' });
   await expect(open).toBeVisible(wait);
   const track = getAddress((await open.getAttribute('href'))!.split('/').at(-1)!);
@@ -81,10 +111,15 @@ test('a private track uses the local voter prover, publishes ciphertext, verifie
   assert.equal(await page.getByText('Portable signed ballots', { exact: true }).count(), 0);
   const read = { address: track, abi: privateAbi };
   if (!realAdmission) assert.equal(await client.readContract({ address: track, abi: parseAbi(['function batchImageId() view returns(bytes32)']), functionName: 'batchImageId' }), batchImage);
-  const jwk = generateKeyPairSync('x25519').publicKey.export({ format: 'jwk' });
-  const key = toHex(Buffer.from(jwk.x!, 'base64url'));
-  await page.getByLabel('X25519 public key').fill(key); await press('Pin track encryption key');
-  await expect.poll(() => client.readContract({ ...read, functionName: 'encryptionKey' }), wait).toBe(key);
+  const [born] = await client.getContractEvents({ address: getAddress(request.democracy), abi: governance,
+    eventName: 'ProposalCreated', fromBlock: 0n, args: { approval: track }, strict: true });
+  const creation = decodeFunctionData({ abi: governance, data: (await client.getTransaction({ hash: born.transactionHash })).input });
+  assert.equal(creation.functionName, 'newPrivateProposalWithBond');
+  const pairDigest = keccak256(encodeAbiParameters(parseAbiParameters('bytes32,bytes32,bytes32'), [request.scope, key, vetoKey]));
+  assert.equal(creation.args?.at(-1), keccak256(encodeAbiParameters(parseAbiParameters('address,address,bytes32'), [privateFactory, reviewedBase, pairDigest])));
+  assert.equal(await client.readContract({ ...read, functionName: 'encryptionKey', blockNumber: born.blockNumber }), key);
+  assert.equal(await client.readContract({ ...read, address: born.args.veto, functionName: 'encryptionKey', blockNumber: born.blockNumber }), vetoKey);
+  assert.equal(await page.getByRole('button', { name: 'Pin track encryption key' }).count(), 0);
   const config = await client.readContract({ ...read, functionName: 'configDigest' });
   const start = await client.readContract({ address: track, abi, functionName: 'blockStart' });
   await mine(start);
