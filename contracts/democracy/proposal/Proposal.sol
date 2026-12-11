@@ -89,6 +89,12 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         if (policy != QuorumType.Simple) WeightRequirements.requireSupply(source);
     }
 
+    /// @notice Preflight the same policy used by this implementation when it initializes a track.
+    function validateSource(MiniMeToken source, QuorumType policy) external view returns (bool) {
+        _validateSource(source, policy);
+        return true;
+    }
+
     /// @notice The configured delay, including zero when the one-block minimum applies.
     function tabulationBlockDelay() external view returns (uint256) {
         return zeroTabulationDelay ? 0 : tabulationBlockEnd - voteBlockEnd;
