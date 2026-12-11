@@ -2,6 +2,7 @@ import { encodeAbiParameters, keccak256, parseAbi, toHex, zeroAddress, zeroHash 
 import type { Address, Hex, PublicClient } from 'viem';
 import { expandProofNodes } from '../../utils/storageProof.ts';
 import { cachedWeight, closedHead, closingHeader, type SubmitProof } from './proofSnapshot.ts';
+import { unsupportedRead } from './contracts.ts';
 import { viewWeightAbi, type ViewPolicy } from './viewWeight.ts';
 
 export const storageWeightAbi = parseAbi([
@@ -69,6 +70,7 @@ async function readStorageLayout(client: PublicClient, adapter: Address, blockNu
   const [balancesSlot, totalSupplySlot] = await Promise.all([
     client.readContract({ ...query, functionName: 'balancesSlot' }),
     client.readContract({ ...query, functionName: 'totalSupplySlot' }).catch(async error => {
+      unsupportedRead(error);
       if (!await client.readContract({ ...query, functionName: 'supplyFromAccountBalance' })) throw error;
       return undefined;
     })
@@ -80,7 +82,8 @@ export async function readERC20Source(client: PublicClient, adapter: Address, bl
   const query = { address: adapter, blockNumber };
   const asset = await client.readContract({ ...query, abi: storageWeightAbi, functionName: 'asset' });
   try { return await readStorageLayout(client, adapter, blockNumber, asset); }
-  catch {
+  catch (error) {
+    unsupportedRead(error);
     const [verifier, imageId] = await Promise.all([
       client.readContract({ ...query, abi: viewWeightAbi, functionName: 'verifier' }),
       client.readContract({ ...query, abi: viewWeightAbi, functionName: 'imageId' })

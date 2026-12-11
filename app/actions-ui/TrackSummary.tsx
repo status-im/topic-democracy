@@ -3,7 +3,7 @@ import { formatUnits, parseAbi, zeroHash } from 'viem';
 import type { Address, Hex, PublicClient } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import { explain } from './common.tsx';
-import { tokenAbi, track } from './contracts.ts';
+import { tokenAbi, track, unsupportedRead } from './contracts.ts';
 import { readERC20Source, storageWeightAbi } from './erc20Proof.ts';
 import type { ViewPolicy } from './viewWeight.ts';
 import { cachedWeight } from './proofSnapshot.ts';
@@ -42,10 +42,10 @@ async function readRules(client: PublicClient, address: Address, blockNumber: bi
     client.readContract({ ...query, functionName: 'blockStart' }), client.readContract({ ...query, functionName: 'voteBlockEnd' }),
     client.readContract({ ...query, functionName: 'tabulationBlockEnd' }), client.readContract({ ...query, functionName: 'delegation' }),
     client.readContract({ ...query, functionName: 'token' }), client.readContract({ ...query, functionName: 'quorum' }),
-    client.readContract({ ...query, abi: progressAbi, functionName: 'enrollmentRequired' }).catch(() => undefined)
+    client.readContract({ ...query, abi: progressAbi, functionName: 'enrollmentRequired' }).catch(unsupportedRead)
   ]);
   const [layout, imageId] = await Promise.all([
-    readERC20Source(client, token, blockNumber).catch(() => undefined),
+    readERC20Source(client, token, blockNumber).catch(unsupportedRead),
     enrollment === undefined ? zeroHash : client.readContract({ ...query, abi: packedAbi, functionName: 'imageId' })
   ]);
   const metadata = { address: layout?.asset ?? token, abi: tokenAbi, blockNumber };

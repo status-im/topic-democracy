@@ -1,4 +1,11 @@
-import { parseAbi } from 'viem';
+import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, parseAbi } from 'viem';
+
+// An optional ABI probe may revert or return no data. Transport failures leave the policy unknown.
+export function unsupportedRead(error: unknown): undefined {
+  if (error instanceof BaseError && error.walk(cause =>
+    cause instanceof ContractFunctionRevertedError || cause instanceof ContractFunctionZeroDataError)) return undefined;
+  throw error;
+}
 
 export const factory = parseAbi([
   'function spawn(address parent,bytes32 parentTopic,address token,(address source,bool specialize,address defaultDelegate) approval,(address source,bool specialize,address defaultDelegate) veto,uint256 stake,uint8 quorum,uint256[3] periods,bytes32 manifestHash) returns (address democracy)',

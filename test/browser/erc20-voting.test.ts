@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test, { type TestContext } from 'node:test';
 import { expect } from '@playwright/test';
-import { encodeFunctionData, getAddress, parseAbi, zeroAddress, zeroHash, type Abi, type Hex } from 'viem';
+import { encodeFunctionData, getAddress, parseAbi, toFunctionSelector, zeroAddress, zeroHash, type Abi, type Hex } from 'viem';
 import { storageWeightAbi } from '../../app/actions-ui/erc20Proof.ts';
 import { makeFile } from '../../app/actions-ui/ballotFiles.ts';
 import { ballot } from '../../utils/signedVote.ts';
@@ -14,7 +14,7 @@ test('simple majority with a complete ERC-20 electorate requires a closing suppl
   { timeout: 120_000 }, t => runPackedDashboard(t, true));
 
 async function runPackedDashboard(t: TestContext, whole: boolean) {
-  const { browser, url, client, manifest: { addresses }, installWallet } = await dashboardFixture(t);
+  const { browser, url, client, rpcUrl, manifest: { addresses }, installWallet } = await dashboardFixture(t);
   const [relayer, holder] = await client.getAddresses();
   async function deploy(name: string, args: readonly unknown[] = []) {
     const artifact = JSON.parse(await readFile(`out/${name}.sol/${name}.json`, 'utf8')) as { abi: Abi; bytecode: { object: Hex } };
@@ -77,7 +77,24 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
   const proposalLink = page.getByRole('link', { name: 'Open proposal' });
   await expect(proposalLink).toBeVisible(wait);
   const proposal = getAddress((await proposalLink.getAttribute('href'))!.split('/').at(-1)!);
-  await proposalLink.click();
+  if (whole) {
+    const selector = toFunctionSelector('enrollmentRequired()');
+    let unavailable = true;
+    await page.route(rpcUrl, route => {
+      const request = route.request().postDataJSON();
+      if (unavailable && request.method === 'eth_call' && request.params[0].data === selector &&
+        request.params[0].to.toLowerCase() === proposal.toLowerCase()) {
+        return route.fulfill({ status: 503, body: 'Temporary RPC outage' });
+      }
+      return route.continue();
+    });
+    await proposalLink.click();
+    const approval = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Approval', exact: true }) });
+    await expect(approval.getByRole('status')).toContainText(/HTTP request failed/i, wait);
+    unavailable = false;
+  } else {
+    await proposalLink.click();
+  }
   await advance(await client.readContract({ address: proposal, abi, functionName: 'blockStart' }));
   await page.getByText('Portable signed ballots', { exact: true }).click();
   await page.getByLabel('Holder address', { exact: true }).fill(holder);
