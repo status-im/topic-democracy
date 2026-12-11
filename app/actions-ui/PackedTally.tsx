@@ -57,7 +57,7 @@ export function PackedTally({ proposal, voting, verified, enrollment, proofEnabl
     {enrollment && <p>Only addresses enrolled on this track during voting contribute their own balance. Anyone can enroll a holder. Delegates may vote without enrolling.</p>}
     <label>Holder address<input placeholder={account} value={holder} onChange={e => setHolder(e.target.value)} /></label>
     {enrollment && <button type="button" disabled={!voting} onClick={() => void task.run(async () => {
-      await transact({ ...contract, functionName: 'enroll', args: [[source()]] }); return 'Holder enrolled for this track.';
+      await transact({ ...contract, functionName: 'enroll', args: [[source()]], blockTag: 'pending' }); return 'Holder enrolled for this track.';
     })}>Enroll holder</button>}
     <button type="button" disabled={!canCount} onClick={() => void task.run(() => afterClose(counted))}>Count closing weight</button>
     <label>Batch to process<input inputMode="numeric" value={batch} onChange={e => setBatch(e.target.value)} /></label>
