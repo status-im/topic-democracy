@@ -127,6 +127,8 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   await expect(signVeto).toBeDisabled(wait);
   await client.mine({ blocks: Number(end - 1n - await client.getBlockNumber()) });
   await expect(signVeto).toBeEnabled(wait);
+  const vetoPanel = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Veto', exact: true }) });
+  await expect(vetoPanel.getByText('Scheduled · Submit now for the opening block', { exact: true })).toBeVisible(wait);
   await signVeto.click();
   await status(page, /Relayer accepted 1 signed ballot/);
   await expect(sendVeto).toBeEnabled(wait);
@@ -138,6 +140,7 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   const vetoReceipt = await client.waitForTransactionReceipt({ hash: vetoTx.hash });
   assert.equal(vetoReceipt.status, 'success');
   assert.equal(vetoReceipt.blockNumber, end);
+  await expect(vetoPanel.getByText('Voting · Voting submissions closed', { exact: true })).toBeVisible(wait);
   await expect(signVeto).toBeDisabled(wait);
   await expect(sendVeto).toBeDisabled(wait);
   await press(page, 'Check ballot inclusion');

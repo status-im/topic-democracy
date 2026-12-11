@@ -102,7 +102,20 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
     await expect(approval.getByRole('status')).toContainText(/HTTP request failed/i, wait);
     unavailable = false;
   } else {
+    const selector = toFunctionSelector('unfinishedCancellationBlock(address)');
+    let unavailable = true;
+    await page.route(rpcUrl, route => {
+      const request = route.request().postDataJSON();
+      if (unavailable && request.method === 'eth_call' && request.params[0].data.startsWith(selector)) {
+        return route.fulfill({ status: 503, body: 'Temporary RPC outage' });
+      }
+      return route.continue();
+    });
     await proposalLink.click();
+    await expect(page.getByText('The cancellation deadline could not be read.')).toBeVisible(wait);
+    unavailable = false;
+    await press('Retry cancellation lookup');
+    await expect(page.getByRole('button', { name: 'Cancel unfinished proposal' })).toBeVisible(wait);
   }
   await advance(await client.readContract({ address: proposal, abi, functionName: 'blockStart' }));
   await page.getByText('Portable signed ballots', { exact: true }).click();
