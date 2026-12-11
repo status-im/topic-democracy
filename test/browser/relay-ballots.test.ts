@@ -130,10 +130,20 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   await signVeto.click();
   await status(page, /Relayer accepted 1 signed ballot/);
   await expect(sendVeto).toBeEnabled(wait);
+  const beforeVeto = await client.snapshot();
   await publisher.tick();
   assert.equal(await client.getBlockNumber(), end);
   await expect(signVeto).toBeDisabled(wait);
   await expect(sendVeto).toBeDisabled(wait);
   await press(page, 'Check ballot inclusion');
   await status(page, /Ballot confirmed in batch 0, record 0/);
+
+  // A wallet can also submit directly in the sole veto block without sponsorship.
+  await client.revert({ id: beforeVeto });
+  await press(page, 'Vote reject');
+  await status(page, /Rejection vote recorded/);
+  assert.equal(await client.getBlockNumber(), end);
+  assert.equal(await client.readContract({ address: veto, abi: parseAbi(['function voteMap(address) view returns (uint8)']),
+    functionName: 'voteMap', args: [voter] }), 1);
+  await expect(page.getByRole('button', { name: 'Vote reject', exact: true })).toBeDisabled(wait);
 });

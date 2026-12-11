@@ -10,7 +10,7 @@ import { DirectoryMetadata } from './metadata.ts';
 import { emptyDirectory, same } from './model.ts';
 import type { Directory } from './model.ts';
 
-interface Write { address: Address; abi: Abi; functionName: string; args?: readonly unknown[]; value?: bigint }
+interface Write { address: Address; abi: Abi; functionName: string; args?: readonly unknown[]; value?: bigint; blockTag?: 'pending' }
 interface CreateContract { abi: Abi; bytecode: Hex; args?: readonly unknown[] }
 interface ProviderOption { id: string; name: string; provider: EIP1193Provider }
 interface Governance extends Directory {
@@ -131,11 +131,12 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
     if (alive.current) refresh();
     return receipt;
   };
-  const transact = async (call: Write) => {
+  const transact = async ({ blockTag, ...call }: Write) => {
     const { account } = await checkedWallet();
-    const { request } = await client.simulateContract({ ...call, account });
+    const { request } = await client.simulateContract({ ...call, account, blockTag });
+    const gas = blockTag ? await client.estimateContractGas({ ...call, account, blockTag }) : undefined;
     const { wallet } = await checkedWallet();
-    return confirm(await wallet.writeContract({ ...request, account, chain }));
+    return confirm(await wallet.writeContract({ ...request, account, chain, gas }));
   };
   const deploy = async (contract: CreateContract) => {
     const { account } = await checkedWallet();
