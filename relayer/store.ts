@@ -12,6 +12,7 @@ export type RelayStatus = {
   batch?: string;
   record?: number;
   index?: string;
+  indices?: string[];
   count?: number;
   error?: string;
 };
@@ -47,6 +48,9 @@ export class RelayStore {
         SELECT rowid,id,chain_id,track,'public',json_object('voter',voter,'choice',choice,'signature',signature),state,tx_hash,ordinal,batch,error FROM legacy_ballots;
         DROP TABLE legacy_ballots;
       `);
+      if (!this.db.prepare("SELECT name FROM pragma_table_info('ballots') WHERE name='private_indices'").get()) {
+        this.db.exec('ALTER TABLE ballots ADD COLUMN private_indices TEXT');
+      }
       this.db.exec(`
         CREATE INDEX IF NOT EXISTS track_queue ON ballots (chain_id, track, state);
         CREATE INDEX IF NOT EXISTS batch_records ON ballots (tx_hash, ordinal) WHERE tx_hash IS NOT NULL;
@@ -137,13 +141,17 @@ export class RelayStore {
   }
 
   status(id: Hex): RelayStatus | undefined {
-    const row = this.db.prepare("SELECT id, track, format, json_array_length(payload, '$.envelopes') AS size, state, tx_hash, batch, ordinal, error FROM ballots WHERE id = ?").get(id.toLowerCase());
+    const row = this.db.prepare("SELECT id, track, format, json_array_length(payload, '$.envelopes') AS size, state, tx_hash, batch, ordinal, error, private_indices FROM ballots WHERE id = ?").get(id.toLowerCase());
     if (!row) return;
+    const indices: string[] | undefined = row.state === 'confirmed' && row.private_indices ? JSON.parse(String(row.private_indices)) : undefined;
     return {
       id: row.id as Hex, track: row.track as Address, state: row.state as RelayStatus['state'],
       ...(row.size !== null && { count: Number(row.size) }),
       ...(row.tx_hash !== null && { transactionHash: row.tx_hash as Hex }),
-      ...(row.batch !== null && (row.format === 'private' ? { index: String(BigInt(String(row.batch)) + BigInt(Number(row.ordinal))) }
+      ...(indices ? {
+        ...(indices.every((value, offset) => BigInt(value) === BigInt(indices[0]) + BigInt(offset)) && { index: indices[0] }),
+        ...(row.size !== null && { indices })
+      } : row.batch !== null && (row.format === 'private' ? { index: String(BigInt(String(row.batch)) + BigInt(Number(row.ordinal))) }
         : { batch: String(row.batch), record: Number(row.ordinal) })),
       ...(row.error !== null && { error: String(row.error) })
     };
@@ -198,9 +206,15 @@ export class RelayStore {
     });
   }
 
-  confirm(hash: Hex, batch: bigint) {
+  confirm(hash: Hex, batch: bigint, privatePositions?: bigint[][]) {
     if (batch < 0n) throw Error('Invalid inbox batch position.');
     this.write(() => {
+      if (privatePositions) {
+        const update = this.db.prepare("UPDATE ballots SET private_indices = ? WHERE tx_hash = ? AND state = 'submitted' AND ordinal = ?");
+        privatePositions.forEach((positions, ordinal) => {
+          if (!update.run(JSON.stringify(positions.map(String)), hash.toLowerCase(), ordinal).changes) throw Error('Missing private ballot publication.');
+        });
+      }
       this.db.prepare("UPDATE ballots SET state = 'confirmed', batch = ? WHERE tx_hash = ? AND state = 'submitted'").run(batch.toString(), hash.toLowerCase());
       this.db.prepare('DELETE FROM outbox WHERE hash = ?').run(hash.toLowerCase());
     });

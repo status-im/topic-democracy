@@ -119,15 +119,14 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
       }
       if (call.functionName === 'submitEncrypted' || call.functionName === 'submitEncryptedBatch') {
         const [envelopes] = call.args;
-        const logs = parseEventLogs({ abi: privateInboxAbi, eventName: 'EncryptedBallot', logs: receipt.logs, strict: true })
+        const logs = parseEventLogs({ abi: privateInboxAbi, logs: receipt.logs, strict: true })
           .filter(log => isAddressEqual(log.address, track));
-        const first = logs[0]?.args.index;
         const group = call.functionName === 'submitEncryptedBatch';
         const expectedIds = group ? [privateBatchId(chainId, track, [...envelopes])] : envelopes.map(e => privateRelayId(chainId, track, e));
-        if (first === undefined || expectedIds.length !== pending.ids.length || expectedIds.some((id, i) => id !== pending.ids[i]) || logs.length !== envelopes.length ||
-            logs.some((log, i) => log.removed || log.blockHash !== receipt.blockHash || log.transactionHash !== hash ||
-              log.args.caller !== zeroAddress || log.args.index !== first + BigInt(i) || log.args.envelope !== envelopes[i] ||
-              log.args.envelopeHash !== sha256(envelopes[i]))) {
+        if (!logs.length || expectedIds.length !== pending.ids.length || expectedIds.some((id, i) => id !== pending.ids[i]) || logs.length !== envelopes.length ||
+            logs.some((log, i) => log.removed || log.blockHash !== receipt.blockHash || log.blockNumber !== receipt.blockNumber || log.transactionHash !== hash ||
+              log.args.envelopeHash !== sha256(envelopes[i]) ||
+              (log.eventName === 'EncryptedBallot' && (log.args.caller !== zeroAddress || log.args.envelope !== envelopes[i])))) {
           store.fail(hash, 'Mined transaction has no matching encrypted ballot events.'); return;
         }
         const commitments = await Promise.all(logs.map(log => client.readContract({ address: track, abi: privateInboxAbi,
@@ -136,7 +135,8 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
         if (commitments.some((commitment, i) => commitment !== logs[i].args.envelopeHash)) {
           store.fail(hash, 'Indexed ciphertext differs from the mined event.'); return;
         }
-        store.confirm(hash, first);
+        const positions = logs.map(log => log.args.index);
+        store.confirm(hash, positions[0], group ? [positions] : positions.map(index => [index]));
         return;
       }
       if (call.functionName !== 'submitBallots') throw Error('Unknown stored publication format.');

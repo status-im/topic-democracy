@@ -5,6 +5,7 @@ export const privateInboxAbi = parseAbi([
   'function submitEncrypted(bytes[] envelopes,bytes[] seals)',
   'function submitEncryptedBatch(bytes[] envelopes,bytes seal)',
   'function envelopeHashAt(uint256 index) view returns (bytes32)',
+  'event SponsoredBallotAlreadyIncluded(uint256 indexed index,bytes32 indexed envelopeHash)',
   'event EncryptedBallot(uint256 indexed index,address indexed caller,bytes32 indexed envelopeHash,bytes envelope)'
 ]);
 

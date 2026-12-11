@@ -21,6 +21,7 @@ contract PrivateProposal is Proposal {
     event KeyPairProvisioned(bytes32 indexed scope, bytes32 approvalKey, bytes32 vetoKey);
     event HolderEnrolled(address indexed holder);
     event EncryptedBallot(uint256 indexed index, address indexed caller, bytes32 indexed envelopeHash, bytes envelope);
+    event SponsoredBallotAlreadyIncluded(uint256 indexed index, bytes32 indexed envelopeHash);
     event SnapshotPinned(uint256 indexed height, bytes32 blockHash);
     event TallyProven(bytes32 indexed journalDigest);
 
@@ -66,6 +67,8 @@ contract PrivateProposal is Proposal {
     bool public tallyProven;
     uint256 public eligibleWeight;
     uint256 public unrepresented;
+    /// @notice First sponsored inclusion, encoded as index + 1. Zero means absent.
+    mapping(bytes32 envelopeHash => uint256) public sponsoredPosition;
 
     constructor(
         MiniMeToken source,
@@ -187,6 +190,14 @@ contract PrivateProposal is Proposal {
     }
 
     function _record(address caller, uint256 kind, bytes calldata envelope, bytes32 envelopeHash) internal {
+        if (caller == address(0)) {
+            uint256 position = sponsoredPosition[envelopeHash];
+            if (position != 0) {
+                emit SponsoredBallotAlreadyIncluded(position - 1, envelopeHash);
+                return;
+            }
+            sponsoredPosition[envelopeHash] = inboxCount + 1;
+        }
         uint256 index = inboxCount++;
         inboxDigest = keccak256(abi.encode(inboxDigest, kind, caller, envelopeHash));
         envelopeHashAt[index] = envelopeHash;

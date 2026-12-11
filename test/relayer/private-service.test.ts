@@ -136,16 +136,20 @@ test('ciphertext sponsor verifies before persisting, batches both envelopes and 
     const inclusion = await findPrivateReceipt(client, track, mixedCaseHash, start, start + 60n, position);
     assert.equal(inclusion.match, 1n);
   }
+  const incompleteLogs = client.extend(() => ({ getContractEvents: async () => [] }));
+  assert.equal((await findPrivateReceipt(incompleteLogs, track, mixedCaseHash, start, start + 60n)).match, undefined);
+  assert.equal((await findPrivateReceipt(incompleteLogs, track, mixedCaseHash, start, start + 60n, 1n)).match, 1n);
   assert.equal((await post(files[0])).status, 202);
   const batchUrl = url.replace('private-ballots', 'private-batches');
-  const envelopes = files.map((f) => f.envelope);
+  const fresh = toHex(3, { size: 166 });
+  const envelopes = [files[1].envelope, fresh, files[0].envelope];
   const configDigest = await privateTrack.read.configDigest();
   const groupJournal = sha256(
     encodeAbiParameters(parseAbiParameters('bytes32,bytes32,uint256,uint256,bytes32'), [
       configDigest,
       toHex(42, { size: 32 }),
       2n,
-      2n,
+      BigInt(envelopes.length),
       sha256(concatHex(envelopes.map((e) => sha256(e)))),
     ])
   );
@@ -163,8 +167,9 @@ test('ciphertext sponsor verifies before persisting, batches both envelopes and 
   const groupId = privateBatchId(31337, track, envelopes);
   assert.deepEqual(await accepted.json(), { ids: [groupId] });
   const batchStatus = await confirmed(batchUrl, groupId);
-  assert.equal(batchStatus.index, '2');
-  assert.equal(batchStatus.count, 2);
+  assert.equal(batchStatus.index, undefined);
+  assert.deepEqual(batchStatus.indices, ['1', '2', '0']);
+  assert.equal(batchStatus.count, 3);
   // A restarted sponsor may have a smaller limit than when this recursive batch entered its queue.
   const restartedPath = join(tmp, 'reconfigured.sqlite');
   const previous = new RelayStore(restartedPath);
@@ -191,7 +196,7 @@ test('ciphertext sponsor verifies before persisting, batches both envelopes and 
       payloads.map((row) => JSON.parse(String(row.payload))),
       [...files.map(({ envelope, seal }) => ({ envelope, seal })), { envelopes, seal: groupFile.seal }]
     );
-    assert.equal(db.prepare('SELECT admitted FROM track_usage').get()?.admitted, 4);
+    assert.equal(db.prepare('SELECT admitted FROM track_usage').get()?.admitted, 5);
   } finally {
     db.close();
   }
@@ -199,7 +204,7 @@ test('ciphertext sponsor verifies before persisting, batches both envelopes and 
   const exported = await exportPrivateElection(client, track);
   assert.deepEqual(
     exported.inbox,
-    [...files, ...files].map((f) => ({ kind: 0, caller: zeroAddress, envelope: f.envelope }))
+    [files[0].envelope, files[1].envelope, fresh].map(envelope => ({ kind: 0, caller: zeroAddress, envelope }))
   );
   assert.deepEqual(exported.holders, [holder.toLowerCase()]);
 });

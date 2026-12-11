@@ -171,6 +171,11 @@ contract PrivateProposalTest is DemocracyFixture {
         assertEq(p.inboxDigest(), digest);
         assertEq(p.inboxCount(), 2);
         assertEq(p.envelopeHashAt(1), sha256(bodies[1]));
+        vm.expectEmit(true, true, false, true, address(p));
+        emit PrivateProposal.SponsoredBallotAlreadyIncluded(1, sha256(bodies[1]));
+        _submit(p, bodies[1], seals[1]);
+        assertEq(p.inboxCount(), 2);
+        assertEq(p.inboxDigest(), digest);
         vm.roll(p.voteBlockEnd());
         bytes memory direct = _admission(p, voter, bodies[1]);
         vm.expectEmit(true, true, true, true, address(p));

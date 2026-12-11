@@ -57,8 +57,10 @@ export function PrivateBallots({ state, data, admissionImageId, verified, settle
     if (direct && getAddress(account) !== ballot.caller) throw Error('Connect the wallet authorized for this direct command.');
     const receipt = direct ? await transact({ ...call, functionName: 'voteEncrypted', args: [ballot.envelope, ballot.seal] }) :
       await transact({ ...call, functionName: 'submitEncrypted', args: [[ballot.envelope], [ballot.seal]] });
-    const event = parseEventLogs({ logs: receipt.logs, abi: privateAbi, eventName: 'EncryptedBallot' }).find(e =>
-      getAddress(e.address) === getAddress(track) && e.args.envelope === ballot.envelope && e.args.envelopeHash === sha256(ballot.envelope) && e.args.caller === ballot.caller);
+    const event = parseEventLogs({ logs: receipt.logs, abi: privateAbi,
+      eventName: ['EncryptedBallot', 'SponsoredBallotAlreadyIncluded'] }).find(e =>
+      getAddress(e.address) === getAddress(track) && e.args.envelopeHash === sha256(ballot.envelope) &&
+      (e.eventName === 'EncryptedBallot' ? e.args.envelope === ballot.envelope && e.args.caller === ballot.caller : !direct));
     if (!event) throw Error('Missing the matching ciphertext in the transaction receipt.');
     setId(event.args.envelopeHash); setPosition(String(event.args.index));
     return 'Encrypted ballot included at position ' + event.args.index + '.';
@@ -128,7 +130,9 @@ export function PrivateBallots({ state, data, admissionImageId, verified, settle
       <label>Inbox position (optional)<input value={position} onChange={e => setPosition(e.target.value)} inputMode="numeric" /></label>
       <button type="button" disabled={!id} onClick={() => void task.run(async () => {
         const r = await findPrivateReceipt(client, track, hex(id.trim(), 'ciphertext hash', 32), state.start, state.end, position === '' ? undefined : uint(position, 'inbox position'));
-        if (r.match === undefined) return 'No matching ciphertext located through block ' + r.asOf + '.';
+        if (r.match === undefined) return position === ''
+          ? 'Inclusion could not be verified from this RPC through block ' + r.asOf + '. Enter the inbox position from your receipt or try another RPC.'
+          : 'The ciphertext does not match that inbox position through block ' + r.asOf + '.';
         setPosition(String(r.match)); return 'Ciphertext confirmed at position ' + r.match + ' through block ' + r.asOf + '.';
       })}>Check ciphertext inclusion</button>
       {id && <button type="button" onClick={() => void task.run(async () => {
