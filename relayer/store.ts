@@ -74,6 +74,16 @@ export class RelayStore {
           hash TEXT PRIMARY KEY, chain_id INTEGER NOT NULL, track TEXT NOT NULL, raw TEXT NOT NULL,
           height INTEGER, block_hash TEXT, repair TEXT
         );
+        CREATE INDEX IF NOT EXISTS inclusion_blocks ON inclusions(chain_id, block_hash);
+        CREATE TABLE IF NOT EXISTS observed_blocks (
+          revision INTEGER PRIMARY KEY AUTOINCREMENT, chain_id INTEGER NOT NULL, height INTEGER NOT NULL,
+          block_hash TEXT NOT NULL, UNIQUE(chain_id,block_hash)
+        );
+        CREATE INDEX IF NOT EXISTS observed_heights ON observed_blocks(chain_id, height);
+        CREATE INDEX IF NOT EXISTS observed_revisions ON observed_blocks(chain_id, revision);
+        INSERT INTO observed_blocks (chain_id,height,block_hash)
+          SELECT DISTINCT chain_id,height,block_hash FROM inclusions i WHERE height IS NOT NULL AND
+          NOT EXISTS (SELECT 1 FROM observed_blocks b WHERE b.chain_id=i.chain_id AND b.block_hash=i.block_hash);
         CREATE TRIGGER IF NOT EXISTS count_reopened AFTER UPDATE OF state ON ballots
         WHEN old.state IN ('confirmed','failed') AND new.state = 'submitted' BEGIN
           UPDATE track_usage SET outstanding=outstanding+coalesce(json_array_length(new.payload, '$.envelopes'),1) WHERE chain_id=new.chain_id AND track=new.track;
@@ -226,6 +236,9 @@ export class RelayStore {
         ON CONFLICT(hash) DO NOTHING`).run(block.number, block.hash, hash.toLowerCase());
     this.db.prepare('UPDATE inclusions SET height=?,block_hash=? WHERE hash=? AND height IS NULL')
       .run(block.number, block.hash, hash.toLowerCase());
+    this.db.prepare(`INSERT INTO observed_blocks (chain_id,height,block_hash)
+      SELECT chain_id,height,block_hash FROM inclusions WHERE hash=? AND block_hash=?
+      ON CONFLICT(chain_id,block_hash) DO NOTHING`).run(hash, block.hash);
   }
 
   confirm(hash: Hex, batch: bigint, block: { number: bigint; hash: Hex }, privatePositions?: bigint[][]) {
@@ -243,13 +256,26 @@ export class RelayStore {
     });
   }
 
-  anchors(chainId: number) {
-    return this.db.prepare('SELECT DISTINCT height,block_hash FROM inclusions WHERE chain_id=? AND height IS NOT NULL ORDER BY height')
-      .all(chainId).map(row => ({ number: BigInt(row.height as number), hash: row.block_hash as Hex }));
+  observationRevision() {
+    return Number(this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name='observed_blocks'").get()?.seq ?? 0);
   }
 
-  finalizeAnchor(chainId: number, blockHash: Hex) {
-    this.db.prepare('DELETE FROM inclusions WHERE chain_id=? AND block_hash=?').run(chainId, blockHash);
+  anchors(chainId: number, afterRevision = 0) {
+    return this.db.prepare('SELECT height,block_hash FROM observed_blocks WHERE revision>? AND chain_id=? ORDER BY revision')
+      .all(afterRevision, chainId).map(row => ({ number: BigInt(row.height as number), hash: row.block_hash as Hex }));
+  }
+
+  hasAnchors(chainId: number) {
+    return !!this.db.prepare('SELECT 1 FROM observed_blocks WHERE chain_id=? LIMIT 1').get(chainId);
+  }
+
+  finalizeThrough(chainId: number, height: bigint, checkedRevision: number) {
+    this.write(() => {
+      this.db.prepare(`DELETE FROM inclusions WHERE chain_id=? AND block_hash IN
+        (SELECT block_hash FROM observed_blocks WHERE chain_id=? AND height<=? AND revision<=?)`)
+        .run(chainId, chainId, height, checkedRevision);
+      this.db.prepare('DELETE FROM observed_blocks WHERE chain_id=? AND height<=? AND revision<=?').run(chainId, height, checkedRevision);
+    });
   }
 
   reopenAnchor(chainId: number, blockHash: Hex) {
@@ -258,6 +284,7 @@ export class RelayStore {
         tx_hash IN (SELECT hash FROM inclusions WHERE chain_id=? AND block_hash=?)`).run(chainId, blockHash);
       const changed = this.db.prepare('UPDATE inclusions SET height=NULL,block_hash=NULL WHERE chain_id=? AND block_hash=?')
         .run(chainId, blockHash);
+      this.db.prepare('DELETE FROM observed_blocks WHERE chain_id=? AND block_hash=?').run(chainId, blockHash);
       if (changed.changes) this.db.prepare('UPDATE reservations SET revision=revision+1 WHERE chain_id=?').run(chainId);
     });
   }

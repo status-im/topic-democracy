@@ -72,6 +72,12 @@ test('restores exact signed transaction after crash and reorg, confirming canoni
 
   store.close();
   store = new RelayStore(file);
+  for (const limits of [{ maxGas: tx.gas! - 1n }, { maxFeePerGas: tx.maxFeePerGas! - 1n }]) {
+    const capped = await createPublisher({ ...config, ...limits }, store);
+    await capped.tick();
+    assert.equal(store.pending(chainId)?.raw, pending.raw);
+    assert.equal(await client.getTransactionCount({ address: sponsor.address }), 0);
+  }
   const restarted = await createPublisher(config, store);
   const snapshot = await client.snapshot();
   await Promise.all([restarted.tick(), restarted.tick()]);
@@ -147,6 +153,45 @@ test('reuses the mined sponsor nonce after a pending publication expires and lea
   assert.equal(await client.getTransactionCount({ address: sponsor.address }), 1);
 });
 
+test('an RPC without finality only rechecks new inclusions on a healthy chain extension', async t => {
+  const { client, create, signed, settings, chainId, alice, publishedReceipt } = await setup(t);
+  const { track } = await create();
+  const store = new RelayStore(':memory:');
+  t.after(() => store.close());
+  const fetchRpc = globalThis.fetch;
+  const checkedBlocks: string[] = [];
+  t.mock.method(globalThis, 'fetch', (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const rpc = typeof init?.body === 'string' && JSON.parse(init.body);
+    if (rpc?.method === 'eth_getBlockByNumber') {
+      checkedBlocks.push(rpc.params[0]);
+      if (rpc.params[0] === 'finalized') return Response.json({ jsonrpc: '2.0', id: rpc.id,
+        error: { code: -32602, message: 'Unknown block tag.' } });
+    }
+    return fetchRpc(url, init);
+  });
+  const publisher = await createPublisher({ ...settings, tracks: [track], confirmations: 1 }, store);
+  const snapshot = await client.snapshot();
+  const [id] = store.enqueue(chainId, track, [await signed(track, alice, 2)], 10).ids;
+  await publisher.tick();
+  const original = store.pending(chainId)!;
+  const receipt = await publishedReceipt(original.hash);
+  await publisher.tick();
+  await publisher.tick();
+  await client.mine({ blocks: 1 });
+  checkedBlocks.length = 0;
+  await publisher.tick();
+  assert.ok(checkedBlocks.includes('finalized'));
+  assert.ok(!checkedBlocks.includes('0x' + receipt.blockNumber.toString(16)));
+  assert.deepEqual(store.anchors(chainId), [{ number: receipt.blockNumber, hash: receipt.blockHash }]);
+  await client.revert({ id: snapshot });
+  await client.mine({ blocks: 3 });
+  await publisher.tick();
+  assert.equal(store.status(id)?.state, 'submitted');
+  await publishedReceipt(original.hash);
+  await publisher.tick();
+  assert.equal(store.status(id)?.state, 'confirmed');
+});
+
 test('a confirmed pair lost to a reorg can recover the later ballot after the first track closes', async t => {
   const { client, create, signed, settings, chainId, alice, sponsor, mineTo, publishedReceipt } = await setup(t);
   const { track: short, end } = await create(1n, 5n), { track: longer } = await create(1n, 40n);
@@ -170,6 +215,7 @@ test('a confirmed pair lost to a reorg can recover the later ballot after the fi
 
   await client.revert({ id: snapshot });
   await mineTo(end + 1n);
+  const beforeRepair = await client.snapshot();
   await publisher.tick();
   const repair = store.pending(chainId)!.repair!;
   const tx = parseTransaction(repair);
@@ -182,7 +228,14 @@ test('a confirmed pair lost to a reorg can recover the later ballot after the fi
 
   store.close();
   store = new RelayStore(file);
+  await client.revert({ id: beforeRepair });
+  const capped = await createPublisher({ ...config, maxFeePerGas: tx.maxFeePerGas! - 1n }, store);
+  await capped.tick();
+  assert.equal(store.pending(chainId)?.repair, repair);
+  assert.equal(await client.getTransactionCount({ address: sponsor.address }), 0);
   publisher = await createPublisher(config, store);
+  await publisher.tick();
+  await publishedReceipt(keccak256(repair));
   await publisher.tick();
   assert.equal(store.status(ids[0])?.state, 'failed');
   assert.equal(store.pending(chainId)?.raw, second.raw);
