@@ -67,7 +67,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
     await transact({ address: selected, abi: track, functionName, args, blockTag: 'pending' });
     return message;
   }
-  const source = () => address(holder.trim() || account || '', 'token holder');
+  const source = () => address(holder.trim() || account || '', 'token holder', true);
   const nativeETH = !!window && window.token.toLowerCase() === addresses.NativeETHWeight?.toLowerCase();
   async function resolve() {
     const who = source();

@@ -13,7 +13,7 @@ export function PackedTally({ proposal, voting, verified, enrollment, proofEnabl
   const [batch, setBatch] = useState('0');
   const task = useAction();
   const contract = { address: proposal, abi: packedAbi };
-  const source = () => address(holder.trim() || account || '', 'holder');
+  const source = () => address(holder.trim() || account || '', 'holder', true);
   async function counted() {
     const who = source();
     await transact({ ...contract, functionName: 'countHolders', args: [[who]] });

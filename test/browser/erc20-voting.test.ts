@@ -82,6 +82,11 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
   await page.getByText('Portable signed ballots', { exact: true }).click();
   await page.getByLabel('Holder address', { exact: true }).fill(holder);
   if (!whole) {
+    await page.getByLabel('Holder address', { exact: true }).fill(zeroAddress);
+    await press('Enroll holder');
+    await expect.poll(() => client.readContract({ address: proposal, abi: parseAbi(['function enrolled(address) view returns (bool)']),
+      functionName: 'enrolled', args: [zeroAddress] }), wait).toBe(true);
+    await page.getByLabel('Holder address', { exact: true }).fill(holder);
     await press('Enroll holder');
     await expect(page.getByRole('status').filter({ hasText: 'Holder enrolled for this track' })).toBeVisible(wait);
   }
@@ -117,6 +122,15 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
   await expect(page.getByRole('button', { name: 'Find effective voter' })).toBeEnabled(wait);
   await press('Count closing weight');
   await expect.poll(() => client.readContract({ address: proposal, abi, functionName: 'results', args: [2] }), wait).toBe(100n);
+  if (!whole) {
+    await page.getByLabel('Voter or token holder').fill(zeroAddress);
+    await press('Prove ERC-20 balance');
+    await expect(page.getByRole('status').filter({ hasText: 'balance for ' + zeroAddress + ' proven at block ' + close + ' (0 base units)' })).toBeVisible(wait);
+    await page.getByLabel('Holder address', { exact: true }).fill(zeroAddress);
+    await press('Count closing weight');
+    await expect.poll(() => client.readContract({ address: proposal, abi: parseAbi(['function counted(address) view returns (bool)']),
+      functionName: 'counted', args: [zeroAddress] }), wait).toBe(true);
+  }
   if (whole) {
     await advance(close + 45n);
     await expect(page.getByText('Tally pending', { exact: true }).first()).toBeVisible(wait);
