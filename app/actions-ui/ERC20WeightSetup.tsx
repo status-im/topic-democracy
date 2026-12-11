@@ -49,7 +49,7 @@ export function ERC20WeightSetup({ factory, onSelect }: { factory: Address; onSe
     <label>Balances mapping slot<input value={balances} onChange={e => setBalances(e.target.value)} inputMode="numeric" required /></label>
     <label>Total supply slot<input value={supply} onChange={e => setSupply(e.target.value)} inputMode="numeric" required /></label>
     <label>Sample holder address<input value={holder} onChange={e => setHolder(e.target.value)} placeholder={account} spellCheck={false} /></label>
-    <small>The dashboard compares these slots with the token’s supply and the sample holder’s balance. Choose a holder with a positive balance to check the mapping.</small></>}
+    <small>A positive sample balance is required to check the mapping slot. Leave the address blank to use your connected wallet.</small></>}
     <WalletPrompt /><button type="button" disabled={!account} onClick={() => void task.run(prepare)}>Find or deploy ERC-20 adapter</button>
     {task.notice}
   </fieldset>;

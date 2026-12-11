@@ -45,6 +45,15 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
   await page.getByLabel('ERC-20 token address').fill(token);
   await page.getByLabel('Balances mapping slot').fill('1');
   await page.getByLabel('Total supply slot').fill('0');
+  if (!whole) {
+    // The connected wallet has no tokens, so even an unused mapping slot would read as its apparent balance.
+    await page.getByLabel('Balances mapping slot').fill('7');
+    const nonce = await client.getTransactionCount({ address: relayer });
+    await press('Find or deploy ERC-20 adapter');
+    await expect(page.getByRole('alert')).toContainText('positive token balance', wait);
+    assert.equal(await client.getTransactionCount({ address: relayer }), nonce);
+    await page.getByLabel('Balances mapping slot').fill('1');
+  }
   await page.getByLabel('Sample holder address').fill(holder);
   await press('Find or deploy ERC-20 adapter');
   await expect(page.getByRole('status').filter({ hasText: 'ERC-20 voting adapter ready' })).toBeVisible(wait);
