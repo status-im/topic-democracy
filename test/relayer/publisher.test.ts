@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { encodeFunctionData, getContract, keccak256, parseAbi, parseEventLogs, parseTransaction, zeroHash, type Address } from 'viem';
+import { encodeFunctionData, getContract, keccak256, parseAbi, parseEventLogs, parseTransaction, zeroHash, type Address, type Hash } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { packedAbi, packBallots } from '../../app/actions-ui/packedInbox.ts';
 import { createPublisher, RelayTrackError } from '../../relayer/publisher.ts';
@@ -27,11 +27,17 @@ async function setup(t: TestContext) {
     const track = parseEventLogs({ abi: parseAbi(['event InstanceCreated(address instance)']), logs: receipt.logs })[0].args.instance;
     return { track, start, end: start + duration };
   };
+  async function publishedReceipt(hash: Hash) {
+    const receipt = await client.waitForTransactionReceipt({ hash, pollingInterval: 50, timeout: 30_000 });
+    assert.equal(receipt.transactionHash, hash);
+    assert.equal(receipt.status, 'success');
+    return receipt;
+  }
   const chainId = client.chain.id;
   const settings = { chainId, rpcUrl, privateKey, maxFeePerGas: 5_000_000_000n, maxGas: 400_000n, batchSize: 64, confirmations: 2 };
   const signed = async (track: Address, voter: Address, choice: 1 | 2) => ({ voter, choice,
     signature: await client.signTypedData({ account: voter, ...ballot(chainId, track, choice) }) });
-  return { client, create, signed, settings, chainId, alice, bob, payer, graph, sponsor, mineTo };
+  return { client, create, signed, settings, chainId, alice, bob, payer, graph, sponsor, mineTo, publishedReceipt };
 }
 
 class CrashAfterReservation extends RelayStore {
@@ -42,7 +48,7 @@ class CrashAfterReservation extends RelayStore {
 }
 
 test('restores exact signed transaction after crash and reorg, confirming canonical record positions', async t => {
-  const { client, create, signed, settings, chainId, alice, bob, sponsor } = await setup(t);
+  const { client, create, signed, settings, chainId, alice, bob, sponsor, publishedReceipt } = await setup(t);
   const { track } = await create();
   const votes = await Promise.all([signed(track, alice, 2), signed(track, bob, 1)]);
   const dir = await mkdtemp(join(tmpdir(), 'democracy-relay-'));
@@ -69,13 +75,13 @@ test('restores exact signed transaction after crash and reorg, confirming canoni
   const restarted = await createPublisher(config, store);
   const snapshot = await client.snapshot();
   await Promise.all([restarted.tick(), restarted.tick()]);
-  const first = await client.getTransactionReceipt({ hash: pending.hash });
+  const first = await publishedReceipt(pending.hash);
   await restarted.tick();
   assert.equal(store.status(ids[0])?.state, 'submitted');
   await client.revert({ id: snapshot });
   await client.mine({ blocks: 1 });
   await restarted.tick();
-  const second = await client.getTransactionReceipt({ hash: pending.hash });
+  const second = await publishedReceipt(pending.hash);
   assert.notEqual(first.blockHash, second.blockHash);
   await client.mine({ blocks: 1 });
   await restarted.tick();
@@ -89,7 +95,7 @@ test('restores exact signed transaction after crash and reorg, confirming canoni
 });
 
 test('limits sponsorship to valid tracks, the inclusive voting window and the gas price cap', async t => {
-  const { client, create, signed, settings, chainId, alice, payer, graph, mineTo } = await setup(t);
+  const { create, signed, settings, chainId, alice, payer, graph, mineTo, publishedReceipt } = await setup(t);
   const { track, start } = await create(6n, 0n);
   const store = new RelayStore(':memory:');
   t.after(() => store.close());
@@ -112,7 +118,8 @@ test('limits sponsorship to valid tracks, the inclusive voting window and the ga
   await publisher.tick();
   assert.equal(store.status(ids[0])?.state, 'submitted');
   assert.equal(store.status(invalid)?.state, 'queued');
-  assert.equal(await client.getBlockNumber(), start);
+  const receipt = await publishedReceipt(store.pending(chainId)!.hash);
+  assert.equal(receipt.blockNumber, start);
   await assert.rejects(publisher.checkTrack(track), code('closed'));
   const closure = store.enqueue(chainId, track, [await signed(track, alice, 1)], 10).ids[0];
   const restricted = await createPublisher({ ...config, tracks: [track] }, store);
@@ -123,7 +130,7 @@ test('limits sponsorship to valid tracks, the inclusive voting window and the ga
 });
 
 test('withdrawn sponsorship stops rebroadcast while honoring an already mined batch', async t => {
-  const { create, signed, settings, chainId, alice } = await setup(t);
+  const { create, signed, settings, chainId, alice, publishedReceipt } = await setup(t);
   const { track } = await create();
   for (const accepted of [true, false]) {
     const store = accepted ? new RelayStore(':memory:') : new CrashAfterReservation(':memory:');
@@ -131,8 +138,12 @@ test('withdrawn sponsorship stops rebroadcast while honoring an already mined ba
     const config = { ...settings, confirmations: 1, tracks: [track] };
     const initial = await createPublisher(config, store);
     const { ids } = store.enqueue(chainId, track, [await signed(track, alice, accepted ? 1 : 2)], 10);
-    if (accepted) await initial.tick();
-    else await assert.rejects(initial.tick(), /Simulated crash/);
+    if (accepted) {
+      await initial.tick();
+      await publishedReceipt(store.pending(chainId)!.hash);
+    } else {
+      await assert.rejects(initial.tick(), /Simulated crash/);
+    }
     const withdrawn = await createPublisher({ ...config, tracks: [] }, store);
     await withdrawn.tick();
     assert.equal(store.status(ids[0])?.state, accepted ? 'confirmed' : 'failed');
@@ -140,7 +151,7 @@ test('withdrawn sponsorship stops rebroadcast while honoring an already mined ba
 });
 
 test('shrinks oversized batches and alternates between tracks with queued ballots', async t => {
-  const { client, create, signed, settings, chainId, alice, bob, sponsor } = await setup(t);
+  const { client, create, signed, settings, chainId, alice, bob, sponsor, publishedReceipt } = await setup(t);
   const tracks = [(await create()).track, (await create()).track];
   const store = new RelayStore(':memory:');
   t.after(() => store.close());
@@ -162,6 +173,6 @@ test('shrinks oversized batches and alternates between tracks with queued ballot
     assert.equal(pending.track, track);
     assert.equal(pending.ids.length, 1);
     assert.ok(parseTransaction(pending.raw).gas! <= maxGas);
-    assert.equal((await client.getTransactionReceipt({ hash: pending.hash })).status, 'success');
+    await publishedReceipt(pending.hash);
   }
 });
