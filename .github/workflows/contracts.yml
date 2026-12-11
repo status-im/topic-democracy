@@ -17,6 +17,11 @@ jobs:
         with:
           version: v1.10.1
       - run: npm ci
+      - name: Test Rust tally rules
+        working-directory: prover
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal --no-self-update
+          cargo +1.94.0 test --locked -p topic-tally --all-features
       - name: Install test IPFS node
         run: |
           curl -fsSL --retry 3 https://github.com/ipfs/kubo/releases/download/v0.43.2/kubo_v0.43.2_linux-amd64.tar.gz -o "$RUNNER_TEMP/kubo.tar.gz"
