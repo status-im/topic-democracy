@@ -24,6 +24,7 @@ import { createPublisher } from '../../relayer/publisher.ts';
 import { startRelayer } from '../../relayer/server.ts';
 import { RelayStore } from '../../relayer/store.ts';
 import { privateBatchId, privateRelayId, privateInboxAbi } from '../../utils/privateEnvelope.ts';
+import { findPrivateReceipt } from '../../app/actions-ui/privateInbox.ts';
 import { exportPrivateElection } from '../../scripts/export-private-election.ts';
 import { startProofChain } from '../integration/proofChain.ts';
 
@@ -130,6 +131,11 @@ test('ciphertext sponsor verifies before persisting, batches both envelopes and 
   const status = await confirmed(url, id);
   assert.equal(status.index, '1');
   assert.equal(await privateTrack.read.envelopeHashAt([1n]), sha256(files[1].envelope));
+  const mixedCaseHash = ('0x' + sha256(files[1].envelope).slice(2).toUpperCase()) as Hex;
+  for (const position of [1n, undefined]) {
+    const inclusion = await findPrivateReceipt(client, track, mixedCaseHash, start, start + 60n, position);
+    assert.equal(inclusion.match, 1n);
+  }
   assert.equal((await post(files[0])).status, 202);
   const batchUrl = url.replace('private-ballots', 'private-batches');
   const envelopes = files.map((f) => f.envelope);

@@ -62,7 +62,8 @@ export function walletPairing(value: string) {
   return { url: url.href, bearer };
 }
 
-export async function findPrivateReceipt(client: PublicClient, track: Address, id: Hex, start: bigint, end: bigint, position?: bigint) {
+export async function findPrivateReceipt(client: PublicClient, track: Address, envelopeHash: Hex, start: bigint, end: bigint, position?: bigint) {
+  const id = envelopeHash.toLowerCase() as Hex;
   const head = await client.getBlock({ blockTag: 'latest' });
   const call = { address: track, abi: privateAbi, blockNumber: head.number };
   const count = await client.readContract({ ...call, functionName: 'inboxCount' });
