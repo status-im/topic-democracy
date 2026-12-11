@@ -7,7 +7,7 @@ import { createPublicClient, createWalletClient, getAddress, http, isAddress, is
 import { relayEndpoint } from '../app/config.ts';
 import { verifierDeployment } from '../utils/riscZeroVerifier.ts';
 import { foundry } from 'viem/chains';
-import type { Address, Hash } from 'viem';
+import type { Address, Hash, Hex } from 'viem';
 
 const run = promisify(execFile);
 const names = ['MiniMeTokenFactory', 'MiniMeToken', 'TestStatusNetwork', 'Delegation',
@@ -35,19 +35,37 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
   const relayerUrl = env.RELAYER_PUBLIC_URL ? relayEndpoint(env.RELAYER_PUBLIC_URL) : undefined;
   const viewWeightImageId = env.TOPIC_WEIGHT_IMAGE_ID;
   const tallyImageId = env.TOPIC_TALLY_IMAGE_ID;
+  const privateAdmissionImageId = env.TOPIC_PRIVATE_ADMISSION_IMAGE_ID;
+  const privateTallyImageId = env.TOPIC_PRIVATE_TALLY_IMAGE_ID;
+  const privateRelayerUrl = env.RELAYER_PRIVATE_PUBLIC_URL ? relayEndpoint(env.RELAYER_PRIVATE_PUBLIC_URL) : undefined;
+  if (privateAdmissionImageId !== undefined || privateTallyImageId !== undefined) {
+    if (![privateAdmissionImageId, privateTallyImageId].every(id => id && /^0x[\da-f]{64}$/i.test(id) && id !== zeroHash) ||
+        privateAdmissionImageId?.toLowerCase() === privateTallyImageId?.toLowerCase()) throw Error('Set two distinct, nonzero private program IDs.');
+  }
+  const privateBatchImageId = env.TOPIC_PRIVATE_BATCH_IMAGE_ID;
+  if (privateBatchImageId !== undefined && (!privateTallyImageId || !/^0x[\da-f]{64}$/i.test(privateBatchImageId) ||
+      privateBatchImageId === zeroHash || [privateAdmissionImageId,privateTallyImageId].some(id => id?.toLowerCase() === privateBatchImageId.toLowerCase()))) {
+    throw Error('The batch verifier requires a distinct image ID and both private program IDs.');
+  }
   if (viewWeightImageId !== undefined && (!isHex(viewWeightImageId, { strict: true }) || viewWeightImageId.length !== 66 || viewWeightImageId === zeroHash)) {
     throw Error('Invalid ERC-20 view program ID');
   }
   if (tallyImageId !== undefined && (!isHex(tallyImageId, { strict: true }) || tallyImageId.length !== 66)) {
     throw Error('Invalid tally program ID');
   }
-  if (tallyImageId && tallyImageId !== zeroHash && !env.TOPIC_TALLY_VERIFIER && env.TOPIC_VERIFIER_ARTIFACT) {
+  if ((privateTallyImageId || (tallyImageId && tallyImageId !== zeroHash)) && !env.TOPIC_TALLY_VERIFIER && env.TOPIC_VERIFIER_ARTIFACT) {
     const artifact = verifierDeployment(await readFile(env.TOPIC_VERIFIER_ARTIFACT, 'utf8'));
     const hash = await wallet.deployContract({ account: sender, ...artifact });
     const receipt = await client.waitForTransactionReceipt({ hash });
     if (receipt.status !== 'success' || !receipt.contractAddress) throw Error('Could not deploy the local tally verifier');
     env.TOPIC_TALLY_VERIFIER = receipt.contractAddress;
   }
+
+  if (privateTallyImageId && (!env.TOPIC_TALLY_VERIFIER || !isAddress(env.TOPIC_TALLY_VERIFIER) ||
+      !(await client.getCode({ address: env.TOPIC_TALLY_VERIFIER }))?.slice(2))) throw Error('Private ballots require a deployed tally verifier.');
+  // Public packed factories require a verifier and public image together. Keep private-only configuration separate.
+  const manifestVerifier = env.TOPIC_TALLY_VERIFIER;
+  if (privateTallyImageId && (!tallyImageId || tallyImageId === zeroHash)) delete env.TOPIC_TALLY_VERIFIER;
 
   // Use this run's receipts even if another local node has the same chain ID.
   const broadcast = await mkdtemp(join(tmpdir(), 'topic-democracy-broadcast-'));
@@ -81,10 +99,13 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
       throw new Error('Local democracy clone missing');
     }
     const manifest = { chainId, deploymentBlock: Number(blockNumber), rpcUrl, ...(viewWeightImageId ? { viewWeightImageId } : {}),
+      ...(privateTallyImageId ? { privateAdmissionImageId: privateAdmissionImageId as Hex, privateTallyImageId: privateTallyImageId as Hex } : {}),
+      ...(privateBatchImageId ? { privateBatchImageId: privateBatchImageId as Hex } : {}),
+      ...(privateRelayerUrl ? { privateRelayerUrl } : {}),
       ...(relayerUrl ? { relayerUrl } : {}),
       ...(tallyImageId && tallyImageId !== zeroHash ? { tallyImageId } : {}),
-      addresses: { ...addresses, Democracy: getAddress(democracy), ...(env.TOPIC_TALLY_VERIFIER && env.TOPIC_TALLY_VERIFIER !== zeroAddress
-        ? { TallyVerifier: getAddress(env.TOPIC_TALLY_VERIFIER) } : {}) } };
+      addresses: { ...addresses, Democracy: getAddress(democracy), ...(manifestVerifier && manifestVerifier !== zeroAddress
+        ? { TallyVerifier: getAddress(manifestVerifier) } : {}) } };
     await mkdir(dirname(manifestPath), { recursive: true });
     const draft = `${manifestPath}.${process.pid}.tmp`;
     try {

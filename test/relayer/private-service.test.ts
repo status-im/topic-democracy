@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
+import test from 'node:test';
+import {
+  concatHex,
+  getContract,
+  parseAbi,
+  parseAbiParameters,
+  encodeAbiParameters,
+  parseEventLogs,
+  sha256,
+  toHex,
+  zeroAddress,
+  zeroHash,
+  type Hex,
+} from 'viem';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { relayConfig } from '../../relayer/config.ts';
+import { startRelayer } from '../../relayer/server.ts';
+import { RelayStore } from '../../relayer/store.ts';
+import { privateBatchId, privateRelayId, privateInboxAbi } from '../../utils/privateEnvelope.ts';
+import { exportPrivateElection } from '../../scripts/export-private-election.ts';
+import { startProofChain } from '../integration/proofChain.ts';
+
+function postJson(url: string, body: unknown) {
+  return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+}
+
+async function confirmed(url: string, id: Hex) {
+  for (let attempt = 0; attempt < 100; ++attempt) {
+    const status = await (await fetch(url + '/' + id)).json();
+    if (status.state === 'confirmed') return status;
+    await delay(50);
+  }
+  assert.fail('Sponsor did not confirm the publication');
+}
+
+test('ciphertext sponsor verifies before persisting, batches both envelopes and confirms their exact positions', async (t) => {
+  const { client, rpcUrl, deploy, mined, mineTo } = await startProofChain(t);
+  const [sender, holder] = await client.getAddresses();
+  const privateKey = generatePrivateKey(),
+    sponsor = privateKeyToAccount(privateKey);
+  await client.setBalance({ address: sponsor.address, value: 10n ** 18n });
+  const verifier = await deploy('PrivateGroth16ShapeFixture', [], 'PrivateBatch.t');
+  const token = await deploy('NativeETHWeight'),
+    graph = await deploy('Delegation');
+  const admission = toHex(1, { size: 32 }),
+    tally = toHex(2, { size: 32 });
+  const factory = getContract({
+    client,
+    address: await deploy('BatchPrivateProposalFactory', [
+      token,
+      true,
+      verifier,
+      admission,
+      tally,
+      sender,
+      toHex(3, { size: 32 }),
+    ]),
+    abi: parseAbi([
+      'function createProposal(address,address,bytes32,uint256,uint256,uint256,uint8) returns(address)',
+      'event InstanceCreated(address instance)',
+    ]),
+  });
+  const start = (await client.getBlockNumber()) + 1n;
+  const receipt = await mined(
+    factory.write.createProposal([token, graph, zeroHash, 4n, start, 60n, 2], { account: sender })
+  );
+  const track = parseEventLogs({ abi: factory.abi, logs: receipt.logs })[0].args.instance;
+  const privateTrack = getContract({
+    client,
+    address: track,
+    abi: [
+      ...privateInboxAbi,
+      ...parseAbi([
+        'function setEncryptionKey(bytes32)',
+        'function enroll(address[])',
+        'function configDigest() view returns(bytes32)',
+        'function admissionJournalDigest(uint256,address,bytes32) view returns(bytes32)',
+      ]),
+    ],
+  });
+  await mined(privateTrack.write.setEncryptionKey([toHex(42, { size: 32 })], { account: sender }));
+  await mined(privateTrack.write.enroll([[holder]], { account: sender }));
+  const files = await Promise.all(
+    [1, 2].map(async (n) => {
+      const envelope = toHex(n, { size: 166 });
+      const journal = await privateTrack.read.admissionJournalDigest([0n, zeroAddress, sha256(envelope)]);
+      return {
+        version: 1,
+        proposal: track,
+        chainId: 31337,
+        envelope,
+        seal: concatHex([admission, journal, toHex(0, { size: 196 })]),
+      };
+    })
+  );
+  const tmp = await mkdtemp(join(tmpdir(), 'private-relay-'));
+  const database = join(tmp, 'queue.sqlite');
+  const config = relayConfig({
+    RELAYER_RPC_URL: rpcUrl,
+    RELAYER_PRIVATE_KEY: privateKey,
+    RELAYER_TRACKS: track,
+    RELAYER_PORT: '0',
+    RELAYER_DB: database,
+    RELAYER_POLL_MS: '500',
+  });
+  const service = await startRelayer(config);
+  t.after(async () => {
+    await service.close();
+    await rm(tmp, { recursive: true, force: true });
+  });
+  const address = service.server.address();
+  assert.ok(address && typeof address === 'object');
+  const url = 'http://127.0.0.1:' + address.port + '/v1/private-ballots';
+  const post = (body: unknown) => postJson(url, body);
+  assert.equal((await post({ ...files[0], choice: 2 })).status, 400);
+  assert.equal((await post({ ...files[1], seal: files[0].seal })).status, 400);
+  for (const file of files) {
+    const response = await post(file);
+    assert.equal(response.status, 202);
+    assert.deepEqual(await response.json(), { ids: [privateRelayId(31337, track, file.envelope)] });
+  }
+  const id = privateRelayId(31337, track, files[1].envelope);
+  const status = await confirmed(url, id);
+  assert.equal(status.index, '1');
+  assert.equal(await privateTrack.read.envelopeHashAt([1n]), sha256(files[1].envelope));
+  assert.equal((await post(files[0])).status, 202);
+  const batchUrl = url.replace('private-ballots', 'private-batches');
+  const envelopes = files.map((f) => f.envelope);
+  const configDigest = await privateTrack.read.configDigest();
+  const groupJournal = sha256(
+    encodeAbiParameters(parseAbiParameters('bytes32,bytes32,uint256,uint256,bytes32'), [
+      configDigest,
+      toHex(42, { size: 32 }),
+      2n,
+      2n,
+      sha256(concatHex(envelopes.map((e) => sha256(e)))),
+    ])
+  );
+  const groupFile = {
+    version: 1,
+    chainId: 31337,
+    track,
+    envelopes,
+    seal: concatHex([toHex(3, { size: 32 }), groupJournal, toHex(0, { size: 196 })]),
+  };
+  const submitGroup = (body: unknown) => postJson(batchUrl, body);
+  assert.equal((await submitGroup({ ...groupFile, envelopes: [...envelopes].reverse() })).status, 400);
+  const accepted = await submitGroup(groupFile);
+  assert.equal(accepted.status, 202);
+  const groupId = privateBatchId(31337, track, envelopes);
+  assert.deepEqual(await accepted.json(), { ids: [groupId] });
+  const batchStatus = await confirmed(batchUrl, groupId);
+  assert.equal(batchStatus.index, '2');
+  assert.equal(batchStatus.count, 2);
+  const db = new DatabaseSync(database, { readOnly: true });
+  try {
+    const payloads = db.prepare("SELECT payload FROM ballots WHERE format='private' ORDER BY rowid").all();
+    assert.deepEqual(
+      payloads.map((row) => JSON.parse(String(row.payload))),
+      [...files.map(({ envelope, seal }) => ({ envelope, seal })), { envelopes, seal: groupFile.seal }]
+    );
+    assert.equal(db.prepare('SELECT admitted FROM track_usage').get()?.admitted, 4);
+  } finally {
+    db.close();
+  }
+  await mineTo(start + 61n);
+  const exported = await exportPrivateElection(client, track);
+  assert.deepEqual(
+    exported.inbox,
+    [...files, ...files].map((f) => ({ kind: 0, caller: zeroAddress, envelope: f.envelope }))
+  );
+  assert.deepEqual(exported.holders, [holder.toLowerCase()]);
+});
+
+test('upgrading a sponsor database preserves its pending public publication and receipt', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'relay-upgrade-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'queue.sqlite'),
+    db = new DatabaseSync(path);
+  const id = toHex(1, { size: 32 }),
+    hash = toHex(2, { size: 32 }),
+    raw = '0xaabb' as Hex;
+  try {
+    db.exec(`CREATE TABLE ballots(id TEXT UNIQUE,chain_id INTEGER,track TEXT,voter TEXT,choice INTEGER,signature TEXT,
+      state TEXT,tx_hash TEXT,ordinal INTEGER,batch TEXT,error TEXT);
+      CREATE TABLE outbox(chain_id INTEGER PRIMARY KEY,track TEXT,hash TEXT UNIQUE,raw TEXT);`);
+    db.prepare('INSERT INTO ballots VALUES(?,31337,?,?,1,?,?,?,0,NULL,NULL)').run(
+      id,
+      zeroAddress,
+      zeroAddress,
+      '0x1234',
+      'submitted',
+      hash
+    );
+    db.prepare('INSERT INTO outbox VALUES(31337,?,?,?)').run(zeroAddress, hash, raw);
+  } finally {
+    db.close();
+  }
+  const migrated = new RelayStore(path);
+  try {
+    assert.deepEqual(migrated.pending(31337), { hash, raw, track: zeroAddress, ids: [id] });
+    migrated.confirm(hash, 17n);
+    assert.deepEqual(migrated.status(id), {
+      id,
+      track: zeroAddress,
+      state: 'confirmed',
+      transactionHash: hash,
+      batch: '17',
+      record: 0,
+    });
+  } finally {
+    migrated.close();
+  }
+});

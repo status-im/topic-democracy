@@ -48,15 +48,15 @@ function readTrust(data: FormData, role: string) {
   };
 }
 type Launch = { approval: ReturnType<typeof readTrust>; veto: ReturnType<typeof readTrust>; policy: ReturnType<typeof readPolicy>; token: Address; instance: ReturnType<typeof readSpawnPolicy>; title: string; description: string; cid: string;
-  receiptFactory?: { base: Address; controller: Address; verifier: Address; imageId: Hex; enrolled: boolean } };
+  receiptFactory?: { base: Address; controller: Address; verifier: Address; imageId: Hex; enrolled: boolean; privatePolicy?: { batchImageId?: Hex; coordinator: Address; admissionImageId: Hex } } };
 function relationship(role: Launch['approval']) {
   if (!role.specialize) return `Reuse ${role.source} directly. Its current controller retains authority.`;
   const source = role.source === zeroAddress ? 'Start a new trust network.' : `Inherit from ${role.source}.`;
   return `${source} The new democracy controls the local default${role.defaultDelegate === zeroAddress ? '.' : ' set to ' + role.defaultDelegate + '.'}`;
 }
-const coverageAbi = parseAbi(['function base() view returns (address)', 'function pinnedSource() view returns (address)']);
+const coverageAbi = parseAbi(['function base() view returns (address)', 'function parentToken() view returns(address)', 'function pinnedSource() view returns (address)']);
 export function SpawnForm({ democracy, topic }: TopicProps) {
-  const { account, addresses, chainId, client, storage, tallyImageId, topics, transact } = useGovernance();
+  const { account, addresses, chainId, client, storage, tallyImageId, privateAdmissionImageId, privateTallyImageId, privateBatchImageId, topics, transact } = useGovernance();
   const task = useAction();
   const { token: parentToken, error: tokenError } = useVotingToken(democracy.address);
   const [assetMode, setAssetMode] = useState('parent');
@@ -71,18 +71,21 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
   useEffect(() => {
     let active = true;
     setCompleteSource(undefined);
-    if (assetMode === 'erc20' && source && layout && (!('totalSupplySlot' in layout) || layout.totalSupplySlot !== undefined)) {
+    if (source && (!layout || !('totalSupplySlot' in layout) || layout.totalSupplySlot !== undefined)) {
       const adapter = source;
       void (async () => {
         const at = await client.getBlockNumber({ cacheTime: 0 });
-        const [code] = await Promise.all([client.getCode({ address: layout.asset, blockNumber: at }),
+        // MiniMe clones expose their parent even when their parent is the zero address.
+        if (!layout) await client.readContract({ address: adapter, abi: coverageAbi, functionName: 'parentToken', blockNumber: at });
+        const [code] = await Promise.all([client.getCode({ address: layout?.asset ?? adapter, blockNumber: at }),
           client.readContract({ address: adapter, abi: tokenAbi, functionName: 'totalSupplyAt', args: [at], blockNumber: at })]);
         if (active && code && code !== '0x' && keccak256(code) !== mainnetWETH9CodeHash) setCompleteSource(adapter);
       })().catch(() => {});
     }
     return () => { active = false; };
   }, [assetMode, client, layout, source]);
-  const allowComplete = assetMode === 'erc20' && !!source && source === completeSource;
+  const allowPrivateComplete = !!source && source === completeSource;
+  const allowComplete = assetMode === 'erc20' && allowPrivateComplete;
   const [review, setReview] = useState<Launch>();
   const [created, setCreated] = useState<Address>();
   async function prepare(data: FormData) {
@@ -92,12 +95,16 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
       token: address(weightSource ?? '', 'voting weight source'), instance: readSpawnPolicy(data), title: field(data, 'title'), description: field(data, 'description'), cid: field(data, 'cid') };
     const at = await client.getBlockNumber();
     const factoryMode = field(data, 'tallyFactory');
-    if (factoryMode === 'receipt' || factoryMode === 'whole') {
-      const enrolled = factoryMode === 'receipt';
-      if (!enrolled && !allowComplete) throw Error('Select a reviewed ERC-20 adapter with snapshot supply.');
-      const hasVerifier = addresses.TallyVerifier && tallyImageId;
+    if (factoryMode === 'receipt' || factoryMode === 'whole' || factoryMode === 'private') {
+      const isPrivate = factoryMode === 'private';
+      const enrolled = factoryMode === 'receipt' || (isPrivate && field(data, 'privateElectorate') === 'enrolled');
+      const privatePolicy = isPrivate && privateAdmissionImageId ? { batchImageId: privateBatchImageId, admissionImageId: privateAdmissionImageId, coordinator: address(field(data, 'keyCoordinator'), 'coordinator') } : undefined;
+      if (isPrivate && (!privatePolicy || !addresses.TallyVerifier || !privateTallyImageId)) throw Error('Configure the private verifier and its programs in the network manifest.');
+      if (!enrolled && !(isPrivate ? allowPrivateComplete : allowComplete)) throw Error('Select a reviewed ERC-20 adapter with snapshot supply.');
+      const image = isPrivate ? privateTallyImageId : tallyImageId;
+      const hasVerifier = addresses.TallyVerifier && image;
       if (enrolled && !hasVerifier) throw Error('The deployment manifest has no enrolled tally verifier or program.');
-      const settings = { source: launch.token, enrolled, verifier: hasVerifier ? addresses.TallyVerifier! : zeroAddress, imageId: hasVerifier ? tallyImageId : zeroHash };
+      const settings = { source: launch.token, enrolled, verifier: hasVerifier ? addresses.TallyVerifier! : zeroAddress, imageId: hasVerifier ? image : zeroHash, privatePolicy };
       const model = address(field(data, 'receiptModel'), 'proposal implementation');
       const checked = await checkReceiptFactory(client, launch.instance.proposalFactory, settings, model, at);
       launch.receiptFactory = { ...checked, ...settings };
@@ -115,7 +122,7 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
     ]);
     await Promise.all([...trustReads,
       client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'balanceOfAt', args: [account ?? zeroAddress, at], blockNumber: at }),
-      (launch.policy.quorum !== 2 || factoryMode === 'whole') && client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'totalSupplyAt', args: [at], blockNumber: at }),
+      (launch.policy.quorum !== 2 || launch.receiptFactory?.enrolled === false) && client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'totalSupplyAt', args: [at], blockNumber: at }),
       launch.policy.stake !== '0' && client.readContract({ address: launch.instance.bondAsset === zeroAddress ? launch.token : launch.instance.bondAsset, abi: tokenAbi, functionName: 'allowance', args: [account ?? zeroAddress, democracy.address], blockNumber: at })
     ]);
     setReview(launch);
@@ -154,7 +161,7 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
         {nativeETH && <p>Wallet ETH at each track’s closing block determines voting weight. Native ETH uses simple majority.</p>}
         {tokenError && <p role="alert">{tokenError}</p>}
         <TrustSelector role="approval" topic={topic} topics={topics} /><TrustSelector role="veto" topic={topic} topics={topics} />
-        <SpawnPolicyFields separateBond={separateBond} setSeparateBond={setSeparateBond} tallyFactory={addresses.PackedProposalFactory} enrolledFactory={addresses.EnrolledProposalFactory} source={source} allowComplete={allowComplete} />
+        <SpawnPolicyFields separateBond={separateBond} setSeparateBond={setSeparateBond} tallyFactory={addresses.PackedProposalFactory} enrolledFactory={addresses.EnrolledProposalFactory} source={source} allowComplete={allowComplete} allowPrivateComplete={allowPrivateComplete} />
         <PeriodFields topic={topic} nativeETH={nativeETH} proofWeight={assetMode === 'erc20' || !!layout} separateBond={separateBond} /><button type="submit">Review sub-democracy</button>
       </fieldset>
     </form>
@@ -162,6 +169,9 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
       <dt>Voting asset</dt><dd>{nativeETH && 'Native ETH · '}{review.token}</dd><dt>Approval</dt><dd>{relationship(review.approval)}</dd><dt>Veto</dt><dd>{relationship(review.veto)}</dd>
       {layout && <><dt>Underlying ERC-20</dt><dd>{layout.asset}</dd></>}
       {layout && 'verifier' in layout && <><dt>ERC-20 view verifier</dt><dd>{layout.verifier}</dd><dt>ERC-20 view program</dt><dd>{layout.imageId}</dd></>}
+      {review.receiptFactory?.privatePolicy && <><dt>Ballot privacy</dt><dd>Encrypted commands</dd><dt>Key coordinator</dt><dd>{review.receiptFactory.privatePolicy.coordinator}</dd>
+        <dt>Admission program</dt><dd>{review.receiptFactory.privatePolicy.admissionImageId}</dd>
+        {review.receiptFactory.privatePolicy.batchImageId && <><dt>Batch program</dt><dd>{review.receiptFactory.privatePolicy.batchImageId}</dd></>}</>}
       <dt>Stake</dt><dd>{review.policy.stake} base units{review.instance.bondAsset !== zeroAddress && ` of ${review.instance.bondAsset}`}</dd>
       {review.instance.proposalFactory !== zeroAddress && <><dt>Proposal factory</dt><dd>{review.instance.proposalFactory}</dd></>}
       {review.receiptFactory && <><dt>Electorate</dt><dd>{review.receiptFactory.enrolled ? 'Enrolled holders' : 'All token holders at the closing block'}</dd>

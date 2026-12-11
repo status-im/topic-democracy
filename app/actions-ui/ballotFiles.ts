@@ -44,3 +44,10 @@ export async function readBallotFile(text: string, chainId: number, proposal: Ad
   if (position !== undefined && (typeof position !== 'string' || !/^\d{1,78}$/.test(position) || BigInt(position) >= 2n ** 256n)) throw Error('Invalid batch position.');
   return { votes: mergeBallots(chainId, proposal, votes), position };
 }
+
+export function downloadBallot(name: string, contents: unknown) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(contents, null, 2)], { type: 'application/json' }));
+  const link = document.createElement('a'); link.href = url; link.download = name;
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

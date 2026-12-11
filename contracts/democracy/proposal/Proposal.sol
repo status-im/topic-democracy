@@ -191,7 +191,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
      * @param _start who will have delegate precomputed
      * @param _revalidate if true dont use precomputed results
      */
-    function precomputeDelegation(address _start, bool _revalidate) external override tabulationPeriod {
+    function precomputeDelegation(address _start, bool _revalidate) external virtual override tabulationPeriod {
         precomputeDelegateOf(_start, voteBlockEnd, _revalidate);
     }
 

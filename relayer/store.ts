@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { getAddress, type Address, type Hex } from 'viem';
+import { privateBatchId, privateRelayId } from '../utils/privateEnvelope.ts';
 import { leafFor, type SignedBallot } from '../app/actions-ui/ballotFiles.ts';
 export { leafFor as ballotId } from '../app/actions-ui/ballotFiles.ts';
 
@@ -10,6 +11,8 @@ export type RelayStatus = {
   transactionHash?: Hex;
   batch?: string;
   record?: number;
+  index?: string;
+  count?: number;
   error?: string;
 };
 export type RelayEntry = { id: Hex; vote: SignedBallot };
@@ -24,19 +27,27 @@ export class RelayStore {
   constructor(path: string) {
     this.db = new DatabaseSync(path);
     try {
+      this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; BEGIN IMMEDIATE');
+      // Preserve pending raw transactions and queue order when upgrading a public-ballot database.
+      const legacy = this.db.prepare("SELECT name FROM pragma_table_info('ballots') WHERE name='voter'").get();
+      if (legacy) this.db.exec('ALTER TABLE ballots RENAME TO legacy_ballots');
       this.db.exec(`
-        PRAGMA busy_timeout = 5000;
-        PRAGMA journal_mode = WAL;
-        PRAGMA synchronous = FULL;
         CREATE TABLE IF NOT EXISTS binding (
           singleton INTEGER PRIMARY KEY CHECK(singleton = 1), chain_id INTEGER NOT NULL, signer TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS ballots (
           id TEXT NOT NULL UNIQUE, chain_id INTEGER NOT NULL, track TEXT NOT NULL,
-          voter TEXT NOT NULL, choice INTEGER NOT NULL CHECK(choice IN (1, 2)), signature TEXT NOT NULL,
+          format TEXT NOT NULL CHECK(format IN ('public', 'private')), payload TEXT NOT NULL,
           state TEXT NOT NULL CHECK(state IN ('queued','submitted','confirmed','expired','failed')),
           tx_hash TEXT, ordinal INTEGER, batch TEXT, error TEXT
         );
+      `);
+      if (legacy) this.db.exec(`
+        INSERT INTO ballots (rowid,id,chain_id,track,format,payload,state,tx_hash,ordinal,batch,error)
+        SELECT rowid,id,chain_id,track,'public',json_object('voter',voter,'choice',choice,'signature',signature),state,tx_hash,ordinal,batch,error FROM legacy_ballots;
+        DROP TABLE legacy_ballots;
+      `);
+      this.db.exec(`
         CREATE INDEX IF NOT EXISTS track_queue ON ballots (chain_id, track, state);
         CREATE INDEX IF NOT EXISTS batch_records ON ballots (tx_hash, ordinal) WHERE tx_hash IS NOT NULL;
         CREATE TABLE IF NOT EXISTS track_usage (
@@ -44,17 +55,18 @@ export class RelayStore {
           PRIMARY KEY (chain_id, track)
         );
         CREATE TRIGGER IF NOT EXISTS count_admission AFTER INSERT ON ballots BEGIN
-          INSERT INTO track_usage VALUES (new.chain_id, new.track, 1, 1)
-            ON CONFLICT(chain_id,track) DO UPDATE SET admitted=admitted+1, outstanding=outstanding+1;
+          INSERT INTO track_usage VALUES (new.chain_id, new.track, coalesce(json_array_length(new.payload, '$.envelopes'),1), coalesce(json_array_length(new.payload, '$.envelopes'),1))
+            ON CONFLICT(chain_id,track) DO UPDATE SET admitted=admitted+excluded.admitted, outstanding=outstanding+excluded.outstanding;
         END;
         CREATE TRIGGER IF NOT EXISTS count_completion AFTER UPDATE OF state ON ballots
         WHEN old.state IN ('queued','submitted') AND new.state IN ('confirmed','failed','expired') BEGIN
-          UPDATE track_usage SET outstanding=outstanding-1 WHERE chain_id=new.chain_id AND track=new.track;
+          UPDATE track_usage SET outstanding=outstanding-coalesce(json_array_length(old.payload, '$.envelopes'),1) WHERE chain_id=new.chain_id AND track=new.track;
         END;
         CREATE TABLE IF NOT EXISTS outbox (
           chain_id INTEGER PRIMARY KEY, track TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, raw TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS reservations (chain_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
+        COMMIT;
       `);
     } catch (error) {
       this.db.close();
@@ -88,16 +100,32 @@ export class RelayStore {
 
   enqueue(chainId: number, track: Address, votes: readonly SignedBallot[], limit: number,
     trackLimit = Number.MAX_SAFE_INTEGER): { ids: Hex[] } {
+    const rows = votes.map(vote => ({ id: leafFor(chainId, track, vote), payload: {
+      voter: getAddress(vote.voter), choice: vote.choice, signature: vote.signature.toLowerCase()
+    } }));
+    return this.enqueueRecords(chainId, track, 'public', rows, limit, trackLimit);
+  }
+
+  enqueueEncrypted(chainId: number, track: Address, envelope: Hex, seal: Hex, limit: number, trackLimit: number) {
+    const id = privateRelayId(chainId, track, envelope);
+    return this.enqueueRecords(chainId, track, 'private', [{ id, payload: { envelope, seal } }], limit, trackLimit);
+  }
+
+  enqueueEncryptedBatch(chainId: number, track: Address, envelopes: Hex[], seal: Hex, limit: number, trackLimit: number) {
+    const id = privateBatchId(chainId, track, envelopes);
+    return this.enqueueRecords(chainId, track, 'private', [{ id, payload: { envelopes, seal } }], limit, trackLimit);
+  }
+
+  private enqueueRecords(chainId: number, track: Address, format: 'public' | 'private',
+    rows: { id: Hex; payload: object }[], limit: number, trackLimit: number) {
     if (![limit, trackLimit].every(value => Number.isSafeInteger(value) && value > 0)) throw Error('Invalid queue limit.');
     const address = getAddress(track);
-    const ids = votes.map(vote => leafFor(chainId, address, vote));
+    const ids = rows.map(row => row.id);
     return this.write(() => {
-      const insert = this.db.prepare(`INSERT INTO ballots (id, chain_id, track, voter, choice, signature, state)
-        VALUES (?, ?, ?, ?, ?, ?, 'queued') ON CONFLICT(id) DO NOTHING`);
+      const insert = this.db.prepare(`INSERT INTO ballots (id,chain_id,track,format,payload,state)
+        VALUES (?, ?, ?, ?, ?, 'queued') ON CONFLICT(id) DO NOTHING`);
       let added = 0;
-      votes.forEach((vote, i) => {
-        added += Number(insert.run(ids[i], chainId, address, getAddress(vote.voter), vote.choice, vote.signature.toLowerCase()).changes);
-      });
+      for (const row of rows) added += Number(insert.run(row.id, chainId, address, format, JSON.stringify(row.payload)).changes);
       if (added) {
         const row = this.db.prepare('SELECT SUM(outstanding) AS count FROM track_usage').get()!;
         if (Number(row.count) > limit) throw new QueueFullError();
@@ -109,24 +137,32 @@ export class RelayStore {
   }
 
   status(id: Hex): RelayStatus | undefined {
-    const row = this.db.prepare('SELECT id, track, state, tx_hash, batch, ordinal, error FROM ballots WHERE id = ?').get(id.toLowerCase());
+    const row = this.db.prepare("SELECT id, track, format, json_array_length(payload, '$.envelopes') AS size, state, tx_hash, batch, ordinal, error FROM ballots WHERE id = ?").get(id.toLowerCase());
     if (!row) return;
     return {
       id: row.id as Hex, track: row.track as Address, state: row.state as RelayStatus['state'],
+      ...(row.size !== null && { count: Number(row.size) }),
       ...(row.tx_hash !== null && { transactionHash: row.tx_hash as Hex }),
-      ...(row.batch !== null && { batch: String(row.batch), record: Number(row.ordinal) }),
+      ...(row.batch !== null && (row.format === 'private' ? { index: String(BigInt(String(row.batch)) + BigInt(Number(row.ordinal))) }
+        : { batch: String(row.batch), record: Number(row.ordinal) })),
       ...(row.error !== null && { error: String(row.error) })
     };
   }
 
   next(chainId: number, track: Address, limit: number): RelayEntry[] {
+    return this.nextRows(chainId, track, limit, 'public').map(row => ({ id: row.id as Hex, vote: JSON.parse(String(row.payload)) as SignedBallot }));
+  }
+
+  nextEncrypted(chainId: number, track: Address, limit: number) {
+    return this.nextRows(chainId, track, limit, 'private').map(row => ({ id: row.id as Hex,
+      ...JSON.parse(String(row.payload)) as { envelope: Hex; seal: Hex } | { envelopes: Hex[]; seal: Hex } }));
+  }
+
+  private nextRows(chainId: number, track: Address, limit: number, format: 'public' | 'private') {
     if (!Number.isSafeInteger(limit) || limit < 1) throw Error('Invalid batch size.');
-    return this.db.prepare(`SELECT id, voter, choice, signature FROM ballots
-      WHERE chain_id = ? AND track = ? AND state = 'queued' ORDER BY rowid LIMIT ?`)
-      .all(chainId, getAddress(track), limit).map(row => ({
-        id: row.id as Hex,
-        vote: { voter: row.voter as Address, choice: row.choice as 1 | 2, signature: row.signature as Hex }
-      }));
+    return this.db.prepare(`SELECT id, payload FROM ballots
+      WHERE chain_id = ? AND track = ? AND format = ? AND state = 'queued' ORDER BY rowid LIMIT ?`)
+      .all(chainId, getAddress(track), format, limit);
   }
 
   pending(chainId: number): RelayPending | undefined {
@@ -175,6 +211,10 @@ export class RelayStore {
       this.db.prepare("UPDATE ballots SET state = 'failed', error = ? WHERE tx_hash = ? AND state = 'submitted'").run(message, hash.toLowerCase());
       this.db.prepare('DELETE FROM outbox WHERE hash = ?').run(hash.toLowerCase());
     });
+  }
+
+  failQueuedPrivate(id: Hex, message: string) {
+    this.db.prepare("UPDATE ballots SET state='failed', error=? WHERE id=? AND format='private' AND state='queued'").run(message, id);
   }
 
   expire(chainId: number, track: Address) {

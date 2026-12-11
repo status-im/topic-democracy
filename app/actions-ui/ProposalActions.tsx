@@ -4,6 +4,7 @@ import { useGovernance } from '../governance.tsx';
 import type { DemocracyItem, ProposalItem } from '../model.ts';
 import { address, useAction, WalletPrompt } from './common.tsx';
 import { governance, track } from './contracts.ts';
+import { PrivateBallots } from './PrivateBallots.tsx';
 import { BallotExchange } from './BallotExchange.tsx';
 import { completeTally, needsSupply, TrackSummary, useTrackState } from './TrackSummary.tsx';
 import type { TrackState } from './TrackSummary.tsx';
@@ -81,8 +82,10 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
     await transact({ address: democracy.address, abi: governance, functionName: 'executeProposal', args: [proposal.approval] });
     return 'Proposal settled.';
   }
+  if (!window) return <p role="status">Reading the track’s ballot policy…</p>;
   return <><WalletPrompt />
     {!verified && <p>Signing requires verified proposal metadata and matching on-chain calldata.</p>}
+    {window.privateImage && window.privateTrack ? <PrivateBallots state={window} data={window.privateTrack} admissionImageId={window.privateImage} verified={verified} settled={proposal.settled !== undefined} /> : <>
     <div className="button-row">
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [2], 'Approval vote recorded.'))}>Vote approve</button>
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [1], 'Rejection vote recorded.'))}>Vote reject</button>
@@ -111,7 +114,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
       {!packed && <>
       <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDirect', [source()], 'Direct vote tabulated.'))}>Tabulate direct vote</button>
       <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDelegated', [source(), false], 'Delegated weight tabulated.'))}>Tabulate delegated weight</button></>}
-    </fieldset>
+    </fieldset></>}
     <div className="button-row">
       <button type="button" disabled={locked || !window || window.result !== 0 || currentBlock <= window.last || !completeTally(window)} onClick={() => void task.run(() => send('finalize', [], 'Track finalized.'))}>Finalize track</button>
       <button type="button" disabled={locked || !window?.result || !otherResult} onClick={() => void task.run(settle)}>Settle proposal</button>

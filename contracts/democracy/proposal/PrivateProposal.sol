@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: CC0-1.0
+pragma solidity 0.9.0;
+
+import {Proposal} from "./Proposal.sol";
+import {MiniMeToken} from "../../token/MiniMeToken.sol";
+import {IReceiptVerifier} from "../../common/IReceiptVerifier.sol";
+import {WeightRequirements} from "../WeightRequirements.sol";
+
+/// @notice Encrypted approval or veto track. Only a verified private tally can set its totals.
+contract PrivateProposal is Proposal {
+    error InvalidConfiguration();
+    error InvalidKey();
+    error UnsupportedSource();
+    error UnsupportedEntry();
+    error InvalidEnvelope();
+    error SnapshotUnavailable();
+    error TallyNotReady();
+
+    event EncryptionKeySet(bytes32 indexed encryptionKey);
+    event HolderEnrolled(address indexed holder);
+    event EncryptedBallot(uint256 indexed index, address indexed caller, bytes32 indexed envelopeHash, bytes envelope);
+    event SnapshotPinned(uint256 indexed height, bytes32 blockHash);
+    event TallyProven(bytes32 indexed journalDigest);
+
+    MiniMeToken public immutable pinnedSource;
+    bool public immutable enrollmentRequired;
+    IReceiptVerifier public immutable verifier;
+    bytes32 public immutable admissionImageId;
+    bytes32 public immutable imageId;
+    address public immutable coordinator;
+
+    uint256 public constant ENVELOPE_SIZE = 166;
+    uint256 public constant MAX_BATCH_SIZE = 32;
+    bytes32 public encryptionKey;
+    bytes32 public inboxDigest;
+    uint256 public inboxCount;
+    mapping(uint256 index => bytes32) public envelopeHashAt;
+    mapping(address holder => bool) public enrolled;
+    uint256 public enrolledCount;
+    bytes32 public snapshotHash;
+    bool public tallyProven;
+    uint256 public eligibleWeight;
+    uint256 public unrepresented;
+
+    constructor(
+        MiniMeToken source,
+        bool useEnrollment,
+        address receiptVerifier,
+        bytes32 admissionImage,
+        bytes32 tallyImage,
+        address keyCoordinator
+    ) {
+        if (
+            address(source).code.length == 0 || receiptVerifier.code.length == 0 || keyCoordinator == address(0)
+                || admissionImage == bytes32(0) || tallyImage == bytes32(0) || admissionImage == tallyImage
+        ) {
+            revert InvalidConfiguration();
+        }
+        pinnedSource = source;
+        enrollmentRequired = useEnrollment;
+        verifier = IReceiptVerifier(receiptVerifier);
+        admissionImageId = admissionImage;
+        imageId = tallyImage;
+        coordinator = keyCoordinator;
+    }
+
+    function _validateSource(MiniMeToken source, QuorumType policy) internal view override {
+        if (address(source) != address(pinnedSource)) revert UnsupportedSource();
+        if (!enrollmentRequired || policy != QuorumType.Simple) WeightRequirements.requireSupply(source);
+    }
+
+    /// @notice Register this track's HPKE public key before any encrypted command can be admitted.
+    function setEncryptionKey(bytes32 key) external {
+        if (
+            msg.sender != coordinator || address(token) == address(0) || encryptionKey != bytes32(0)
+                || key == bytes32(0) || block.number > voteBlockEnd
+        ) revert InvalidKey();
+        encryptionKey = key;
+        emit EncryptionKeySet(key);
+    }
+
+    function configDigest() public view returns (bytes32) {
+        return sha256(
+            abi.encode(uint256(1), block.chainid, address(this), dataHash, encryptionKey, admissionImageId, imageId)
+        );
+    }
+
+    function admissionJournalDigest(uint256 kind, address caller, bytes32 envelopeHash) public view returns (bytes32) {
+        return sha256(abi.encode(configDigest(), encryptionKey, kind, caller, envelopeHash));
+    }
+
+    /// @notice Anyone can publish a batch of sponsored, independently proven encrypted commands.
+    function submitEncrypted(bytes[] calldata envelopes, bytes[] calldata seals) external votingPeriod {
+        if (envelopes.length == 0 || envelopes.length > MAX_BATCH_SIZE || envelopes.length != seals.length) {
+            revert InvalidEnvelope();
+        }
+        for (uint256 i; i < envelopes.length; ++i) _admit(address(0), envelopes[i], seals[i]);
+    }
+
+    /// @notice The caller authenticates a direct encrypted override, including when the voter is a smart wallet.
+    function voteEncrypted(bytes calldata envelope, bytes calldata seal) external votingPeriod {
+        _admit(msg.sender, envelope, seal);
+    }
+
+    function _admit(address caller, bytes calldata envelope, bytes calldata seal) private {
+        if (encryptionKey == bytes32(0)) revert InvalidKey();
+        if (envelope.length != ENVELOPE_SIZE) revert InvalidEnvelope();
+        bytes32 envelopeHash = sha256(envelope);
+        uint256 kind = caller == address(0) ? 0 : 1;
+        verifier.verify(seal, admissionImageId, admissionJournalDigest(kind, caller, envelopeHash));
+        _record(caller, kind, envelope, envelopeHash);
+    }
+
+    function _record(address caller, uint256 kind, bytes calldata envelope, bytes32 envelopeHash) internal {
+        uint256 index = inboxCount++;
+        inboxDigest = keccak256(abi.encode(inboxDigest, kind, caller, envelopeHash));
+        envelopeHashAt[index] = envelopeHash;
+        emit EncryptedBallot(index, caller, envelopeHash, envelope);
+    }
+
+    /// @notice Anyone may enroll holders. Receiving delegations and casting an encrypted ballot require no enrollment.
+    function enroll(address[] calldata holders) external votingPeriod {
+        if (!enrollmentRequired) revert UnsupportedEntry();
+        for (uint256 i; i < holders.length; ++i) {
+            address holder = holders[i];
+            if (enrolled[holder]) continue;
+            enrolled[holder] = true;
+            ++enrolledCount;
+            emit HolderEnrolled(holder);
+        }
+    }
+
+    function pinSnapshot() public returns (bytes32 hash) {
+        hash = snapshotHash;
+        if (hash != bytes32(0)) return hash;
+        hash = blockhash(voteBlockEnd);
+        if (hash == bytes32(0)) revert SnapshotUnavailable();
+        snapshotHash = hash;
+        emit SnapshotPinned(voteBlockEnd, hash);
+    }
+
+    /// @dev Totals are approve, reject, conflict, unrepresented and eligible weight.
+    function journalDigest(uint256[5] memory totals) public view returns (bytes32) {
+        return sha256(
+            abi.encode(
+                block.chainid,
+                address(this),
+                dataHash,
+                token,
+                delegation,
+                voteBlockEnd,
+                snapshotHash,
+                inboxDigest,
+                inboxCount,
+                uint256(quorum),
+                configDigest(),
+                encryptionKey,
+                totals
+            )
+        );
+    }
+
+    function submitTallyProof(
+        bytes calldata seal,
+        uint256 approve,
+        uint256 reject,
+        uint256 conflict,
+        uint256 missing,
+        uint256 eligible
+    ) external {
+        if (block.number <= voteBlockEnd || tallyProven || encryptionKey == bytes32(0)) {
+            revert TallyNotReady();
+        }
+        if (
+            approve + reject + conflict + missing != eligible
+                || (!enrollmentRequired && eligible != token.totalSupplyAt(voteBlockEnd))
+        ) revert TallyNotReady();
+        pinSnapshot();
+        bytes32 digest = journalDigest([approve, reject, conflict, missing, eligible]);
+        verifier.verify(seal, imageId, digest);
+        tallyProven = true;
+        results[uint8(Vote.Approve)] = approve;
+        results[uint8(Vote.Reject)] = reject;
+        results[uint8(Vote.Conflict)] = conflict;
+        unrepresented = missing;
+        eligibleWeight = eligible;
+        emit TallyProven(digest);
+    }
+
+    function finalize() public override {
+        if (!tallyProven) revert TallyNotReady();
+        super.finalize();
+    }
+
+    /// @notice Opt in to the democracy's bounded cancellation and governance bond refund policy.
+    function packedTabulationEnd() external view returns (uint256) {
+        return tabulationBlockEnd;
+    }
+
+    function voteDirect(Vote) public pure override {
+        revert UnsupportedEntry();
+    }
+
+    function voteSigned(bytes32) external pure override {
+        revert UnsupportedEntry();
+    }
+
+    function tabulateDirect(address) external pure override {
+        revert UnsupportedEntry();
+    }
+
+    function tabulateSigned(Vote, uint256, bytes32[] calldata, bytes calldata) external pure override {
+        revert UnsupportedEntry();
+    }
+
+    function tabulateDelegated(address, bool) external pure override {
+        revert UnsupportedEntry();
+    }
+
+    function precomputeDelegation(address, bool) external pure override {
+        revert UnsupportedEntry();
+    }
+}

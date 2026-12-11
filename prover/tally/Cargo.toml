@@ -10,3 +10,9 @@ alloy-sol-types = "1"
 k256 = { version = "0.13", features = ["ecdsa"] }
 serde = { version = "1", features = ["derive"] }
 risc0-steel = { git = "https://github.com/Wollac/steel", rev = "4cc27367913b712408c04e2facdfaf35b5146a8c" }
+hpke = { version = "=0.12.0", default-features = false, features = ["alloc", "x25519"], optional = true }
+rand_chacha = { version = "0.3", default-features = false, optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[features]
+private-ballots = ["dep:hpke", "dep:rand_chacha", "dep:sha2"]

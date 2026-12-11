@@ -108,7 +108,7 @@ The vault's *Status Democracy / Notes / Waku v2 for Community Directory Curation
 
 ## Which proof to use
 
-Two design notes extend the implemented public inbox. One specifies how a voter could prove a ballot is valid while keeping the choice encrypted. The other specifies what a challenger would have to show to overturn a bonded batch or tally. Both retain a way for voters to establish inclusion before the track closes. [ZK ballot submission and private voting](private-ballot-submission.md) · [Optimistic ballot submission and tally disputes](optimistic-ballot-submission.md)
+Encrypted tracks let a wallet prove an authorized command on its device and hand a ciphertext to a sponsor. The coordinator later proves the delegated tally against the closing state. The optimistic design uses a separate track policy and challenge window. [Private election instructions](private-ballot-submission.md#run-a-private-election) · [Optimistic ballot submission design](optimistic-ballot-submission.md)
 
 The cost depends on which operation changes. In the existing benchmarks, publishing 10,000 public records cost 26,764,660 gas across 20 transactions. Verifying and submitting a complete tally receipt for a separate, small ETH election cost 348,116 gas. An optimistic tally with the same inbox still pays the publication cost. To reduce the cost of **casting** at scale, compare the bytes and fees per accepted ballot as well as the gas to settle the result. [Benchmark conditions and results](#measured-ballot-publication-and-proof-settlement)
 
