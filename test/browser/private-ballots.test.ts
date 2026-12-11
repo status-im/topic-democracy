@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { expect } from '@playwright/test';
 import { concatHex, decodeFunctionData, encodeAbiParameters, encodeFunctionData, getAddress, keccak256, parseAbi, parseAbiParameters,
-  recoverTypedDataAddress, sha256, toHex, zeroAddress, type Abi, type Address, type Hex } from 'viem';
+  recoverTypedDataAddress, sha256, toHex, zeroAddress, zeroHash, type Abi, type Address, type Hex } from 'viem';
 import { governance } from '../../app/actions-ui/contracts.ts';
 import { privateAbi, privateCommand } from '../../app/actions-ui/privateInbox.ts';
 import { startPrivateWalletProver } from '../../scripts/private-wallet-prover.ts';
@@ -69,8 +69,12 @@ test('a private track uses the local voter prover, publishes ciphertext, verifie
   await press('Review sub-democracy');
   await expect(page.locator('.review').getByText('Encrypted commands')).toBeVisible();
   await press('Create sub-democracy');
-  await page.getByRole('link', { name: 'Open sub-democracy' }).click();
-  await page.getByRole('link', { name: 'New proposal' }).first().click();
+  const openChild = page.getByRole('link', { name: 'Open sub-democracy' });
+  await expect(openChild).toBeVisible(wait);
+  const childPath = await openChild.getAttribute('href');
+  assert.ok(childPath);
+  await openChild.click();
+  await page.locator('a[href="' + childPath + '/topic/' + zeroHash + '/new"]').click();
   await page.getByLabel('Proposal name').fill('Private allowance');
   await page.getByRole('combobox', { name: /^Action/ }).selectOption('advanced');
   await page.getByLabel('Destination contract').fill(deployment.addresses.MiniMeToken);
