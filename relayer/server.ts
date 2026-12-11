@@ -93,7 +93,13 @@ export function relayServer(config: RelayConfig, store: RelayStore, publisher: A
       if (error instanceof HttpError) { status = error.status; message = error.message; }
       else if (error instanceof QueueFullError) { status = 429; message = error.message; }
       else if (error instanceof RelayTrackError) { status = error.code === 'not_allowed' ? 403 : 409; message = error.message; }
-      if (!res.destroyed) res.writeHead(status, { Connection: 'close' }).end(JSON.stringify({ error: message }));
+      if (!res.destroyed) {
+        // Discard the remaining upload without buffering it. Closing a socket with unread
+        // request bytes can reset it before the client receives the 413 response.
+        if (status === 413) req.resume();
+        else res.setHeader('Connection', 'close');
+        res.writeHead(status).end(JSON.stringify({ error: message }));
+      }
     }
   });
   return server;
