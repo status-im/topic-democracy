@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { createPublicClient, createWalletClient, custom, defineChain, encodeDeployData, getAddress, http, zeroHash } from 'viem';
-import type { Abi, Address, EIP1193Provider, Hex, PublicClient, TransactionReceipt, WalletClient } from 'viem';
+import type { Abi, Address, EIP1193Provider, Hex, PublicClient, TransactionReceipt, TypedData, WalletClient } from 'viem';
+import type { privateCommand } from './actions-ui/privateInbox.ts';
 import type { ballot } from '../utils/signedVote.ts';
 import { createManifestStore } from '../storage/manifest.ts';
 import type { Deployment } from './config.ts';
@@ -13,11 +14,13 @@ import type { Directory } from './model.ts';
 interface Write { address: Address; abi: Abi; functionName: string; args?: readonly unknown[]; value?: bigint; blockTag?: 'pending' }
 interface CreateContract { abi: Abi; bytecode: Hex; args?: readonly unknown[] }
 interface ProviderOption { id: string; name: string; provider: EIP1193Provider }
+type TypedBallot = ReturnType<typeof ballot> | ReturnType<typeof privateCommand>;
 interface Governance extends Directory {
+  privateBatchImageId?: Hex; privateAdmissionImageId?: Hex; privateTallyImageId?: Hex; privateRelayerUrl?: string;
   client: PublicClient; addresses: Deployment['addresses']; viewWeightImageId?: Hex; tallyImageId?: Hex; chainId: number; currentBlock: bigint; currentBlockHash: Hex;
   storage: ReturnType<typeof createManifestStore>; relayerUrl?: string; wallet?: WalletClient; account?: Address;
   connect: (id?: string) => Promise<void>; providers: ProviderOption[]; walletError: string;
-  transact: (call: Write) => Promise<TransactionReceipt>; sign: (data: ReturnType<typeof ballot>) => Promise<Hex>;
+  transact: (call: Write) => Promise<TransactionReceipt>; sign: (data: TypedBallot) => Promise<Hex>;
   deploy: (contract: CreateContract) => Promise<TransactionReceipt>;
   refresh: () => void; loading: boolean; error: string;
 }
@@ -144,12 +147,13 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
     const { wallet } = await checkedWallet();
     return confirm(await wallet.deployContract({ ...contract, account, chain }));
   };
-  const sign = async (data: ReturnType<typeof ballot>) => {
+  const sign = async (data: TypedBallot) => {
     const { wallet, account } = await checkedWallet();
     if (Number(data.domain.chainId) !== chain.id) throw new Error('Ballot belongs to another chain.');
-    return wallet.signTypedData({ ...data, account });
+    return wallet.signTypedData<TypedData, TypedBallot['primaryType']>({ ...data, account });
   };
   return <Context.Provider value={{ ...directory, client, storage, chainId: chain.id, currentBlock, currentBlockHash, addresses: config.addresses,
+    privateBatchImageId: config.privateBatchImageId, privateAdmissionImageId: config.privateAdmissionImageId, privateTallyImageId: config.privateTallyImageId, privateRelayerUrl: config.privateRelayerUrl,
     viewWeightImageId: config.viewWeightImageId, tallyImageId: config.tallyImageId, relayerUrl: config.relayerUrl, account, wallet, connect,
     providers, walletError, transact, deploy, sign, refresh, loading, error }}>{children}</Context.Provider>;
 }

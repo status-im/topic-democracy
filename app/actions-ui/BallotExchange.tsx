@@ -5,18 +5,11 @@ import { ballot } from '../../utils/signedVote.ts';
 import { useGovernance } from '../governance.tsx';
 import { track } from './contracts.ts';
 import { uint, useAction } from './common.tsx';
-import { leafFor, makeFile, mergeBallots, readBallotFile, treeFor } from './ballotFiles.ts';
+import { downloadBallot, leafFor, makeFile, mergeBallots, readBallotFile, treeFor } from './ballotFiles.ts';
 import type { SignedBallot } from './ballotFiles.ts';
 import { findBallotReceipt, packedAbi, packBallots } from './packedInbox.ts';
 import { PackedTally } from './PackedTally.tsx';
 import { readRelayStatus, submitToRelay } from './ballotRelay.ts';
-
-function download(name: string, contents: unknown) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(contents, null, 2)], { type: 'application/json' }));
-  const link = document.createElement('a'); link.href = url; link.download = name;
-  document.body.appendChild(link); link.click(); link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 
 function RelayStatus({ url, proposal, id }: { url: string; proposal: Address; id: Hex }) {
   const task = useAction();
@@ -47,7 +40,7 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
     const { votes: checked } = await readBallotFile(JSON.stringify(file), chainId, proposal);
     const merged = mergeBallots(chainId, proposal, [...votes, ...checked]);
     setVotes(merged); if (merged.length !== votes.length) setPosition('');
-    download(prefix + '-' + account + '.json', file);
+    downloadBallot(prefix + '-' + account + '.json', file);
     if (sponsored && relay) {
       setSelected(merged.findIndex(v => v.signature === checked[0].signature && v.voter === checked[0].voter));
       return submitToRelay(relay, chainId, proposal, checked);
@@ -78,14 +71,14 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
         .find(e => e.address.toLowerCase() === proposal.toLowerCase() && e.args.bodyHash === keccak256(records) && e.args.records === records);
       if (!event) throw Error('The receipt did not contain the expected ballots.');
       const pos = event.args.batch.toString();
-      setPosition(items.length === votes.length ? pos : ''); download(prefix + '-inbox-' + pos + '.json', makeFile(chainId, proposal, items, pos));
+      setPosition(items.length === votes.length ? pos : ''); downloadBallot(prefix + '-inbox-' + pos + '.json', makeFile(chainId, proposal, items, pos));
       return `Published ${items.length} ${items.length === 1 ? 'ballot' : 'ballots'} in inbox batch ${pos}.`;
     }
     const receipt = await transact({ address: proposal, abi: track, functionName: 'voteSigned', args: [tree.root], blockTag: 'pending' });
     const event = parseEventLogs({ logs: receipt.logs, abi: track, eventName: 'VoteSignatures' }).find(e => e.address.toLowerCase() === proposal.toLowerCase() && e.args.merkleTree === tree.root);
     if (!event) throw Error('Transaction confirmed. Resolve its root position from the receipt.');
     const pos = event.args.position.toString();
-    setPosition(pos); download(prefix + '-batch-' + pos + '.json', makeFile(chainId, proposal, votes, pos));
+    setPosition(pos); downloadBallot(prefix + '-batch-' + pos + '.json', makeFile(chainId, proposal, votes, pos));
     return `Ballot root published at position ${pos}. The downloaded batch contains all proof inputs.`;
   }
   async function checkReceipt() {
@@ -114,7 +107,7 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
     <fieldset disabled={task.busy}><legend>Collect and publish</legend>
       <label>Import ballot files<input type="file" multiple accept=".json,application/json" onChange={e => { const files = Array.from(e.target.files ?? []); e.target.value = ''; void task.run(() => load(files)); }} /></label>
       {tree && <><p>{votes.length} distinct ballots</p><p>{mode ? 'Inbox batch hash' : 'Batch root'} <code>{mode ? keccak256(packBallots(votes)) : tree.root}</code></p>
-        <button type="button" onClick={() => download(prefix + '-batch.json', makeFile(chainId, proposal, votes, position))}>Export batch</button>
+        <button type="button" onClick={() => downloadBallot(prefix + '-batch.json', makeFile(chainId, proposal, votes, position))}>Export batch</button>
         <button type="button" onClick={() => { setVotes([]); setPosition(''); setSelected(0); }}>Clear batch</button></>}
       {relay && <button type="button" disabled={!verified || !voting || !tree} onClick={() => void task.run(() => submitToRelay(relay, chainId, proposal, votes))}>Send ballots to relayer</button>}
       <button type="button" disabled={locked || !voting || !tree} onClick={() => void task.run(publish)}>{mode ? 'Publish ballots to inbox' : 'Publish ballot root'}</button>

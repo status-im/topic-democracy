@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { dirname } from 'node:path';
 import { getAddress, isAddress } from 'viem';
 import type { Hex } from 'viem';
+import { privateBatchId, privateRelayId, readPrivateBatch, readPrivateEnvelope } from '../utils/privateEnvelope.ts';
 import { readBallotFile } from '../app/actions-ui/ballotFiles.ts';
 import { relayConfig, type RelayConfig } from './config.ts';
 import { createPublisher, RelayTrackError } from './publisher.ts';
@@ -41,8 +42,11 @@ export function relayServer(config: RelayConfig, store: RelayStore, publisher: A
         if (!config.origins.includes(origin)) throw new HttpError(403, 'Origin is not allowed.');
         res.setHeader('Access-Control-Allow-Origin', origin);
       }
-      const id = /^\/ballots\/(0x[\da-f]{64})$/i.exec(req.url ?? '')?.[1].toLowerCase() as Hex | undefined;
-      if (!id && req.url !== '/ballots') throw new HttpError(404, 'Unknown endpoint.');
+      const endpoint = /^(\/ballots|\/v1\/private-ballots|\/v1\/private-batches)(?:\/(0x[\da-fA-F]{64}))?$/.exec(req.url ?? '');
+      const id = endpoint?.[2]?.toLowerCase() as Hex | undefined;
+      const encrypted = endpoint?.[1] === '/v1/private-ballots';
+      const aggregate = endpoint?.[1] === '/v1/private-batches';
+      if (!endpoint) throw new HttpError(404, 'Unknown endpoint.');
       if (req.method === 'OPTIONS') {
         res.writeHead(204, { 'Access-Control-Allow-Methods': id ? 'GET' : 'POST', 'Access-Control-Allow-Headers': 'Content-Type' }).end();
         return;
@@ -74,10 +78,34 @@ export function relayServer(config: RelayConfig, store: RelayStore, publisher: A
         const body = await readBody(req);
         let data;
         try { data = JSON.parse(body); } catch { throw new HttpError(400, 'Invalid JSON.'); }
-        if (typeof data?.proposal !== 'string' || !isAddress(data.proposal)) throw new HttpError(400, 'Invalid proposal track address.');
+        const proposal = aggregate ? data?.track : data?.proposal;
+        if (typeof proposal !== 'string' || !isAddress(proposal)) throw new HttpError(400, 'Invalid proposal track address.');
         if (data.chainId !== config.chainId) throw new HttpError(400, 'Ballot belongs to another chain.');
-        const track = getAddress(data.proposal);
+        const track = getAddress(proposal);
         if (!allowed.has(track)) throw new HttpError(403, 'This relayer does not sponsor this track.');
+        if (aggregate) {
+          let batch;
+          try { batch = readPrivateBatch(data); } catch { throw new HttpError(400, 'Invalid encrypted batch format.'); }
+          const id = privateBatchId(config.chainId, track, batch.envelopes);
+          if (!store.status(id)) {
+            await publisher.checkTrack(track, batch);
+            store.enqueueEncryptedBatch(config.chainId, track, batch.envelopes, batch.seal, config.queueLimit, config.trackLimit);
+          }
+          res.writeHead(202).end(JSON.stringify({ ids: [id] }));
+          return;
+        }
+        if (encrypted) {
+          let file;
+          try { file = readPrivateEnvelope(data); }
+          catch { throw new HttpError(400, 'Invalid private ballot format.'); }
+          const id = privateRelayId(config.chainId, track, file.envelope);
+          if (!store.status(id)) {
+            await publisher.checkTrack(track, file);
+            store.enqueueEncrypted(config.chainId, track, file.envelope, file.seal, config.queueLimit, config.trackLimit);
+          }
+          res.writeHead(202).end(JSON.stringify({ ids: [id] }));
+          return;
+        }
         let ballots;
         try { ballots = await readBallotFile(body, config.chainId, track); }
         catch { throw new HttpError(400, 'Invalid portable ballot or signature for this track.'); }
@@ -92,7 +120,7 @@ export function relayServer(config: RelayConfig, store: RelayStore, publisher: A
       let status = 503, message = 'Relayer unavailable. Retry later.';
       if (error instanceof HttpError) { status = error.status; message = error.message; }
       else if (error instanceof QueueFullError) { status = 429; message = error.message; }
-      else if (error instanceof RelayTrackError) { status = error.code === 'not_allowed' ? 403 : 409; message = error.message; }
+      else if (error instanceof RelayTrackError) { status = error.code === 'invalid_proof' ? 400 : error.code === 'not_allowed' ? 403 : 409; message = error.message; }
       if (!res.destroyed) {
         // Discard the remaining upload without buffering it. Closing a socket with unread
         // request bytes can reset it before the client receives the 413 response.

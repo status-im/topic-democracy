@@ -1,12 +1,13 @@
 import {
   BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, TransactionNotFoundError,
   TransactionReceiptNotFoundError, createPublicClient, decodeFunctionData, encodeFunctionData, getAddress, http,
-  isAddressEqual, keccak256, parseAbi, parseEventLogs, parseTransaction, size,
+  isAddressEqual, sha256, zeroAddress, zeroHash, keccak256, parseAbi, parseEventLogs, parseTransaction, size,
 } from 'viem';
 import type { Address, Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { packedAbi, packBallots } from '../app/actions-ui/packedInbox.ts';
 import { batchLimit } from '../app/actions-ui/ballotFiles.ts';
+import { privateBatchId, privateInboxAbi, privateRelayId } from '../utils/privateEnvelope.ts';
 import type { RelayStore } from './store.ts';
 
 export interface PublisherSettings {
@@ -21,7 +22,7 @@ export interface PublisherSettings {
 }
 
 export class RelayTrackError extends Error {
-  readonly code: 'not_allowed' | 'not_packed' | 'not_open' | 'closed';
+  readonly code: 'not_allowed' | 'not_packed' | 'not_open' | 'closed' | 'invalid_proof';
   constructor(code: RelayTrackError['code'], message: string) {
     super(message);
     this.code = code;
@@ -49,32 +50,48 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
   store.bind(chainId, account.address);
   store.failQueuedOutside(chainId, tracks);
 
-  async function checkWindow(track: Address, head: bigint) {
+  async function checkWindow(track: Address, head: bigint, encrypted = false) {
     const query = { address: track, abi: packedAbi, blockNumber: head };
     const code = await client.getCode({ address: track, blockNumber: head });
     if (!code || code === '0x') throw new RelayTrackError('not_packed', 'Track has no deployed code.');
-    let start, end, recordSize;
+    let start, end, format;
     try {
-      [start, end, recordSize] = await Promise.all([
+      [start, end, format] = await Promise.all([
         client.readContract({ ...query, functionName: 'blockStart' }),
         client.readContract({ ...query, functionName: 'voteBlockEnd' }),
-        client.readContract({ ...query, abi: formatAbi, functionName: 'RECORD_SIZE' }),
+        encrypted ? client.readContract({ ...query, abi: privateInboxAbi, functionName: 'admissionImageId' }) :
+          client.readContract({ ...query, abi: formatAbi, functionName: 'RECORD_SIZE' }),
       ]);
     } catch (error) {
       if (error instanceof BaseError && error.walk(e => e instanceof ContractFunctionRevertedError || e instanceof ContractFunctionZeroDataError)) {
-        throw new RelayTrackError('not_packed', 'Track does not expose the supported packed ballot format.');
+        throw new RelayTrackError('not_packed', 'Track does not expose this ballot format.');
       }
       throw error;
     }
-    if (recordSize !== 66n) throw new RelayTrackError('not_packed', 'Unsupported packed record size.');
+    if (encrypted ? format === zeroHash : format !== 66n) throw new RelayTrackError('not_packed', 'Unsupported ballot format.');
     if (head + 1n < start) throw new RelayTrackError('not_open', 'Voting is not open for the next block.');
     if (head >= end) throw new RelayTrackError('closed', 'The voting deadline has passed.');
   }
 
-  async function checkTrack(track: Address) {
+  async function checkTrack(track: Address, privateBallot?: { envelope: Hex; seal: Hex } | { envelopes: Hex[]; seal: Hex }) {
     if (!tracks.includes(getAddress(track))) throw new RelayTrackError('not_allowed', 'Track is not sponsored by this relayer.');
     await checkChain();
-    await checkWindow(track, await client.getBlockNumber());
+    await checkWindow(track, await client.getBlockNumber(), !!privateBallot);
+    if (privateBallot) {
+      try {
+        const query = { address: track, abi: privateInboxAbi, account: account.address, blockTag: 'pending' } as const;
+        if ('envelopes' in privateBallot) {
+          if (privateBallot.envelopes.length > batchSize) throw new RelayTrackError('invalid_proof', 'Batch exceeds the configured publication limit.');
+          await client.simulateContract({ ...query, functionName: 'submitEncryptedBatch', args: [privateBallot.envelopes, privateBallot.seal] });
+        } else {
+          await client.simulateContract({ ...query, functionName: 'submitEncrypted', args: [[privateBallot.envelope], [privateBallot.seal]] });
+        }
+      } catch (e) {
+        if (e instanceof BaseError && e.walk(cause => cause instanceof ContractFunctionRevertedError))
+          throw new RelayTrackError('invalid_proof', 'Private ballot admission failed.');
+        throw e;
+      }
+    }
   }
 
   async function broadcast(raw: Hex) {
@@ -146,10 +163,33 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
       const block = { number: receipt.blockNumber, hash: receipt.blockHash };
       if (receipt.status !== 'success') { store.fail(hash, 'On-chain ballot publication reverted.', block); return; }
       const tx = parseTransaction(raw);
-      const call = decodeFunctionData({ abi: packedAbi, data: tx.data! });
-      if (call.functionName !== 'submitBallots' || !tx.to || !isAddressEqual(tx.to, track) || keccak256(raw) !== hash) {
+      const call = decodeFunctionData({ abi: [...packedAbi, ...privateInboxAbi], data: tx.data! });
+      if (!tx.to || !isAddressEqual(tx.to, track) || keccak256(raw) !== hash) {
         throw Error('Stored transaction does not match the signed publication.');
       }
+      if (call.functionName === 'submitEncrypted' || call.functionName === 'submitEncryptedBatch') {
+        const [envelopes] = call.args;
+        const logs = parseEventLogs({ abi: privateInboxAbi, logs: receipt.logs, strict: true })
+          .filter(log => isAddressEqual(log.address, track));
+        const group = call.functionName === 'submitEncryptedBatch';
+        const expectedIds = group ? [privateBatchId(chainId, track, [...envelopes])] : envelopes.map(e => privateRelayId(chainId, track, e));
+        if (!logs.length || expectedIds.length !== pending.ids.length || expectedIds.some((id, i) => id !== pending.ids[i]) || logs.length !== envelopes.length ||
+            logs.some((log, i) => log.removed || log.blockHash !== receipt.blockHash || log.blockNumber !== receipt.blockNumber || log.transactionHash !== hash ||
+              log.args.envelopeHash !== sha256(envelopes[i]) ||
+              (log.eventName === 'EncryptedBallot' && (log.args.caller !== zeroAddress || log.args.envelope !== envelopes[i])))) {
+          store.fail(hash, 'Mined transaction has no matching encrypted ballot events.', block); return;
+        }
+        const commitments = await Promise.all(logs.map(log => client.readContract({ address: track, abi: privateInboxAbi,
+          functionName: 'envelopeHashAt', args: [log.args.index], blockNumber: receipt.blockNumber })));
+        if (!await canonical()) return;
+        if (commitments.some((commitment, i) => commitment !== logs[i].args.envelopeHash)) {
+          store.fail(hash, 'Indexed ciphertext differs from the mined event.', block); return;
+        }
+        const positions = logs.map(log => log.args.index);
+        store.confirm(hash, positions[0], block, group ? [positions] : positions.map(index => [index]));
+        return;
+      }
+      if (call.functionName !== 'submitBallots') throw Error('Unknown stored publication format.');
       const body = call.args[0];
       const logs = parseEventLogs({ abi: packedAbi, eventName: 'BallotBatch', logs: receipt.logs, strict: true })
         .filter(log => isAddressEqual(log.address, track));
@@ -234,7 +274,7 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
         // A stalled nonce must not consume admission capacity for ballots that already missed their window.
         if (store.pending(chainId)) {
           for (const track of tracks) {
-            if (!store.next(chainId, track, 1).length) continue;
+            if (!store.next(chainId, track, 1).length && !store.nextEncrypted(chainId, track, 1).length) continue;
             const end = await client.readContract({ address: track, abi: packedAbi, functionName: 'voteBlockEnd',
               blockNumber: block.number }).catch(() => undefined);
             if (end !== undefined && block.number >= end + finality) store.expire(chainId, track);
@@ -248,18 +288,56 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
     for (let i = 0; i < tracks.length; i++) {
       const index = (first + i) % tracks.length;
       const track = tracks[index];
-      let rows = store.next(chainId, track, batchSize);
-      if (!rows.length) continue;
+      const queue = store.nextEncrypted(chainId, track, Math.min(32, batchSize));
+      const firstGroup = queue.findIndex(row => 'envelopes' in row);
+      const group = queue[0] && 'envelopes' in queue[0] ? queue[0] : undefined;
+      const encrypted = (firstGroup < 0 ? queue : queue.slice(0, firstGroup)).filter(row => 'envelope' in row);
+      const plain = queue.length ? [] : store.next(chainId, track, batchSize);
+      const ids = group ? [group.id] : (encrypted.length ? encrypted : plain).map(row => row.id);
+      let count = ids.length;
+      if (!count) continue;
+      // A previously admitted recursive batch cannot be split when the operator lowers the limit.
+      if (group && group.envelopes.length > batchSize) {
+        store.failQueuedPrivate(group.id, 'Encrypted batch exceeds the configured publication limit.');
+        continue;
+      }
       try {
-        await checkWindow(track, block.number);
+        await checkWindow(track, block.number, queue.length > 0);
         const base = block.baseFeePerGas;
         if (base == null) throw Error('The sponsor requires an EIP-1559 chain.');
         if (base > maxFeePerGas) continue;
         const tip = await client.estimateMaxPriorityFeePerGas();
         const maxPriorityFeePerGas = tip < maxFeePerGas - base ? tip : maxFeePerGas - base;
         for (;;) {
-          const data = encodeFunctionData({ abi: packedAbi, functionName: 'submitBallots', args: [packBallots(rows.map(r => r.vote))] });
-          const estimate = await client.estimateGas({ account: account.address, to: track, data, blockTag: 'pending', maxFeePerGas, maxPriorityFeePerGas });
+          let data: Hex;
+          if (group) {
+            data = encodeFunctionData({ abi: privateInboxAbi, functionName: 'submitEncryptedBatch', args: [group.envelopes, group.seal] });
+          } else if (encrypted.length) {
+            const entries = encrypted.slice(0, count);
+            data = encodeFunctionData({ abi: privateInboxAbi, functionName: 'submitEncrypted',
+              args: [entries.map(row => row.envelope), entries.map(row => row.seal)] });
+          } else {
+            const records = packBallots(plain.slice(0, count).map(row => row.vote));
+            data = encodeFunctionData({ abi: packedAbi, functionName: 'submitBallots', args: [records] });
+          }
+          let estimate: bigint;
+          try {
+            estimate = await client.estimateGas({ account: account.address, to: track, data, blockTag: 'pending', maxFeePerGas, maxPriorityFeePerGas });
+          } catch (error) {
+            if (!queue.length) throw error;
+            if (count > 1) { count = Math.ceil(count / 2); continue; }
+            // A reorg can replace a track's pinned key after HTTP admission. Release only a
+            // definitively rejected record and retry transient RPC and fee errors normally.
+            try { await checkTrack(track, group ?? encrypted[0]); }
+            catch (check) {
+              if (check instanceof RelayTrackError && check.code === 'invalid_proof') {
+                store.failQueuedPrivate(ids[0], 'Admission proof is invalid for the current track.');
+                return;
+              }
+              throw check;
+            }
+            throw error;
+          }
           if (estimate <= maxGas) {
             const gas = estimate + (estimate + 4n) / 5n;
             const nonce = await client.getTransactionCount({ address: account.address, blockNumber: block.number });
@@ -267,13 +345,17 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
             if (await client.getTransactionCount({ address: account.address, blockTag: 'pending' }) !== nonce) return;
             const raw = await account.signTransaction({ chainId, type: 'eip1559', to: track, nonce, data,
               gas: gas < maxGas ? gas : maxGas, maxFeePerGas, maxPriorityFeePerGas });
-            store.markSubmitted(chainId, track, rows.map(r => r.id), keccak256(raw), raw, revision);
+            store.markSubmitted(chainId, track, ids.slice(0, count), keccak256(raw), raw, revision);
             cursor = (index + 1) % tracks.length;
             await broadcast(raw);
             return;
           }
-          if (rows.length === 1) throw Error('A single ballot exceeds the configured transaction gas limit.');
-          rows = rows.slice(0, Math.ceil(rows.length / 2));
+          if (count === 1) {
+            if (!queue.length) throw Error('A single ballot exceeds the configured transaction gas limit.');
+            store.failQueuedPrivate(ids[0], 'Private publication exceeds the configured transaction gas limit.');
+            return;
+          }
+          count = Math.ceil(count / 2);
         }
       } catch (error) {
         // Once the signed bytes are durable, recovery owns the nonce, regardless of broadcast outcome.

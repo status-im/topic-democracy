@@ -8,8 +8,10 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 const project = fileURLToPath(new URL('.', import.meta.url));
 const factoryModules = new Map([
-  ['virtual:verified-enrolled-factory-bytecode', 'VerifiedEnrolledProposalFactory'],
-  ['virtual:complete-token-factory-bytecode', 'PackedProposalFactory']
+  ['virtual:verified-enrolled-factory-bytecode', 'PackedProposalFactory.sol:VerifiedEnrolledProposalFactory'],
+  ['virtual:complete-token-factory-bytecode', 'PackedProposalFactory.sol:PackedProposalFactory'],
+  ['virtual:private-factory-bytecode', 'PrivateProposalFactory.sol:PrivateProposalFactory'],
+  ['virtual:batch-private-factory-bytecode', 'BatchPrivateProposalFactory.sol:BatchPrivateProposalFactory']
 ]);
 
 export default defineConfig({
@@ -25,7 +27,7 @@ export default defineConfig({
       if (!contract) return;
       this.addWatchFile(resolve(project, 'foundry.toml'));
       for await (const file of glob('contracts/**/*.sol', { cwd: project })) this.addWatchFile(resolve(project, file));
-      const { stdout } = await run('forge', ['inspect', 'contracts/democracy/proposal/PackedProposalFactory.sol:' + contract, 'bytecode'],
+      const { stdout } = await run('forge', ['inspect', 'contracts/democracy/proposal/' + contract, 'bytecode'],
         { cwd: project, windowsHide: true });
       const code = stdout.trim();
       if (!/^0x(?:[\da-f]{2})+$/i.test(code)) throw Error('Forge returned invalid proposal factory creation bytecode.');
