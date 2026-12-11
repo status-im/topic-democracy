@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { createPublicClient, custom, getContract, keccak256, parseAbi, parseEventLogs, zeroAddress, zeroHash, type Hash, type Hex } from 'viem';
+import { createPublicClient, custom, getContract, keccak256, parseAbi, parseEventLogs, toFunctionSelector, zeroAddress, zeroHash, type Hash, type Hex } from 'viem';
 import { mainnetWETH9CodeHash, prepareWETH9Adapter, proveERC20Weight, storageWeightAbi } from '../../app/actions-ui/erc20Proof.ts';
 import type { SubmitProof } from '../../app/actions-ui/proofSnapshot.ts';
 import { startProofChain } from './proofChain.ts';
@@ -35,6 +35,15 @@ test('WETH9 proofs keep unattributed ETH out of holder weight while preserving t
   await assert.rejects(prepareWETH9Adapter(reader, submit, registry, token, zeroHash), /reviewed code hash/);
   const adapter = await prepareWETH9Adapter(reader, submit, registry, token, hash);
   assert.equal(await prepareWETH9Adapter(reader, submit, registry, token, hash), adapter);
+  const enrolledOnly = [adapter];
+  if (hash === mainnetWETH9CodeHash) {
+    enrolledOnly.push(await deploy('ERC20StorageWeight', [token, 3n, 0n]));
+    enrolledOnly.push(await deploy('ERC20ViewWeight', [token, registry, hash]));
+  }
+  for (const source of enrolledOnly) {
+    await assert.rejects(deploy('PackedProposalFactory', [source, zeroAddress, zeroHash]),
+      new RegExp(toFunctionSelector('EnrollmentRequired()') + '|EnrollmentRequired'));
+  }
   const deployed = parseAbi(['event InstanceCreated(address instance)']);
   const instance = async (tx: Promise<Hash>) => parseEventLogs({ abi: deployed, logs: (await mined(tx)).logs })[0].args.instance;
   const delegations = getContract({ address: await deploy('DelegationFactory', [await deploy('Delegation')]), client,

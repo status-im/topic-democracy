@@ -157,6 +157,21 @@ contract WeightRequirementsTest is GovernanceFixture {
         assertEq(address(democracy.topicInfo(keccak256("child")).proposalFactory), address(proposalFactory));
     }
 
+    function testFactoryControllerCanUpgradeAnEarlierImplementationForAdmission() public {
+        SpawnedDemocracy democracy = _spawn(token, SIMPLE, 0);
+        Proposal previous = Proposal(address(proposalFactory.base()));
+        vm.mockCallRevert(address(previous), abi.encodeWithSelector(Proposal.validateSource.selector), "");
+        vm.prank(address(democracy));
+        vm.expectRevert("Factory lacks source validation");
+        democracy.setToken(nativeWeight);
+
+        Proposal upgraded = Proposal(deployCode("Proposal.sol:Proposal"));
+        proposalFactory.setImplementation(upgraded);
+        vm.prank(address(democracy));
+        democracy.setToken(nativeWeight);
+        democracy.newProposalWithManifest(0, voter, "", block.number, keccak256("new tracks"));
+    }
+
     function testSourceRotationValidatesCurrentFactoryImplementation() public {
         SpawnedDemocracy democracy = _spawn(token, SIMPLE, 0);
         ProposalFactory pinned = _whole(token);

@@ -2,6 +2,7 @@
 pragma solidity 0.9.0;
 
 import {ERC20BalanceWeight} from "./ERC20BalanceWeight.sol";
+import {WeightRequirements} from "../WeightRequirements.sol";
 
 /// @notice WETH9's balance mapping occupies slot 3; its reported supply is its execution account balance.
 /// @dev The creator specifies a reviewed non-proxy runtime. Reported supply can exceed the sum of holder balances.
@@ -14,6 +15,10 @@ contract WETH9Weight is ERC20BalanceWeight {
 
     function supplyFromAccountBalance() external pure returns (bool) {
         return true;
+    }
+
+    function electorateRestriction() external pure override returns (bytes32) {
+        return WeightRequirements.ENROLLED_ONLY;
     }
 
     function proveToken(uint256 height, bytes calldata headerRlp, bytes[] calldata accountProof) external {

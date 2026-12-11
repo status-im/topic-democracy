@@ -4,6 +4,7 @@ pragma solidity 0.9.0;
 import {BlockStateProof} from "./BlockStateProof.sol";
 import {IERC20WeightSource} from "./ERC20BalanceWeight.sol";
 import {IReceiptVerifier} from "../../common/IReceiptVerifier.sol";
+import {WeightRequirements} from "../WeightRequirements.sol";
 
 /// @notice Accepts authenticated balanceOf or totalSupply results from an ERC-20 at a canonical closing block.
 contract ERC20ViewWeight is BlockStateProof {
@@ -18,6 +19,10 @@ contract ERC20ViewWeight is BlockStateProof {
     mapping(uint256 => ProvenValue) private supplies;
 
     event WeightVerified(uint256 indexed height, address indexed holder, bool supply, uint256 value);
+
+    function electorateRestriction() external view returns (bytes32) {
+        return WeightRequirements.assetRestriction(address(asset));
+    }
 
     constructor(address token, address receiptVerifier, bytes32 program) {
         if (token.code.length == 0 || receiptVerifier.code.length == 0 || program == bytes32(0)) {
