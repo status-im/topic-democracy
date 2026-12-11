@@ -76,6 +76,7 @@ contract OptimisticProposal is PackedProposal {
     ) PackedProposal(source, useEnrollment, receiptVerifier, guestImageId) {
         if (
             receiptVerifier == address(0) || bondTreasury == address(0) || assertionAmount == 0 || challengeAmount == 0
+                || assertionAmount > type(uint256).max - challengeAmount
                 || reviewPeriod == 0 || responsePeriod == 0 || reviewPeriod > PACKED_TALLY_RETRY_BLOCKS
                 || responsePeriod > PACKED_TALLY_RETRY_BLOCKS
                 || reviewPeriod + responsePeriod > PACKED_TALLY_RETRY_BLOCKS

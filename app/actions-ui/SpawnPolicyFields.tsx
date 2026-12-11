@@ -13,10 +13,12 @@ export function readDisputePolicy(data: FormData) {
   const reviewBlocks = uint(field(data, 'reviewBlocks'), 'challenge window', 1n);
   const responseBlocks = uint(field(data, 'responseBlocks'), 'response window', 1n);
   if (reviewBlocks + responseBlocks > 7200n) throw Error('The challenge and response windows together can be at most 7,200 blocks.');
+  const assertionBond = uint(field(data, 'assertionBond'), 'assertion bond', 1n);
+  const challengeBond = uint(field(data, 'challengeBond'), 'challenge bond', 1n);
+  if (assertionBond + challengeBond >= 2n ** 256n) throw Error('The two bonds together must fit in one escrow balance.');
   return {
     collateral: collateral ? address(collateral, 'dispute collateral', true) : zeroAddress,
-    assertionBond: uint(field(data, 'assertionBond'), 'assertion bond', 1n),
-    challengeBond: uint(field(data, 'challengeBond'), 'challenge bond', 1n),
+    assertionBond, challengeBond,
     reviewBlocks, responseBlocks,
     treasury: address(field(data, 'treasury'), 'dispute treasury')
   };

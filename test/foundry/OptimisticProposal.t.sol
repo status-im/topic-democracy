@@ -356,6 +356,9 @@ contract OptimisticPolicyTest is OptimisticFixture {
         vm.expectRevert();
         this.deployPolicy(address(0), CLAIM, 0, REVIEW, RESPONSE);
         vm.expectRevert();
+        this.deployPolicy(address(0), type(uint256).max, 1, REVIEW, RESPONSE);
+        this.deployPolicy(address(0), type(uint256).max - 1, 1, REVIEW, RESPONSE);
+        vm.expectRevert();
         this.deployPolicy(address(0), CLAIM, CHALLENGE, 0, RESPONSE);
         vm.expectRevert();
         this.deployPolicy(address(0), CLAIM, CHALLENGE, REVIEW, 0);
