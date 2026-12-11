@@ -94,6 +94,15 @@ contract DelegationTest is Test {
         assertEq(child.delegatedToAt(alice, 100), address(0));
         assertEq(child.delegatedToAt(alice, 101), bob);
         assertEq(child.delegatedToAt(alice, 102), carol);
+        vm.roll(103);
+        vm.prank(alice);
+        child.delegate(address(0));
+        assertEq(child.delegatedTo(alice), bob);
+        vm.roll(104);
+        setAndCheckDelegate(root, alice, dana);
+        assertEq(child.delegatedToAt(alice, 102), carol);
+        assertEq(child.delegatedToAt(alice, 103), bob);
+        assertEq(child.delegatedTo(alice), dana);
     }
 
     function testDelegationRejectsUnrepresentableBlock() public {
