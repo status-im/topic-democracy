@@ -139,7 +139,7 @@ From clicking **Generate encrypted ballot locally** in Chromium to receiving the
 
 Producing the two distinct composable admissions took 1,825.3 and 1,779.5 seconds locally, and produced 278,924- and 278,918-byte succinct receipts. The sponsor combined them in 115.5 seconds. Reversing the pair was rejected by the official verifier.
 
-The empty veto placed the holder’s entire closing balance in unrepresented weight and finalized as rejected. On a one-block veto, a voter who waits for the window to open has only that block to prove and publish. Both the dashboard and native helper support advance preparation as soon as the coordinator pins the key.
+The empty veto placed the holder’s entire closing balance in unrepresented weight and finalized as rejected. For a one-block veto closing at block N, prepare the admission proof in advance, submit while the mined head is N−1, and allow for the transaction to be included in block N. Once N has been mined, the window has closed for new submissions. The dashboard and native helper support advance preparation as soon as the coordinator pins the key.
 
 **Guest binaries used in these measurements.** The empty veto, browser and recursive batch used the final guest build. The one- and four-record ETH settlement benchmark started with the earlier admission and tally images, before the optional recursive batch module was compiled. Both versions executed the same admission and tally logic. A rebuild after adding the batch module changes their image IDs. The final pair also executed the native and full ERC-20 delegation fixtures.
 

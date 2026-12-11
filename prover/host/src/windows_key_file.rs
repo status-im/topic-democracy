@@ -4,18 +4,23 @@ use std::io::{self, Error};
 use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Component, Path, Prefix};
 use std::ptr::null_mut;
 use windows_sys::Win32::{
     Foundation::{LocalFree, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
     Security::{
         Authorization::{
-            ConvertSidToStringSidA, ConvertStringSecurityDescriptorToSecurityDescriptorA,
-            SDDL_REVISION_1,
+            ConvertSecurityDescriptorToStringSecurityDescriptorA, ConvertSidToStringSidA,
+            ConvertStringSecurityDescriptorToSecurityDescriptorA, GetSecurityInfo, SDDL_REVISION_1,
+            SE_FILE_OBJECT,
         },
-        GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+        GetTokenInformation, TokenUser, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
     },
     Storage::FileSystem::{
-        CreateFileW, GetVolumeInformationByHandleW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+        CreateFileW, FileDispositionInfo, GetFileType, GetVolumeInformationByHandleW,
+        SetFileInformationByHandle, CREATE_NEW, DELETE, FILE_ATTRIBUTE_NORMAL,
+        FILE_DISPOSITION_INFO, FILE_TYPE_DISK,
     },
     System::{
         SystemServices::FILE_PERSISTENT_ACLS,
@@ -58,7 +63,99 @@ fn user_sid() -> io::Result<String> {
     }
 }
 
+const OWNER_AND_DACL: u32 = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+
+fn sddl_bytes(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<Vec<u8>> {
+    let mut sddl = null_mut();
+    unsafe {
+        if ConvertSecurityDescriptorToStringSecurityDescriptorA(
+            descriptor,
+            SDDL_REVISION_1,
+            OWNER_AND_DACL,
+            &mut sddl,
+            null_mut(),
+        ) == 0
+        {
+            return Err(Error::last_os_error());
+        }
+        let result = CStr::from_ptr(sddl.cast()).to_bytes().to_owned();
+        LocalFree(sddl.cast());
+        Ok(result)
+    }
+}
+
+fn verify_file(file: &File, requested: PSECURITY_DESCRIPTOR) -> io::Result<()> {
+    let handle = file.as_raw_handle();
+    unsafe {
+        let mut flags = 0;
+        if GetFileType(handle) != FILE_TYPE_DISK {
+            return Err(Error::new(
+                io::ErrorKind::InvalidInput,
+                "choose a regular key file",
+            ));
+        }
+        if GetVolumeInformationByHandleW(
+            handle,
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            &mut flags,
+            null_mut(),
+            0,
+        ) == 0
+        {
+            return Err(Error::last_os_error());
+        }
+        if flags & FILE_PERSISTENT_ACLS == 0 {
+            return Err(Error::new(
+                io::ErrorKind::PermissionDenied,
+                "choose a key directory on a volume supporting persistent ACLs",
+            ));
+        }
+        let mut actual = null_mut();
+        let error = GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            OWNER_AND_DACL,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut actual,
+        );
+        if error != 0 {
+            return Err(Error::from_raw_os_error(error as i32));
+        }
+        let installed = sddl_bytes(actual);
+        LocalFree(actual);
+        if installed? != sddl_bytes(requested)? {
+            return Err(Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the new key file requires a protected owner-only ACL",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn new_key_file(path: &str) -> io::Result<File> {
+    // Named streams have the base file's security descriptor. Open only ordinary filesystem paths.
+    for component in Path::new(path).components() {
+        let valid = match component {
+            Component::Prefix(prefix) => {
+                matches!(prefix.kind(), Prefix::Disk(_) | Prefix::UNC(_, _))
+            }
+            Component::Normal(name) => !name.encode_wide().any(|c| c == b':' as u16),
+            _ => true,
+        };
+        if !valid {
+            return Err(Error::new(
+                io::ErrorKind::InvalidInput,
+                "choose an ordinary unnamed key file",
+            ));
+        }
+    }
     let mut name: Vec<u16> = OsStr::new(path).encode_wide().collect();
     if name.contains(&0) {
         return Err(Error::new(io::ErrorKind::InvalidInput, "invalid key path"));
@@ -85,7 +182,7 @@ pub fn new_key_file(path: &str) -> io::Result<File> {
         };
         let handle = CreateFileW(
             name.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
+            GENERIC_READ | GENERIC_WRITE | DELETE,
             0,
             &attributes,
             CREATE_NEW,
@@ -97,28 +194,20 @@ pub fn new_key_file(path: &str) -> io::Result<File> {
         } else {
             Ok(File::from_raw_handle(handle))
         };
+        let result = file.and_then(|file| {
+            if let Err(error) = verify_file(&file, descriptor) {
+                let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+                SetFileInformationByHandle(
+                    file.as_raw_handle(),
+                    FileDispositionInfo,
+                    (&raw const disposition).cast(),
+                    size_of::<FILE_DISPOSITION_INFO>() as u32,
+                );
+                return Err(error);
+            }
+            Ok(file)
+        });
         LocalFree(descriptor);
-        let file = file?;
-        let mut flags = 0;
-        if GetVolumeInformationByHandleW(
-            file.as_raw_handle(),
-            null_mut(),
-            0,
-            null_mut(),
-            null_mut(),
-            &mut flags,
-            null_mut(),
-            0,
-        ) == 0
-        {
-            return Err(Error::last_os_error());
-        }
-        if flags & FILE_PERSISTENT_ACLS == 0 {
-            return Err(Error::new(
-                io::ErrorKind::PermissionDenied,
-                "choose a key directory on a volume supporting persistent ACLs",
-            ));
-        }
-        Ok(file)
+        result
     }
 }
