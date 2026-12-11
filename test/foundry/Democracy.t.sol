@@ -87,6 +87,14 @@ abstract contract DemocracyFixture is GovernanceFixture {
 }
 
 contract DemocracyTest is DemocracyFixture {
+    function testZeroDestinationIsRejectedBeforeCollectingStake() public {
+        uint256 start = vm.getBlockNumber() + START_DELAY;
+        vm.prank(voter);
+        vm.expectRevert("Missing destination");
+        democracy.newProposal(0, address(0), "", start);
+        assertEq(token.balanceOf(voter), 100);
+    }
+
     function testApprovalAndVetoUseTheConfiguredDurations() public {
         uint256 start = vm.getBlockNumber() + START_DELAY;
         (ProposalBase approval, ProposalBase veto) = _propose(0, delegate, "");

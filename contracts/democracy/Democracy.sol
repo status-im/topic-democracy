@@ -83,6 +83,7 @@ contract Democracy {
     ) 
         external
     {
+        require(_destination != address(0), "Missing destination");
         Topic memory topic = topics[_topicId];
         require(address(topic.approveDelegation) != address(0), "Invalid topic");
         require(isTopicAllowed(_topicId, _destination, _data)); //require call allowance
