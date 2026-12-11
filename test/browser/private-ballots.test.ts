@@ -206,6 +206,9 @@ test('a private track uses the local voter prover, publishes ciphertext, verifie
     t.diagnostic('Verified and published a 166-byte ciphertext with its 260-byte admission seal using ' + publication.gasUsed + ' gas.');
     return;
   }
+  await press('Publish encrypted ballot');
+  await expect(page.getByText('Encrypted ballot already included at position 0.')).toBeVisible(wait);
+  assert.equal(await client.readContract({ ...read, functionName: 'inboxCount' }), 1n);
   await page.getByLabel('Ciphertext hash', { exact: true }).fill(zeroHash);
   await press('Check ciphertext inclusion');
   await expect(page.getByText(/Inclusion could not be verified from this RPC/)).toBeVisible(wait);

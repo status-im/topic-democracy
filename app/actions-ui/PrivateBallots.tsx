@@ -63,6 +63,7 @@ export function PrivateBallots({ state, data, admissionImageId, verified, settle
       (e.eventName === 'EncryptedBallot' ? e.args.envelope === ballot.envelope && e.args.caller === ballot.caller : !direct));
     if (!event) throw Error('Missing the matching ciphertext in the transaction receipt.');
     setId(event.args.envelopeHash); setPosition(String(event.args.index));
+    if (event.eventName === 'SponsoredBallotAlreadyIncluded') return 'Encrypted ballot already included at position ' + event.args.index + '.';
     return 'Encrypted ballot included at position ' + event.args.index + '.';
   }
   async function relay() {

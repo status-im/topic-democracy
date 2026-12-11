@@ -8,6 +8,7 @@ export const privateAbi = [...privateInboxAbi, ...parseAbi([
   'function coordinator() view returns(address)', 'function verifier() view returns(address)', 'function dataHash() view returns(bytes32)',
   'function encryptionKey() view returns(bytes32)', 'function configDigest() view returns(bytes32)', 'function setEncryptionKey(bytes32)',
   'function inboxCount() view returns(uint256)', 'function eligibleWeight() view returns(uint256)', 'function unrepresented() view returns(uint256)',
+  'function sponsoredPosition(bytes32) view returns(uint256)',
   'function enrolledCount() view returns(uint256)', 'function tallyProven() view returns(bool)', 'function snapshotHash() view returns(bytes32)',
   'function voteEncrypted(bytes,bytes)'
 ])] as const;
@@ -68,9 +69,18 @@ export async function findPrivateReceipt(client: PublicClient, track: Address, e
   const call = { address: track, abi: privateAbi, blockNumber: head.number };
   const count = await client.readContract({ ...call, functionName: 'inboxCount' });
   let match: bigint | undefined;
+  if (position === undefined && count > 0n) {
+    const sponsored = await client.readContract({ ...call, functionName: 'sponsoredPosition', args: [id] }).catch(unsupportedRead);
+    if (sponsored) {
+      if (sponsored > count || await client.readContract({ ...call, functionName: 'envelopeHashAt', args: [sponsored - 1n] }) !== id) {
+        throw Error('The RPC returned an inconsistent sponsored inbox position.');
+      }
+      match = sponsored - 1n;
+    }
+  }
   if (position !== undefined && position < count) {
     if (await client.readContract({ ...call, functionName: 'envelopeHashAt', args: [position] }) === id) match = position;
-  } else if (position === undefined && count > 0n) {
+  } else if (position === undefined && match === undefined && count > 0n) {
     const last = end < head.number ? end : head.number;
     let first = start, span = 2000n;
     while (first <= last && match === undefined) {

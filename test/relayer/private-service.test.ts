@@ -80,6 +80,7 @@ test('ciphertext sponsor verifies before persisting, batches both envelopes and 
       ...privateInboxAbi,
       ...parseAbi([
         'function setEncryptionKey(bytes32)',
+        'function voteEncrypted(bytes,bytes)',
         'function enroll(address[])',
         'function configDigest() view returns(bytes32)',
         'function admissionJournalDigest(uint256,address,bytes32) view returns(bytes32)',
@@ -137,7 +138,7 @@ test('ciphertext sponsor verifies before persisting, batches both envelopes and 
     assert.equal(inclusion.match, 1n);
   }
   const incompleteLogs = client.extend(() => ({ getContractEvents: async () => [] }));
-  assert.equal((await findPrivateReceipt(incompleteLogs, track, mixedCaseHash, start, start + 60n)).match, undefined);
+  assert.equal((await findPrivateReceipt(incompleteLogs, track, mixedCaseHash, start, start + 60n)).match, 1n);
   assert.equal((await findPrivateReceipt(incompleteLogs, track, mixedCaseHash, start, start + 60n, 1n)).match, 1n);
   assert.equal((await post(files[0])).status, 202);
   const batchUrl = url.replace('private-ballots', 'private-batches');
@@ -200,11 +201,20 @@ test('ciphertext sponsor verifies before persisting, batches both envelopes and 
   } finally {
     db.close();
   }
+  const direct = toHex(4, { size: 166 });
+  const directHash = sha256(direct);
+  const directJournal = await privateTrack.read.admissionJournalDigest([1n, holder, directHash]);
+  const directSeal = concatHex([admission, directJournal, toHex(0, { size: 196 })]);
+  await mined(privateTrack.write.voteEncrypted([direct, directSeal], { account: holder }));
+  assert.equal((await findPrivateReceipt(client, track, directHash, start, start + 60n)).match, 3n);
+  assert.equal((await findPrivateReceipt(incompleteLogs, track, directHash, start, start + 60n)).match, undefined);
+  assert.equal((await findPrivateReceipt(incompleteLogs, track, directHash, start, start + 60n, 3n)).match, 3n);
   await mineTo(start + 61n);
   const exported = await exportPrivateElection(client, track);
   assert.deepEqual(
     exported.inbox,
-    [files[0].envelope, files[1].envelope, fresh].map(envelope => ({ kind: 0, caller: zeroAddress, envelope }))
+    [...[files[0].envelope, files[1].envelope, fresh].map(envelope => ({ kind: 0, caller: zeroAddress, envelope })),
+      { kind: 1, caller: holder, envelope: direct }]
   );
   assert.deepEqual(exported.holders, [holder.toLowerCase()]);
 });
