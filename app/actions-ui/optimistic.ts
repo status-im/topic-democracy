@@ -8,6 +8,7 @@ export const optimisticAbi = parseAbi([
   'function phase() view returns (uint8)', 'function claimId() view returns (bytes32)', 'function snapshotHash() view returns (bytes32)',
   'function assertedTotals(uint256) view returns (uint256)', 'function evidence() view returns (string)',
   'function asserter() view returns (address)', 'function challenger() view returns (address)',
+  'function assertionReviewer() view returns (address)', 'function challengeReviewer() view returns (address)',
   'function reviewEnd() view returns (uint256)', 'function responseEnd() view returns (uint256)',
   'function credits(address) view returns (uint256)', 'function assertTally(uint256[5],string,address) payable',
   'function challengeTally(bytes32,address) payable', 'function resolveRecount()', 'function expireAssertion()',
@@ -36,12 +37,12 @@ export async function readOptimisticPolicy(client: PublicClient, address: Addres
   const query = { address, abi: optimisticAbi, blockNumber };
   const reviewBlocks = await client.readContract({ ...query, functionName: 'reviewBlocks' }).catch(unsupportedRead);
   if (reviewBlocks === undefined) return undefined;
-  const [responseBlocks, collateral, assertionBond, challengeBond, recoveryBlock] = await Promise.all([
+  const [responseBlocks, collateral, assertionBond, challengeBond, recoveryBlock, treasury] = await Promise.all([
     client.readContract({ ...query, functionName: 'responseBlocks' }), client.readContract({ ...query, functionName: 'collateral' }),
     client.readContract({ ...query, functionName: 'assertionBond' }), client.readContract({ ...query, functionName: 'challengeBond' }),
-    client.readContract({ ...query, functionName: 'recoveryBlock' })
+    client.readContract({ ...query, functionName: 'recoveryBlock' }), client.readContract({ ...query, functionName: 'treasury' })
   ]);
-  return { reviewBlocks, responseBlocks, collateral, assertionBond, challengeBond, recoveryBlock };
+  return { reviewBlocks, responseBlocks, collateral, assertionBond, challengeBond, recoveryBlock, treasury };
 }
 
 export async function readOptimisticState(client: PublicClient, address: Address, blockNumber: bigint, policy: OptimisticPolicy, account?: Address) {
@@ -54,11 +55,12 @@ export async function readOptimisticState(client: PublicClient, address: Address
       client.readContract({ address: policy.collateral, abi: tokenAbi, functionName: 'allowance', args: [account, address], blockNumber }) : 0n
   ]);
   if (id === zeroHash) return { phase, credit, allowance, snapshotHash, claim: undefined };
-  const [totals, evidence, asserter, challenger, reviewEnd, responseEnd] = await Promise.all([
+  const [totals, evidence, asserter, challenger, reviewEnd, responseEnd, assertionReviewer, challengeReviewer] = await Promise.all([
     Promise.all(totalNames.map((_, i) => client.readContract({ ...query, functionName: 'assertedTotals', args: [BigInt(i)] }))),
     client.readContract({ ...query, functionName: 'evidence' }), client.readContract({ ...query, functionName: 'asserter' }),
     client.readContract({ ...query, functionName: 'challenger' }), client.readContract({ ...query, functionName: 'reviewEnd' }),
-    client.readContract({ ...query, functionName: 'responseEnd' })
+    client.readContract({ ...query, functionName: 'responseEnd' }),
+    client.readContract({ ...query, functionName: 'assertionReviewer' }), client.readContract({ ...query, functionName: 'challengeReviewer' })
   ]);
-  return { phase, credit, allowance, snapshotHash, claim: { id, totals, evidence, asserter, challenger, reviewEnd, responseEnd } };
+  return { phase, credit, allowance, snapshotHash, claim: { id, totals, evidence, asserter, challenger, reviewEnd, responseEnd, assertionReviewer, challengeReviewer } };
 }

@@ -84,6 +84,8 @@ async function election(t: TestContext, native: boolean) {
   await expect(panel('Approval').getByText('Assertion under review', { exact: true })).toBeVisible(wait);
   await expect(panel('Veto').getByText('Awaiting tally', { exact: true })).toBeVisible(wait);
   await expect(bonded.getByText('ipfs://approval-evidence')).toBeVisible();
+  await expect(bonded.locator('dt', { hasText: 'Dispute treasury' }).locator('+ dd')).toHaveText(getAddress(holder));
+  await expect(bonded.locator('dt', { hasText: 'Assertion reviewer' }).locator('+ dd')).toHaveText(getAddress(voter));
   assert.equal(await client.readContract({ address: approval, abi: track, functionName: 'results', args: [2] }), 0n);
   await page.getByLabel('Ballot track').selectOption('veto');
   if (!native) {
@@ -98,6 +100,7 @@ async function election(t: TestContext, native: boolean) {
   if (!native) await mineTo(lastChallenge - 1n);
   await press('Post bonded challenge');
   await expect(panel('Veto').getByText('Assertion challenged', { exact: true })).toBeVisible(wait);
+  await expect(bonded.locator('dt', { hasText: 'Challenge reviewer' }).locator('+ dd')).toHaveText(getAddress(voter));
   if (!native) assert.equal(await client.getBlockNumber(), lastChallenge);
   if (native) {
     const responseEnd = await client.readContract({ address: veto, abi: optimisticAbi, functionName: 'responseEnd' });
@@ -115,6 +118,8 @@ async function election(t: TestContext, native: boolean) {
   await page.getByLabel('Ballot track').selectOption('approval');
   await press('Finalize track');
   await expect(panel('Approval').getByText('Accepted after review', { exact: true })).toBeVisible(wait);
+  await expect(panel('Approval').getByText('Asserted eligible weight', { exact: true })).toBeVisible();
+  await expect(panel('Approval').getByText('Counted weight', { exact: true })).toHaveCount(0);
   assert.equal(await client.readContract({ address: approval, abi: optimisticAbi, functionName: 'phase' }), Phase.Accepted);
   await page.getByLabel('Ballot track').selectOption('veto');
   await press('Finalize track');
