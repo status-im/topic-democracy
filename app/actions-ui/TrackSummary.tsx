@@ -126,6 +126,7 @@ export function TrackSummary({ name, address, state, error, retry }: { name: str
     {error && <button type="button" onClick={retry}>Retry track lookup</button>}
   </article>;
   const p = state.progress;
+  const acceptedClaim = state.optimistic?.phase === Phase.Accepted;
   const phase = state.result ? (state.result === 2 ? 'Approved' : 'Rejected') : currentBlock < state.start ? 'Scheduled' : currentBlock <= state.end ? 'Voting' : currentBlock <= state.last ? 'Tabulation' : canFinalizeTrack(state, currentBlock) ? 'Ready to finalize' : 'Tally pending';
   const amount = (n: bigint) => formatUnits(n, state.decimals) + ' ' + state.unit;
   let votingHint = '';
@@ -143,10 +144,10 @@ export function TrackSummary({ name, address, state, error, retry }: { name: str
       <dt>Electorate</dt><dd>{state.enrollment ? `${p.enrolled} enrolled holder${p.enrolled === 1n ? '' : 's'}` : 'Complete token electorate'}</dd>
       {state.optimistic && state.optimisticPolicy && <><dt>Tally status</dt><dd>{optimisticStatus(state.optimistic, state.optimisticPolicy, currentBlock)}</dd></>}
       {p.proven && !state.optimistic && <><dt>Tally verification</dt><dd>Validity proof accepted</dd></>}
-      {!p.proven && state.optimistic?.phase !== Phase.Accepted && <><dt>Batches processed</dt><dd>{String(p.replayed)} / {String(p.batches)}</dd>
+      {!p.proven && !acceptedClaim && <><dt>Batches processed</dt><dd>{String(p.replayed)} / {String(p.batches)}</dd>
         <dt>Holders counted</dt><dd>{String(p.counted)}</dd></>}
-      <dt>Counted weight</dt><dd>{amount(p.covered)}</dd>
-      <dt>Unrepresented weight counted</dt><dd>{amount(p.unrepresented)}</dd>
+      <dt>{acceptedClaim ? 'Asserted eligible weight' : 'Counted weight'}</dt><dd>{amount(p.covered)}</dd>
+      <dt>{acceptedClaim ? 'Asserted unrepresented weight' : 'Unrepresented weight counted'}</dt><dd>{amount(p.unrepresented)}</dd>
     </>}
     {(state.total !== undefined || needsSupply(state, currentBlock)) && <><dt>{state.weth ? 'Reported WETH9 supply' : 'Voting supply'} at block {String(state.end)}</dt><dd>{state.total === undefined ? 'Snapshot pending' : amount(state.total)}</dd></>}
     {state.effective && <><dt>Your effective voter</dt><dd>{state.effective}</dd></>}

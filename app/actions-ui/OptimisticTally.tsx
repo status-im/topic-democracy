@@ -52,14 +52,17 @@ export function OptimisticTally({ track, policy, state, end, verified, settled, 
       <dt>Tally status</dt><dd>{optimisticStatus(state, policy, currentBlock)}</dd>
       <dt>Assertion bond / challenge bond</dt><dd>{bondUnits(policy.assertionBond)} / {bondUnits(policy.challengeBond)}</dd>
       {!native && <><dt>Bond token</dt><dd><code>{policy.collateral}</code></dd></>}
+      <dt>Dispute treasury</dt><dd><code>{policy.treasury}</code></dd>
       <dt>Review / response periods</dt><dd>{String(policy.reviewBlocks)} / {String(policy.responseBlocks)} blocks</dd>
       <dt>Track recovery block</dt><dd>{String(policy.recoveryBlock)}</dd>
       {claim && <>
         <dt>Assertion ID</dt><dd><code>{claim.id}</code></dd>
         <dt>Asserter</dt><dd><code>{claim.asserter}</code></dd>
+        <dt>Assertion reviewer</dt><dd><code>{claim.assertionReviewer}</code></dd>
         <dt>Evidence location</dt><dd><code>{claim.evidence}</code></dd>
         <dt>Last challenge block</dt><dd>{String(claim.reviewEnd)}</dd>
         {claim.challenger !== zeroAddress && <><dt>Challenger</dt><dd><code>{claim.challenger}</code></dd>
+          <dt>Challenge reviewer</dt><dd><code>{claim.challengeReviewer}</code></dd>
           <dt>Last response block</dt><dd>{String(claim.responseEnd)}</dd></>}
       </>}
     </dl>
