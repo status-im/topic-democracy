@@ -25,11 +25,11 @@ abstract contract DelegatedCall {
             (bool success, bytes memory returnData) = _target.delegatecall(msg.data);
             if(success){
                 assembly {
-                    return(add(returnData, 0x20), returnData) 
+                    return(add(returnData, 0x20), mload(returnData))
                 }
             } else {
                 assembly {
-                    revert(add(returnData, 0x20), returnData) 
+                    revert(add(returnData, 0x20), mload(returnData))
                 }
             }
 

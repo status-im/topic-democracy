@@ -115,6 +115,13 @@ contract DelegationTest is Test {
         assertEq(address(clone), predicted);
         DelegationBase child = DelegationBase(address(clone));
         assertEq(child.delegatedTo(address(0)), bob);
+        (bool readOk, bytes memory raw) = address(child).staticcall(abi.encodeCall(child.delegatedTo, (address(0))));
+        assertTrue(readOk);
+        assertEq(raw, abi.encode(bob));
+        vm.prank(carol);
+        (bool writeOk, bytes memory reason) = address(child).call(abi.encodeCall(child.setDefaultDelegate, (alice)));
+        assertFalse(writeOk);
+        assertEq(reason, abi.encodeWithSignature("Error(string)", "Unauthorized"));
         vm.prank(carol);
         vm.expectRevert("Unauthorized");
         child.setDefaultDelegate(alice);
