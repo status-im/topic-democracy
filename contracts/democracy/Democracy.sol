@@ -6,6 +6,7 @@ import {IDelegation} from "./delegation/IDelegation.sol";
 import {DelegationFactory} from "./delegation/DelegationFactory.sol";
 import {IProposal} from "./proposal/IProposal.sol";
 import {ProposalFactory} from "./proposal/ProposalFactory.sol";
+import {Proposal} from "./proposal/Proposal.sol";
 import {WeightRequirements} from "./WeightRequirements.sol";
 import {ProposalBond} from "./ProposalBond.sol";
 import {ERC20Token} from "../token/ERC20Token.sol";
@@ -61,6 +62,16 @@ abstract contract DemocracyCore {
     bool private needsSnapshotSupply;
     bool private needsTokenBonds;
     ERC20Token private configuredBondAsset;
+
+    struct FactoryPolicy {
+        ProposalFactory factory;
+        IProposal.QuorumType quorum;
+        uint256 topicCount;
+    }
+
+    // Check each active factory/quorum combination once on source rotation, even when many topics share it.
+    FactoryPolicy[] private factoryPolicies;
+    mapping(ProposalFactory => mapping(IProposal.QuorumType => uint256)) private policyIndexPlusOne;
 
     modifier selfOnly {
         require(msg.sender == address(this), "Unauthorized");
@@ -274,6 +285,7 @@ abstract contract DemocracyCore {
         Topic memory parentTopic = topics[_parentTopic];
         require(address(parentTopic.approveDelegation) != address(0), "Invalid parent topic");
         _registerWeightRequirements(_stakeValue, quorum);
+        _registerFactory(_proposalFactory, quorum);
 
         topics[topicId] = Topic(
             _parentTopic,
@@ -321,18 +333,72 @@ abstract contract DemocracyCore {
     }
 
     function setProposalFactory(bytes32 topicId, ProposalFactory _proposalFactory) external selfOnly {
-        require(address(_proposalFactory) != address(0), "Bad call");
-        topics[topicId].proposalFactory = _proposalFactory;
+        _replaceFactory(topicId, _proposalFactory);
+        _checkFactory(_proposalFactory, token, topics[topicId].quorum);
     }
 
     function setToken(MiniMeToken _token) external selfOnly {
+        _setToken(_token);
+    }
+
+    /// @notice Rotate the voting source and replace incompatible topic factories in one governance action.
+    function setTokenAndProposalFactories(
+        MiniMeToken nextToken, bytes32[] calldata topicIds, ProposalFactory[] calldata replacements
+    ) external selfOnly {
+        require(topicIds.length == replacements.length, "Factory count mismatch");
+        for (uint256 i; i < topicIds.length; ++i) _replaceFactory(topicIds[i], replacements[i]);
+        _setToken(nextToken);
+    }
+
+    function _setToken(MiniMeToken _token) private {
         require(address(_token) != address(0), "Bad call");
         _token.balanceOfAt(address(this), block.number);
         if (needsSnapshotSupply) WeightRequirements.requireSupply(_token);
         if (needsTokenBonds && address(configuredBondAsset) == address(0)) {
             WeightRequirements.requireTokenBond(ERC20Token(address(_token)));
         }
+        for (uint256 i; i < factoryPolicies.length; ++i) {
+            FactoryPolicy storage policy = factoryPolicies[i];
+            _checkFactory(policy.factory, _token, policy.quorum);
+        }
         token = _token;
+    }
+
+    function _checkFactory(ProposalFactory factory, MiniMeToken source, IProposal.QuorumType quorum) private view {
+        require(Proposal(address(factory.base())).validateSource(source, quorum), "Incompatible proposal factory");
+    }
+
+    function _registerFactory(ProposalFactory factory, IProposal.QuorumType quorum) internal {
+        _checkFactory(factory, token, quorum);
+        _retainFactory(factory, quorum);
+    }
+
+    function _retainFactory(ProposalFactory factory, IProposal.QuorumType quorum) private {
+        uint256 index = policyIndexPlusOne[factory][quorum];
+        if (index == 0) {
+            factoryPolicies.push(FactoryPolicy(factory, quorum, 1));
+            policyIndexPlusOne[factory][quorum] = factoryPolicies.length;
+        } else {
+            ++factoryPolicies[index - 1].topicCount;
+        }
+    }
+
+    function _replaceFactory(bytes32 topicId, ProposalFactory replacement) private {
+        Topic storage topic = topics[topicId];
+        require(address(topic.approveDelegation) != address(0), "Invalid topic");
+        ProposalFactory previous = topic.proposalFactory;
+        if (address(previous) == address(replacement)) return;
+        IProposal.QuorumType quorum = topic.quorum;
+        uint256 index = policyIndexPlusOne[previous][quorum] - 1;
+        if (--factoryPolicies[index].topicCount == 0) {
+            FactoryPolicy storage last = factoryPolicies[factoryPolicies.length - 1];
+            factoryPolicies[index] = last;
+            policyIndexPlusOne[last.factory][last.quorum] = index + 1;
+            factoryPolicies.pop();
+            delete policyIndexPlusOne[previous][quorum];
+        }
+        _retainFactory(replacement, quorum);
+        topic.proposalFactory = replacement;
     }
 
     function _registerWeightRequirements(uint256 stake, IProposal.QuorumType quorum) internal {
@@ -390,6 +456,8 @@ contract Democracy is DemocracyCore {
         token = _token;
         delegationFactory = _delegationFactory;
         _registerWeightRequirements(_stakeValue, _quorumType);
+        _token.balanceOfAt(address(this), block.number);
+        _registerFactory(_proposalFactory, _quorumType);
 
         topics[bytes32(0)] = Topic(
             bytes32(0),
