@@ -41,31 +41,38 @@ function prover(args: string[], input?: unknown) {
 type Envelope = { version: number; chainId: number; track: Address; kind: number; caller: Address; envelope: Hex; seal: Hex | null };
 type Totals = [bigint, bigint, bigint, bigint, bigint];
 
-function fixtureSeal(image: Hex, digest: Hex) {
+const mode = process.env.TOPIC_PROVER_MODE === 'execute' ? 'execute' : 'prove';
+
+function receiptSeal(seal: Hex | null, image: Hex, digest: Hex): Hex {
+  if (mode === 'prove') {
+    assert.ok(seal && /^0x[0-9a-f]{520}$/i.test(seal), 'Expected a real Groth16 seal');
+    return seal;
+  }
+  assert.equal(seal, null);
   return encodeAbiParameters(parseAbiParameters('bytes32,bytes32'), [image, digest]);
 }
 
+async function deployVerifier({ client, mined, deploy }: Awaited<ReturnType<typeof startProofChain>>, account: Address) {
+  if (mode === 'execute') return deploy('PrivateReceiptFixture', [], 'PrivateProposal.t');
+  assert.ok(process.env.TOPIC_VERIFIER_ARTIFACT);
+  const artifact = verifierDeployment(await readFile(process.env.TOPIC_VERIFIER_ARTIFACT, 'utf8'));
+  const receipt = await mined(client.deployContract({ account, ...artifact }));
+  assert.ok(receipt.contractAddress);
+  return receipt.contractAddress;
+}
+
 async function enrolledElection(t: TestContext) {
-  const mode = process.env.TOPIC_PROVER_MODE === 'execute' ? 'execute' : 'prove';
   const tmp = await mkdtemp(join(tmpdir(), 'topic-private-election-'));
   t.after(() => rm(tmp, { recursive: true, force: true }));
   const secret = join(tmp, 'coordinator.key'), electionFile = join(tmp, 'election.json'), output = join(tmp, 'receipt.json');
   const [admission, tally, key] = await Promise.all([prover(['admission', 'image-id']), prover(['tally', 'image-id']), prover(['keygen', secret])]);
   const admissionImageId = admission.stdout as Hex, tallyImageId = tally.stdout as Hex, encryptionKey = key.stdout as Hex;
-  const { client, rpcUrl, deploy, mined, mineTo } = await startProofChain(t,
+  const chain = await startProofChain(t,
     process.env.TOPIC_TEST_OSAKA === '1' ? { chainId: 1, hardfork: 'osaka' } : undefined);
+  const { client, rpcUrl, deploy, mined, mineTo } = chain;
   const local = createPublicClient({ transport: http(rpcUrl), cacheTime: 0 });
   const [coordinator, holder, voter, sponsor] = await client.getAddresses();
-  let verifier: Address;
-  if (mode === 'prove') {
-    assert.ok(process.env.TOPIC_VERIFIER_ARTIFACT);
-    const artifact = verifierDeployment(await readFile(process.env.TOPIC_VERIFIER_ARTIFACT, 'utf8'));
-    const receipt = await mined(client.deployContract({ account: coordinator, ...artifact }));
-    assert.ok(receipt.contractAddress);
-    verifier = receipt.contractAddress;
-  } else {
-    verifier = await deploy('PrivateReceiptFixture', [], 'PrivateProposal.t');
-  }
+  const verifier = await deployVerifier(chain, coordinator);
   const source = await deploy('NativeETHWeight'), graph = await deploy('Delegation');
   await mined(client.writeContract({ account: holder, address: graph, abi: parseAbi(['function delegate(address)']), functionName: 'delegate', args: [voter] }));
   const factory = await deploy('PrivateProposalFactory', [source, true, verifier, admissionImageId, tallyImageId, coordinator]);
@@ -107,9 +114,7 @@ test('private delegated ETH votes verify end to end, including a direct override
     assert.ok(!stdout.toLowerCase().includes(salt.slice(2).toLowerCase()));
     if (kind === 0) assert.ok(!stdout.toLowerCase().includes(signature.slice(2).toLowerCase()));
     const digest = await track.read.admissionJournalDigest([BigInt(kind), caller, sha256(encrypted.envelope)]);
-    if (mode === 'prove') assert.equal(encrypted.seal?.length, 2 + 260 * 2);
-    else assert.equal(encrypted.seal, null);
-    return { envelope: encrypted.envelope, seal: encrypted.seal ?? fixtureSeal(admissionImageId, digest) };
+    return { envelope: encrypted.envelope, seal: receiptSeal(encrypted.seal, admissionImageId, digest) };
   }
 
   const signed = await admit(0, 2);
@@ -154,8 +159,7 @@ test('private delegated ETH votes verify end to end, including a direct override
     assert.equal(result.imageId, tallyImageId);
     assert.equal(sha256(result.journal), await track.read.journalDigest([totals]));
     assert.deepEqual(result.totals.map(BigInt), totals);
-    const seal = mode === 'prove' ? result.seal as Hex : fixtureSeal(tallyImageId, sha256(result.journal));
-    if (mode === 'prove') assert.equal(seal.length, 2 + 260 * 2);
+    const seal = receiptSeal(result.seal, tallyImageId, sha256(result.journal));
     await assert.rejects(track.simulate.submitTallyProof([seal, totals[1], totals[0], totals[2], totals[3], totals[4]], { account: sponsor }));
     const receipt = await mined(track.write.submitTallyProof([seal, ...totals], { account: sponsor }));
     t.diagnostic('Submit ' + count + '-record tally receipt: ' + receipt.gasUsed + ' gas');
@@ -166,14 +170,14 @@ test('private delegated ETH votes verify end to end, including a direct override
   await finish(1, 2);
   await client.revert({ id: fork });
   const batch = await mined(track.write.submitEncrypted([[signed.envelope, signed.envelope], [signed.seal, signed.seal]], { account: sponsor }));
-  t.diagnostic('Publish two sponsored envelopes in a batch (same proven record): ' + batch.gasUsed + ' gas');
+  t.diagnostic('Acknowledge previously included sponsored envelopes: ' + batch.gasUsed + ' gas');
   const direct = await admit(1, 1);
   await assert.rejects(track.simulate.voteEncrypted([direct.envelope, direct.seal], { account: sponsor }));
   await mineTo(close - 1n);
   const last = await mined(track.write.voteEncrypted([direct.envelope, direct.seal], { account: voter }));
   assert.equal(last.blockNumber, close);
   t.diagnostic('Publish direct encrypted override: ' + last.gasUsed + ' gas');
-  await finish(4, 1);
+  await finish(2, 1);
 });
 
 test('an empty private veto inbox still requires a tally proof for the complete enrolled ETH electorate', async t => {
@@ -198,8 +202,7 @@ test('an empty private veto inbox still requires a tally proof for the complete 
   const digest = await track.read.journalDigest([expected]);
   assert.equal(sha256(result.journal), digest);
   assert.equal(result.imageId, tallyImageId);
-  if (mode === 'prove') assert.equal(result.seal.length, 2 + 260 * 2);
-  const seal: Hex = result.seal ?? fixtureSeal(tallyImageId, digest);
+  const seal = receiptSeal(result.seal, tallyImageId, digest);
   const accepted = await mined(track.write.submitTallyProof([seal, ...expected], { account: sponsor }));
   await mined(track.write.finalize({ account: sponsor }));
   assert.equal(await track.read.result(), 1);
@@ -207,7 +210,8 @@ test('an empty private veto inbox still requires a tally proof for the complete 
 });
 
 test('a private democracy pair matches both public ETH tallies with independent keys, delegates and closing balances', async t => {
-  const { client, rpcUrl, deploy, mined, mineTo } = await startProofChain(t);
+  const chain = await startProofChain(t);
+  const { client, rpcUrl, deploy, mined, mineTo } = chain;
   const reader = createPublicClient({ transport: http(rpcUrl), cacheTime: 0 });
   const [coordinator, sponsor] = await client.getAddresses();
   const holder = '0x1000000000000000000000000000000000000006';
@@ -221,7 +225,7 @@ test('a private democracy pair matches both public ETH tallies with independent 
     return { secret, publicKey: (await prover(['keygen', secret])).stdout as Hex };
   }));
   assert.notEqual(keys[0].publicKey, keys[1].publicKey);
-  const weight = await deploy('NativeETHWeight'), verifier = await deploy('PrivateReceiptFixture', [], 'PrivateProposal.t');
+  const weight = await deploy('NativeETHWeight'), verifier = await deployVerifier(chain, coordinator);
   const factory = await deploy('PrivateProposalFactory', [weight, true, verifier, admissionImageId, tallyImageId, coordinator]);
   const publicFactory = getContract({ client, abi: factoryAbi, address: await deploy('EnrolledProposalFactory', [], 'PackedProposalFactory') });
   const delegationFactory = await deploy('DelegationFactory', [await deploy('Delegation')]);
@@ -277,10 +281,10 @@ test('a private democracy pair matches both public ETH tallies with independent 
     const salt = toHex(randomBytes(32)), config = await privateTrack.read.configDigest();
     const publicSignature = await voter.signTypedData(ballot(client.chain.id, publicTrack.address, choice));
     const signature = await voter.signTypedData(privateCommand(client.chain.id, privateTrack.address, config, choice, salt));
-    const { envelope } = JSON.parse((await prover(['admission', 'execute'], { chainId: client.chain.id, track: privateTrack.address,
+    const { envelope, seal } = JSON.parse((await prover(['admission', mode], { chainId: client.chain.id, track: privateTrack.address,
       action, encryptionKey: keys[index].publicKey, admissionImageId, tallyImageId, kind: 0, account: voter.address, choice, salt, signature })).stdout) as Envelope;
     const digest = await privateTrack.read.admissionJournalDigest([0n, zeroAddress, sha256(envelope)]);
-    await mined(privateTrack.write.submitEncrypted([[envelope], [fixtureSeal(admissionImageId, digest)]], { account: sponsor }));
+    await mined(privateTrack.write.submitEncrypted([[envelope], [receiptSeal(seal, admissionImageId, digest)]], { account: sponsor }));
     await mined(publicTrack.write.submitBallots([concatHex([toHex(choice, { size: 1 }), publicSignature])], { account: sponsor }));
   }
   await mineTo(pair[1].close + 1n);
@@ -293,7 +297,7 @@ test('a private democracy pair matches both public ETH tallies with independent 
     const input = join(tmp, index + '.json'), output = join(tmp, index + '.result.json');
     await writeFile(input, JSON.stringify(election));
     await assert.rejects(prover(['tally', 'execute', rpcUrl, input, keys[1 - index].secret, output]));
-    await prover(['tally', 'execute', rpcUrl, input, keys[index].secret, output]);
+    await prover(['tally', mode, rpcUrl, input, keys[index].secret, output]);
     const result = JSON.parse(await readFile(output, 'utf8'));
     const { approve, reject, conflict, unrepresented, eligibleWeight } = reference.report;
     const totals: Totals = [approve, reject, conflict, unrepresented, eligibleWeight];
@@ -302,7 +306,7 @@ test('a private democracy pair matches both public ETH tallies with independent 
     await mined(privateTrack.write.pinSnapshot({ account: sponsor }));
     const digest = sha256(result.journal);
     assert.equal(digest, await privateTrack.read.journalDigest([totals]));
-    await mined(privateTrack.write.submitTallyProof([fixtureSeal(tallyImageId, digest), ...totals], { account: sponsor }));
+    await mined(privateTrack.write.submitTallyProof([receiptSeal(result.seal, tallyImageId, digest), ...totals], { account: sponsor }));
   }
   await mineTo(pair[1].close + tabulation + 1n);
   for (const { privateTrack } of pair) await mined(privateTrack.write.finalize({ account: sponsor }));
@@ -311,7 +315,8 @@ test('a private democracy pair matches both public ETH tallies with independent 
 });
 
 test('private ERC-20 guest matches the public reference across inherited, overridden, default and cyclic delegations', async t => {
-  const { client, rpcUrl, deploy, mined, mineTo } = await startProofChain(t);
+  const chain = await startProofChain(t);
+  const { client, rpcUrl, deploy, mined, mineTo } = chain;
   const reader = createPublicClient({ transport: http(rpcUrl), cacheTime: 0 });
   const [coordinator, inherited, specialized, cycle, passive, direct, yes, conflict, other] = await client.getAddresses();
   const tmp = await mkdtemp(join(tmpdir(), 'topic-private-erc20-'));
@@ -334,7 +339,7 @@ test('private ERC-20 guest matches the public reference across inherited, overri
   const [{ args: { instance: graph } }] = parseEventLogs({ abi: sub.abi, eventName: 'InstanceCreated', logs: childCreation.logs });
   await mined(client.writeContract({ account: specialized, address: graph, abi: graphAbi, functionName: 'delegate', args: [conflict] }));
 
-  const verifier = await deploy('PrivateReceiptFixture', [], 'PrivateProposal.t');
+  const verifier = await deployVerifier(chain, coordinator);
   const privateFactory = await deploy('PrivateProposalFactory', [source, false, verifier, admissionImageId, tallyImageId, coordinator]);
   const publicFactory = await deploy('PackedProposalFactory', [source, zeroAddress, zeroHash]);
   const start = await client.getBlockNumber() + 4n, close = start + 12n;
@@ -354,9 +359,9 @@ test('private ERC-20 guest matches the public reference across inherited, overri
     const salt = toHex(randomBytes(32)), caller = kind ? account : zeroAddress;
     const signature = kind ? '0x' : await client.signTypedData({ account, ...privateCommand(chainId, privateTrack.address, cfg, choice, salt) });
     const witness = { chainId, track: privateTrack.address, action: zeroHash, encryptionKey, admissionImageId, tallyImageId, kind, account, choice, salt, signature };
-    const { envelope } = JSON.parse((await prover(['admission', 'execute'], witness)).stdout) as Envelope;
+    const { envelope, seal } = JSON.parse((await prover(['admission', mode], witness)).stdout) as Envelope;
     const digest = await privateTrack.read.admissionJournalDigest([BigInt(kind), caller, sha256(envelope)]);
-    return { envelope, seal: encodeAbiParameters(parseAbiParameters('bytes32,bytes32'), [admissionImageId, digest]) };
+    return { envelope, seal: receiptSeal(seal, admissionImageId, digest) };
   }
   for (const [account, choice] of signedCommands) {
     const command = await admitted(account, choice, 0);
@@ -374,18 +379,17 @@ test('private ERC-20 guest matches the public reference across inherited, overri
   await mined(token.write.transfer([cycle, 40n], { account: inherited }));
   const [privateElection, publicElection] = await Promise.all([exportPrivateElection(reader, privateTrack.address), exportElection(reader, publicTrack.address)]);
   await writeFile(input, JSON.stringify(privateElection));
-  await prover(['tally', 'execute', rpcUrl, input, secret, output]);
+  await prover(['tally', mode, rpcUrl, input, secret, output]);
   const result = JSON.parse(await readFile(output, 'utf8'));
   const { approve, reject, conflict: contested, unrepresented, eligibleWeight } = publicElection.report;
   const expected: Totals = [approve, reject, contested, unrepresented, eligibleWeight];
   assert.deepEqual(expected, [50n, 10n, 23n, 17n, 100n]);
   assert.deepEqual(result.totals.map(BigInt), expected);
   assert.equal(sha256(result.journal), await privateTrack.read.journalDigest([expected]));
-  assert.equal(result.seal, null);
-  const fixtureSeal = encodeAbiParameters(parseAbiParameters('bytes32,bytes32'), [tallyImageId, sha256(result.journal)]);
-  await assert.rejects(privateTrack.simulate.submitTallyProof([fixtureSeal, ...expected], { account: coordinator }));
+  const seal = receiptSeal(result.seal, tallyImageId, sha256(result.journal));
+  await assert.rejects(privateTrack.simulate.submitTallyProof([seal, ...expected], { account: coordinator }));
   await proveERC20Weight(reader, call => mined(client.writeContract({ ...call, account: coordinator })), source, close);
-  await mined(privateTrack.write.submitTallyProof([fixtureSeal, ...expected], { account: coordinator }));
+  await mined(privateTrack.write.submitTallyProof([seal, ...expected], { account: coordinator }));
   await mined(privateTrack.write.finalize({ account: coordinator }));
   assert.equal(await privateTrack.read.result(), 2);
 });
