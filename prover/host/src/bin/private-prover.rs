@@ -25,27 +25,33 @@ fn random_seed() -> Result<[u8; 32]> {
     Ok(seed)
 }
 
-fn keygen(path: &str) -> Result<()> {
-    let (secret, public) = keypair(random_seed()?);
+#[cfg(unix)]
+fn new_key_file(path: &str) -> Result<fs::File> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
+    let file = options
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
         .open(path)
         .context("create a new coordinator key file")?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if file.metadata()?.permissions().mode() & 0o077 != 0 {
-            drop(file);
-            fs::remove_file(path)?;
-            bail!("choose a key directory that supports owner-only permissions, such as your WSL home");
-        }
+    if file.metadata()?.permissions().mode() & 0o077 != 0 {
+        drop(file);
+        fs::remove_file(path)?;
+        bail!("choose a key directory that supports owner-only permissions, such as your WSL home");
     }
+    Ok(file)
+}
+
+#[cfg(windows)]
+#[path = "../windows_key_file.rs"]
+mod windows_key_file;
+#[cfg(windows)]
+use windows_key_file::new_key_file;
+
+fn keygen(path: &str) -> Result<()> {
+    let (secret, public) = keypair(random_seed()?);
+    let mut file = new_key_file(path)?;
     writeln!(file, "{secret:#x}")?;
     file.sync_all()?;
     println!("{public:#x}");

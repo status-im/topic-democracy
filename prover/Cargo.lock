@@ -6114,6 +6114,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "topic-tally",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
