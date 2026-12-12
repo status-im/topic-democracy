@@ -8,11 +8,12 @@ import {
 import TopicDemocracy from '../../app/TopicDemocracy.jsx';
 import { abi } from '../../out/Delegation.sol/Delegation.json';
 import { abi as factoryAbi } from '../../out/DelegationFactory.sol/DelegationFactory.json';
-import { methodIdentifiers } from '../../out/IDelegation.sol/IDefaultChain.json';
+import { methodIdentifiers as defaultChain } from '../../out/IDelegation.sol/IDefaultChain.json';
+import { methodIdentifiers as delegationLevels } from '../../out/IDelegation.sol/IDelegationLevels.json';
 
 const [alice, bob, dana, parent, child, factory] = '123456'.split('').map(c => '0x' + c.repeat(40));
 const hash = '0x' + 'a'.repeat(64);
-const defaultChainId = toHex(
+const interfaceId = methodIdentifiers => toHex(
   Object.values(methodIdentifiers).reduce((id, hex) => id ^ BigInt('0x' + hex), 0n), { size: 4 },
 );
 const previewId = toFunctionSelector('delegatedToAfterReset(address)');
@@ -26,6 +27,7 @@ function wallet() {
     accounts: [alice],
     network: '0x7a69',
     blockNumber: '0xa',
+    blockHash: number => toHex(BigInt(number), { size: 32 }),
     estimate: vi.fn(() => '0x10000'),
     send: vi.fn(() => hash),
     read: vi.fn((to, method, who) => who),
@@ -43,6 +45,10 @@ function wallet() {
       case 'eth_requestAccounts': return provider.accounts = [alice];
       case 'eth_chainId': return provider.network;
       case 'eth_blockNumber': return provider.blockNumber;
+      case 'eth_getBlockByNumber': {
+        const number = tx === 'latest' ? provider.blockNumber : tx;
+        return { number, hash: provider.blockHash(number) };
+      }
       case 'eth_getCode': return tx === factory || provider.ens ? '0x6000' : '0x';
       case 'eth_estimateGas': return provider.estimate(tx);
       case 'eth_sendTransaction': return provider.send(tx);
@@ -164,9 +170,41 @@ it('keeps a reset preview on one block when the default changes between hops', a
   for (const [{ params }] of calls) expect(params[1]).toBe('0xb');
 });
 
-it('allows a reset without guessing the next delegate when only the default chain is supported', async () => {
+it('blocks a reset if a reorganization replaces the preview block between hops', async () => {
   const provider = wallet();
-  provider.supportsInterface.mockImplementation(id => id === '0x01ffc9a7' || id === defaultChainId);
+  window.history.replaceState(null, '', '#/' + child);
+  render(<TopicDemocracy />);
+  expect(await chain('Delegate chain')).toEqual([alice]);
+
+  const original = provider.blockHash(provider.blockNumber);
+  provider.read.mockImplementation((_to, method, who) => {
+    const replaced = provider.blockHash(provider.blockNumber) !== original;
+    if (method === 'delegatedToAfterReset') {
+      provider.blockHash = () => '0x' + 'b'.repeat(64);
+      return replaced ? dana : bob;
+    }
+    return replaced && who === bob ? dana : who;
+  });
+  change('Delegate', zeroAddress);
+  expect((await screen.findByRole('alert')).textContent).toMatch(/reorganized/i);
+  expect(screen.queryByRole('list', { name: 'Preview' })).toBeNull();
+  const submit = screen.getByText('Set delegate');
+  expect(submit.disabled).toBe(true);
+  fireEvent.click(submit);
+  expect(provider.send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry preview' }));
+  expect(await chain('Preview')).toEqual([alice, dana]);
+  await waitFor(() => expect(submit.disabled).toBe(false));
+});
+
+it.each([
+  ['ERC-165', '0x01ffc9a7'],
+  ['IDefaultChain', interfaceId(defaultChain)],
+  ['IDelegationLevels', interfaceId(delegationLevels)],
+])('allows a reset without guessing the next delegate when only %s is supported', async (_name, id) => {
+  const provider = wallet();
+  provider.supportsInterface.mockImplementation(probe => probe === '0x01ffc9a7' || probe === id);
+  provider.read.mockImplementation((_to, method, who) => method === 'parentDelegation' ? parent : who);
   window.history.replaceState(null, '', '#/' + child);
   render(<TopicDemocracy />);
   expect(await chain('Delegate chain')).toEqual([alice]);

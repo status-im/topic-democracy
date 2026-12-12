@@ -104,7 +104,7 @@ Without a signed root, counting ends after the first period. In both cases, `tab
 
 #### Delegations
 
-Your nearest personal choice takes precedence, including a choice inherited from a parent. Set your delegate to yourself to end the chain, or to zero to clear your local choice. Address zero starts the default chain, which visits distinct defaults from the root down to the selected topic. Each default delegate can also make a personal choice. Approval and veto have separate delegation networks.
+Your nearest personal choice takes precedence, including a choice inherited from a parent. Set your delegate to yourself to end the chain, or to zero to clear your choice on the selected contract. Every topic that reuses that contract shares the change. Address zero starts the default chain, which visits distinct defaults from the root down to the selected topic. Each default delegate can also make a personal choice. Approval and veto have separate delegation networks.
 
 At tabulation, cached and uncached lookups use the delegation as of the final voting block. They select the first delegate with a recorded vote. If a chain repeats without reaching one, the lookup reverts with `No delegate voted` and the balance stays uncounted.
 

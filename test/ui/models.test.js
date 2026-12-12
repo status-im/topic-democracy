@@ -11,7 +11,8 @@ const [alice, bob, dana, parent, child, factory] = ['a', 'b', 'd', '1', '2', '3'
   .map(digit => '0x' + digit.repeat(40))
 
 describe('DelegationModel', () => {
-  const modelFor = (readContract, request = async () => '0xa') =>
+  const block = number => ({ number: toHex(number), hash: toHex(number, { size: 32 }) })
+  const modelFor = (readContract, request = async () => block(10n)) =>
     new DelegationModel(child, { client: { readContract, request } })
 
   it('normalizes a missing parent, decodes the factory event and uses the child as a parent', async () => {
@@ -69,12 +70,29 @@ describe('DelegationModel', () => {
       if (address === replacement) return blockNumber === 11n ? dana : alice
       return args[0]
     })
-    const model = modelFor(readContract, async () => toHex(head))
+    const model = modelFor(readContract, async ({ params: [at] }) => block(at === 'latest' ? head : BigInt(at)))
     expect(await model.delegationOf(alice, zeroAddress)).toEqual([alice, bob])
     for (const [call] of readContract.mock.calls) expect(call.blockNumber).toBe(10n)
     readContract.mockClear()
     expect(await model.delegationOf(alice, zeroAddress)).toEqual([alice, dana])
     for (const [call] of readContract.mock.calls) expect(call.blockNumber).toBe(11n)
+  })
+
+  it('rejects a reset without a preview if the block changed during interface detection', async () => {
+    const request = vi.fn().mockResolvedValueOnce(block(10n))
+      .mockResolvedValueOnce({ ...block(10n), hash: block(11n).hash })
+    const model = modelFor(async () => true, request)
+    await expect(model.delegationOf(alice, zeroAddress)).rejects.toThrow(/reorganized/i)
+    expect(request.mock.calls.map(([call]) => call.params)).toEqual([['latest', false], ['0xa', false]])
+  })
+
+  it('propagates a failed block lookup but does not need a block for self-delegation', async () => {
+    const failure = new Error('RPC unavailable')
+    const request = vi.fn().mockRejectedValue(failure)
+    const model = modelFor(vi.fn(), request)
+    expect(await model.delegationOf(alice, alice)).toEqual([alice])
+    expect(request).not.toHaveBeenCalled()
+    await expect(model.delegationOf(alice, zeroAddress)).rejects.toBe(failure)
   })
 
   it('allows resetting a plain delegation without a parent getter or preview', async () => {
