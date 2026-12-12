@@ -28,6 +28,7 @@ export class RelayStore {
         PRAGMA busy_timeout = 5000;
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = FULL;
+        PRAGMA foreign_keys = ON;
         CREATE TABLE IF NOT EXISTS binding (
           singleton INTEGER PRIMARY KEY CHECK(singleton = 1), chain_id INTEGER NOT NULL, signer TEXT NOT NULL
         );
@@ -74,11 +75,19 @@ export class RelayStore {
         );
         CREATE INDEX IF NOT EXISTS observed_heights ON observed_blocks(chain_id, height);
         CREATE INDEX IF NOT EXISTS observed_revisions ON observed_blocks(chain_id, revision);
+        CREATE TABLE IF NOT EXISTS ballot_expiries (
+          id TEXT PRIMARY KEY, revision INTEGER NOT NULL REFERENCES observed_blocks(revision) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS expiry_blocks ON ballot_expiries(revision);
         INSERT INTO observed_blocks (chain_id,height,block_hash)
           SELECT DISTINCT chain_id,height,block_hash FROM inclusions i WHERE height IS NOT NULL AND
           NOT EXISTS (SELECT 1 FROM observed_blocks b WHERE b.chain_id=i.chain_id AND b.block_hash=i.block_hash);
         CREATE TRIGGER IF NOT EXISTS count_reopened AFTER UPDATE OF state ON ballots
         WHEN old.state IN ('confirmed','failed') AND new.state = 'submitted' BEGIN
+          UPDATE track_usage SET outstanding=outstanding+1 WHERE chain_id=new.chain_id AND track=new.track;
+        END;
+        CREATE TRIGGER IF NOT EXISTS count_requeued AFTER UPDATE OF state ON ballots
+        WHEN old.state = 'expired' AND new.state = 'queued' BEGIN
           UPDATE track_usage SET outstanding=outstanding+1 WHERE chain_id=new.chain_id AND track=new.track;
         END;
       `);
@@ -238,8 +247,14 @@ export class RelayStore {
     });
   }
 
-  reopenAnchor(chainId: number, blockHash: Hex) {
+  reopenAnchor(chainId: number, blockHash: Hex, tracks: readonly Address[]) {
     this.write(() => {
+      // Expired ballots have no sponsor transaction. Restore only the rows that
+      // expired on this fork, before deleting the shared block observation.
+      const restored = this.db.prepare(`UPDATE ballots SET state='queued' WHERE state='expired' AND id IN (
+        SELECT e.id FROM ballot_expiries e JOIN observed_blocks b ON b.revision=e.revision
+        WHERE b.chain_id=? AND b.block_hash=?)`).run(chainId, blockHash);
+      if (restored.changes) this.failQueuedOutside(chainId, tracks);
       this.db.prepare(`UPDATE ballots SET state='submitted',batch=NULL,error=NULL WHERE state IN ('confirmed','failed') AND
         tx_hash IN (SELECT hash FROM inclusions WHERE chain_id=? AND block_hash=?)`).run(chainId, blockHash);
       const changed = this.db.prepare('UPDATE inclusions SET height=NULL,block_hash=NULL WHERE chain_id=? AND block_hash=?')
@@ -270,9 +285,18 @@ export class RelayStore {
     });
   }
 
-  expire(chainId: number, track: Address) {
-    this.db.prepare("UPDATE ballots SET state = 'expired' WHERE chain_id = ? AND track = ? AND state = 'queued'")
-      .run(chainId, getAddress(track));
+  expire(chainId: number, track: Address, block: { number: bigint; hash: Hex }) {
+    const address = getAddress(track);
+    this.write(() => {
+      if (!this.next(chainId, address, 1).length) return;
+      this.db.prepare(`INSERT INTO observed_blocks (chain_id,height,block_hash) VALUES (?,?,?)
+        ON CONFLICT(chain_id,block_hash) DO NOTHING`).run(chainId, block.number, block.hash);
+      this.db.prepare(`INSERT INTO ballot_expiries (id, revision)
+        SELECT id, revision FROM ballots JOIN observed_blocks USING (chain_id)
+        WHERE chain_id=? AND track=? AND state='queued' AND block_hash=?`).run(chainId, address, block.hash);
+      this.db.prepare("UPDATE ballots SET state='expired' WHERE chain_id=? AND track=? AND state='queued'")
+        .run(chainId, address);
+    });
   }
 
   trackHeight(chainId: number, track: Address) {

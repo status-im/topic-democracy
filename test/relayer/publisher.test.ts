@@ -121,6 +121,75 @@ test('restores exact signed transaction after crash and reorg, confirming canoni
   assert.equal(await contract.read.batchCount(), 2n);
 });
 
+for (const legacy of [false, true]) test(`a reorg restores expired ballots after restart ${legacy ? 'without' : 'with'} an admission height`, async t => {
+  const { client, create, signed, settings, chainId, alice, mineTo, publishedReceipt } = await setup(t);
+  const { track, end } = await create(1n, 4n);
+  const dir = await mkdtemp(join(tmpdir(), 'democracy-expiry-'));
+  const file = join(dir, 'queue.sqlite');
+  let store = new RelayStore(file);
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  const config = { ...settings, tracks: [track], confirmations: 1 };
+  const publisher = await createPublisher(config, store);
+  await mineTo(end - 1n);
+  if (!legacy) await publisher.checkTrack(track);
+  const vote = await signed(track, alice, 2);
+  const [id] = store.enqueue(chainId, track, [vote], 1, 1).ids;
+  const snapshot = await client.snapshot();
+  await client.mine({ blocks: 1 });
+  await publisher.tick();
+  assert.equal(store.status(id)?.state, 'expired');
+  assert.equal(store.pending(chainId), undefined);
+
+  store.close();
+  store = new RelayStore(file);
+  await client.revert({ id: snapshot });
+  const restarted = await createPublisher(config, store);
+  await restarted.tick();
+  assert.equal(store.status(id)?.state, 'submitted');
+  const pending = store.pending(chainId)!;
+  assert.deepEqual(pending.ids, [id]);
+  assert.equal((await publishedReceipt(pending.hash)).blockNumber, end);
+  await restarted.tick();
+  assert.equal(store.status(id)?.state, 'confirmed');
+  assert.deepEqual(store.enqueue(chainId, track, [vote], 1, 1).ids, [id]);
+  await restarted.tick();
+  assert.equal(store.status(id)?.state, 'confirmed');
+  assert.equal(await getContract({ address: track, abi: packedAbi, client }).read.batchCount(), 1n);
+});
+
+test('a reopened voting window restores queued work without disturbing a stalled sponsor nonce', async t => {
+  const { client, create, signed, settings, chainId, alice, mineTo } = await setup(t);
+  const active = await create();
+  const { track, end } = await create(1n, 4n);
+  const store = new CrashAfterReservation(':memory:');
+  t.after(() => store.close());
+  const config = { ...settings, tracks: [active.track, track], confirmations: 2 };
+  const publisher = await createPublisher(config, store);
+  store.enqueue(chainId, active.track, [await signed(active.track, alice, 1)], 2);
+  await assert.rejects(publisher.tick(), /Simulated crash/);
+  const pending = store.pending(chainId)!;
+  const capped = await createPublisher({ ...config, maxGas: 1n }, store);
+  await mineTo(end - 1n);
+  await capped.checkTrack(track);
+  const vote = await signed(track, alice, 2);
+  const [id] = store.enqueue(chainId, track, [vote], 2, 1).ids;
+  const snapshot = await client.snapshot();
+  await client.mine({ blocks: 1 });
+  await capped.tick();
+  assert.equal(store.status(id)?.state, 'queued');
+  await client.mine({ blocks: 1 });
+  await capped.tick();
+  assert.equal(store.status(id)?.state, 'expired');
+
+  await client.revert({ id: snapshot });
+  await capped.tick();
+  assert.equal(store.status(id)?.state, 'queued');
+  await capped.checkTrack(track);
+  assert.deepEqual(store.enqueue(chainId, track, [vote], 2, 1).ids, [id]);
+  assert.deepEqual(store.next(chainId, track, 2).map(row => row.id), [id]);
+  assert.deepEqual(store.pending(chainId), pending);
+});
+
 test('reuses the mined sponsor nonce after a pending publication expires and leaves the pool', async t => {
   const { client, create, signed, settings, chainId, alice, sponsor, publishedReceipt } = await setup(t);
   const { track: short, end } = await create(1n, 4n);

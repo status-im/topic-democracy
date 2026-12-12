@@ -73,7 +73,12 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
     const code = await client.request({ method: 'eth_getCode', params: [track, toHex(block.number)] });
     if (!isHex(code)) throw Error('RPC returned invalid track code.');
     if (code !== '0x') {
-      if (seen === undefined || missing) store.noteTrackHeight(chainId, track, block.number);
+      // A legacy queue may first see the contract at the closing block. That
+      // block cannot be an admission height if a reorg reopens the last vote.
+      if (seen === undefined || missing) {
+        const end = await client.readContract({ address: track, abi: packedAbi, functionName: 'voteBlockEnd', blockNumber: block.number });
+        if (block.number < end) store.noteTrackHeight(chainId, track, block.number);
+      }
       if (missing) store.clearMissingTrack(chainId, track);
       return 'present';
     }
@@ -258,7 +263,7 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
         const anchors = store.anchors(chainId, extendsChecked ? checked!.revision : 0);
         for (const anchor of anchors) {
           const canonical = anchor.number <= block.number && (await client.getBlock({ blockNumber: anchor.number })).hash === anchor.hash;
-          if (!canonical) store.reopenAnchor(chainId, anchor.hash);
+          if (!canonical) store.reopenAnchor(chainId, anchor.hash, tracks);
         }
         const finalized = await client.getBlock({ blockTag: 'finalized' }).catch(() => undefined);
         // The reads above must describe the same canonical head before its prefix can be trusted.
@@ -282,7 +287,7 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
             if (await trackState(track, block).catch(() => 'uncertain') !== 'present') continue;
             const end = await client.readContract({ address: track, abi: packedAbi, functionName: 'voteBlockEnd',
               blockNumber: block.number }).catch(() => undefined);
-            if (end !== undefined && block.number >= end + finality) store.expire(chainId, track);
+            if (end !== undefined && block.number >= end + finality) store.expire(chainId, track, block);
           }
         }
       }
@@ -332,7 +337,7 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
         if (store.pending(chainId)) throw error;
         if (error instanceof RelayTrackError && error.code === 'closed') {
           const end = await client.readContract({ address: track, abi: packedAbi, functionName: 'voteBlockEnd', blockNumber: block.number });
-          if (block.number >= end + finality) store.expire(chainId, track);
+          if (block.number >= end + finality) store.expire(chainId, track, block);
         } else if (!(error instanceof RelayTrackError && error.code === 'not_open')) lastError = error;
       }
     }
