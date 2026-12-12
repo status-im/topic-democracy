@@ -7,13 +7,14 @@ import { useGovernance } from '../governance.tsx';
 import { address, field, hex, MetadataFields, PeriodFields, publishOrImport, readPolicy, uint, useAction, useVotingToken, WalletPrompt } from './common.tsx';
 import type { TopicProps } from './common.tsx';
 import { governance, tokenAbi } from './contracts.ts';
+import { simulateAction } from './actionSimulation.ts';
 import { useERC20Weight } from './useERC20Weight.ts';
 
 type Review = { manifest: Manifest; cid: string; topicManifest?: Manifest; topicCid: string; bond: Address; guarded: boolean;
   destination: Address; data: Hex; start?: bigint; needsAllowance: boolean; allowance: bigint; account?: Address };
 
-async function readBond(client: PublicClient, democracy: Address) {
-  const contract = { abi: governance, address: democracy };
+async function readBond(client: PublicClient, democracy: Address, blockNumber?: bigint) {
+  const contract = { abi: governance, address: democracy, blockNumber };
   try {
     return { bond: await client.readContract({ ...contract, functionName: 'bondAsset' }), guarded: true };
   } catch (e) {
@@ -76,13 +77,14 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
         [BigInt(policy.startDelay), BigInt(policy.votingDelay), BigInt(policy.tabulationDelay)], dests, sigs, digest
       ] });
     }
+    const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
     const [allowed, { bond, guarded }] = await Promise.all([
-      client.readContract({ abi: governance, address: democracy.address, functionName: 'isTopicAllowed', args: [topic.id, destination, data] }),
-      readBond(client, democracy.address)
+      client.readContract({ abi: governance, address: democracy.address, functionName: 'isTopicAllowed', args: [topic.id, destination, data], blockNumber }),
+      readBond(client, democracy.address, blockNumber)
     ]);
     if (!allowed) throw Error('This topic does not have permission to call that destination and selector.');
-    await client.call({ account: democracy.address, to: destination, data });
-    const allowance = topic.stake && account ? await client.readContract({ abi: tokenAbi, address: bond, functionName: 'allowance', args: [account, democracy.address] }) : 0n;
+    await simulateAction(client, { democracy: democracy.address, destination, data, bond, blockNumber });
+    const allowance = topic.stake && account ? await client.readContract({ abi: tokenAbi, address: bond, functionName: 'allowance', args: [account, democracy.address], blockNumber }) : 0n;
     const fixedStart = field(form, 'start');
     const start = fixedStart ? uint(fixedStart, 'voting start', 1n) : undefined;
     if (start !== undefined && start < await client.getBlockNumber() + topic.startDelay + 1n) throw Error('Choose a later voting start block.');
