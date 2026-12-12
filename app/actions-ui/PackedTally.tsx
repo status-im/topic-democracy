@@ -2,16 +2,15 @@ import { useState } from 'react';
 import { isHex, sha256, size, zeroHash } from 'viem';
 import type { Address } from 'viem';
 import { useGovernance } from '../governance.tsx';
-import { address, uint, useAction } from './common.tsx';
+import { address, uint, type ActionTask } from './common.tsx';
 import { packedAbi, publishedBatch } from './packedInbox.ts';
 
-export function PackedTally({ proposal, voting, verified, enrollment, proofEnabled, canCount }: {
-  proposal: Address; voting: boolean; verified: boolean; enrollment: boolean; proofEnabled: boolean; canCount: boolean
+export function PackedTally({ task, proposal, voting, verified, enrollment, proofEnabled, canCount }: {
+  task: ActionTask; proposal: Address; voting: boolean; verified: boolean; enrollment: boolean; proofEnabled: boolean; canCount: boolean
 }) {
   const { account, client, currentBlock, transact } = useGovernance();
   const [holder, setHolder] = useState('');
   const [batch, setBatch] = useState('0');
-  const task = useAction(account);
   const contract = { address: proposal, abi: packedAbi };
   const source = () => address(holder.trim() || account || '', 'holder', true);
   async function counted() {

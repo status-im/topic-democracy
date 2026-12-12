@@ -33,7 +33,8 @@ export function useBallotBatch() {
   const [position, setPosition] = useState('');
   const [selected, setSelected] = useState(0);
   const task = useAction(account);
-  return { open, setOpen, votes, setVotes, choice, setChoice, position, setPosition, selected, setSelected, task };
+  const tally = useAction(account);
+  return { open, setOpen, votes, setVotes, choice, setChoice, position, setPosition, selected, setSelected, task, tally };
 }
 
 export function BallotExchange({ batch, proposal, voting, tabulating, verified, mode, canCount }: {
@@ -137,7 +138,7 @@ export function BallotExchange({ batch, proposal, voting, tabulating, verified, 
         <button type="button" disabled={locked || !tabulating || position === ''} onClick={() => void task.run(reveal)}>Reveal selected ballot</button>}
     </fieldset>}
     {task.notice}
-    {mode && <PackedTally proposal={proposal} voting={voting} verified={verified} canCount={canCount}
+    {mode && <PackedTally task={batch.tally} proposal={proposal} voting={voting} verified={verified} canCount={canCount}
       enrollment={mode.enrollmentRequired} proofEnabled={mode.proofEnabled} />}
   </details>;
 }

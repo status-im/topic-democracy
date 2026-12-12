@@ -11,10 +11,10 @@ const [account, track, token] = ['1', '2', '3'].map(digit => '0x' + digit.repeat
 const policy = { collateral: token, assertionBond: 100n, challengeBond: 20n, treasury: account,
   reviewBlocks: 1n, responseBlocks: 1n, recoveryBlock: 7212n };
 const state = { phase: Phase.Open, credit: 0n, allowance: 0n, snapshotHash: zeroHash };
+const props = { track, policy, end: 10n, verified: true, task: { busy: false } };
 
 it('allows a single approval but not a reset and approval with only one assertion block and one review block left', () => {
   useGovernance.mockReturnValue({ currentBlock: 265n, account });
-  const props = { track, policy, end: 10n, verified: true };
   const { rerender } = render(<OptimisticTally {...props} state={state} />);
   expect(screen.queryByText('Prepare to challenge')).not.toBeNull();
   rerender(<OptimisticTally {...props} state={{ ...state, allowance: 1n }} />);
@@ -29,7 +29,6 @@ it('allows a funded or native challenge in the last review block, when another a
   const claim = { id: zeroHash, reviewEnd: 267n, asserter: account, assertionReviewer: account,
     challenger: zeroAddress, evidence: 'ipfs://tally', totals: [0n, 0n, 0n, 0n, 0n] };
   const asserted = { ...state, phase: Phase.Asserted, claim };
-  const props = { track, policy, end: 10n, verified: true };
   const { rerender } = render(<OptimisticTally {...props} state={asserted} />);
   expect(screen.queryByText('Approve dispute bond')).toBeNull();
   const post = () => screen.getByRole('button', { name: 'Post bonded challenge' });

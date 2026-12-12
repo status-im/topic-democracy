@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useState } from 'react';
 import type { Address, Hex } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import type { DemocracyItem, ProposalItem } from '../model.ts';
-import { address, useAction, WalletPrompt } from './common.tsx';
+import { address, useAction, WalletPrompt, type ActionTask } from './common.tsx';
 import { governance, track, unsupportedRead } from './contracts.ts';
 import { BallotExchange, useBallotBatch } from './BallotExchange.tsx';
 import { acceptsVoteAt, canFinalizeAt, completeRecount, needsSupply, TrackSummary, useTrackState } from './TrackSummary.tsx';
@@ -107,16 +107,20 @@ export function ProposalActions(props: ActionProps) {
   </section>;
 }
 
-type SelectedTrack = ActionProps & { selected: Address; task: ReturnType<typeof useAction>; batch: ReturnType<typeof useBallotBatch> };
+type SelectedTrack = ActionProps & {
+  selected: Address; task: ActionTask; dispute: ActionTask; viewProof: ActionTask; batch: ReturnType<typeof useBallotBatch>
+};
 type BallotTrack = { address: Address } & ({ value: Hex } | { state?: TrackState });
 
 // Keep each request and batch with its track, without polling inactive options.
 function TrackControls({ track, active, ...props }: ActionProps & { track: BallotTrack; active: boolean }) {
   const { account } = useGovernance();
   const task = useAction(account);
+  const dispute = useAction(account);
+  const viewProof = useAction(account);
   const batch = useBallotBatch();
   if (!active) return null;
-  const shared = { ...props, selected: track.address, task, batch };
+  const shared = { ...props, selected: track.address, task, dispute, viewProof, batch };
   if ('value' in track) return <OptionTrack {...shared} value={track.value} />;
   return <div hidden={!track.state}><TrackActions {...shared} window={track.state} /></div>;
 }
@@ -130,7 +134,7 @@ function OptionTrack({ value, ...props }: SelectedTrack & { value: Hex }) {
   </>;
 }
 
-function UnfinishedRecovery({ democracy, proposal, verified, task }: ActionProps & { task: ReturnType<typeof useAction> }) {
+function UnfinishedRecovery({ democracy, proposal, verified, task }: ActionProps & { task: ActionTask }) {
   const { account, client, currentBlock, transact } = useGovernance();
   const load = useCallback((blockNumber: bigint) => client.readContract({ address: democracy.address, abi: governance,
     functionName: 'unfinishedCancellationBlock', args: [proposal.approval], blockNumber }).catch(unsupportedRead),
@@ -149,7 +153,7 @@ function UnfinishedRecovery({ democracy, proposal, verified, task }: ActionProps
     })}>Cancel unfinished proposal</button>
   </fieldset>;
 }
-function TrackActions({ proposal, verified, selected, window, task, batch }: SelectedTrack & { window?: TrackState }) {
+function TrackActions({ proposal, verified, selected, window, task, dispute, viewProof, batch }: SelectedTrack & { window?: TrackState }) {
   const { account, addresses, client, currentBlock, transact } = useGovernance();
   const [holder, setHolder] = useState('');
   const packed = window?.enrollment === undefined ? undefined : { enrollmentRequired: window.enrollment, proofEnabled: !!window.proofEnabled };
@@ -190,7 +194,7 @@ function TrackActions({ proposal, verified, selected, window, task, batch }: Sel
     <BallotExchange batch={batch} proposal={selected} voting={voting} tabulating={revealing} verified={verified && canTally}
       mode={packed} canCount={!!window && currentBlock > window.end && window.result === 0 && !window.progress?.proven &&
         (!window.optimistic || isTallyOpen(window.optimistic.phase))} />
-    {window?.optimistic && window.optimisticPolicy && <OptimisticTally track={selected} state={window.optimistic} policy={window.optimisticPolicy}
+    {window?.optimistic && window.optimisticPolicy && <OptimisticTally task={dispute} track={selected} state={window.optimistic} policy={window.optimisticPolicy}
       verified={verified} settled={!canTally || window.result !== 0} end={window.end} recountComplete={completeRecount(window)}
       wholeElectorate={window.enrollment === false} supply={window.total} />}
     <fieldset><legend>Tabulation</legend>
@@ -203,7 +207,7 @@ function TrackActions({ proposal, verified, selected, window, task, batch }: Sel
         <p>Prove this account’s closing ETH balance before tabulating its vote or delegation. The first proof for a block also registers its header.</p>
         <button type="button" disabled={locked || !canProve} onClick={() => void task.run(() => proveNativeBalance(client, transact, window.token, window.end, source()))}>Prove ETH balance</button>
       </>}
-      {window?.view && <ViewWeightReceipt adapter={window.token} policy={window.view} close={window.end}
+      {window?.view && <ViewWeightReceipt task={viewProof} adapter={window.token} policy={window.view} close={window.end}
         allowBalance={!locked && canProve} allowSupply={!locked && currentBlock > window.end && window.result === 0} requireSupply={supplyRequired} selectHolder={setHolder} />}
       {window?.asset && !window.view && <>
         <p>Use a closing-block proof to count the holder’s ERC-20 balance.{supplyRequired && ' This track also requires the token’s closing supply.'}</p>

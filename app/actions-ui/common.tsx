@@ -40,6 +40,7 @@ export function useVotingToken(democracy: Address) {
   }, [client, democracy, currentBlockHash]);
   return { token, error };
 }
+export type ActionTask = ReturnType<typeof useAction>;
 export function useAction(account?: Address) {
   const { chainRevision } = useGovernance();
   const [busy, setBusy] = useState(false);

@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import type { Address } from 'viem';
 import { useGovernance } from '../governance.tsx';
-import { useAction } from './common.tsx';
+import type { ActionTask } from './common.tsx';
 import { parseViewReceipt, submitViewReceipt, type ViewPolicy, type ViewReceipt } from './viewWeight.ts';
 
-export function ViewWeightReceipt({ adapter, policy, close, allowBalance, allowSupply, requireSupply, selectHolder }: {
+export function ViewWeightReceipt({ task, adapter, policy, close, allowBalance, allowSupply, requireSupply, selectHolder }: {
+  task: ActionTask;
   adapter: Address; policy: ViewPolicy; close: bigint; allowBalance: boolean; allowSupply: boolean; requireSupply: boolean; selectHolder: (who: Address) => void
 }) {
   const { client, transact } = useGovernance();
-  const task = useAction();
   const [proof, setProof] = useState<ViewReceipt>();
   async function load(file?: File) {
     setProof(undefined);
