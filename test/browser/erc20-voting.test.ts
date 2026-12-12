@@ -13,7 +13,8 @@ test('the dashboard enrolls a regular ERC-20 holder, checks a sponsored ballot r
 test('simple majority with a complete ERC-20 electorate requires a closing supply proof before the dashboard can finalize',
   { timeout: 120_000 }, t => runPackedDashboard(t, true));
 
-async function runPackedDashboard(t: TestContext, whole: boolean) {
+async function prepareERC20Proposal(t: TestContext, mode: 'whole' | 'enrolled' | 'claims') {
+  const whole = mode === 'whole';
   const { browser, url, client, rpcUrl, manifest: { addresses }, installWallet } = await dashboardFixture(t);
   const [relayer, holder] = await client.getAddresses();
   async function deploy(name: string, args: readonly unknown[] = []) {
@@ -45,7 +46,7 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
   await page.getByLabel('ERC-20 token address').fill(token);
   await page.getByLabel('Balances mapping slot').fill('1');
   await page.getByLabel('Total supply slot').fill('0');
-  if (!whole) {
+  if (mode === 'enrolled') {
     // The connected wallet has no tokens, so even an unused mapping slot would read as its apparent balance.
     await page.getByLabel('Balances mapping slot').fill('7');
     const nonce = await client.getTransactionCount({ address: relayer });
@@ -64,10 +65,12 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
     const factory = await deploy('PackedProposalFactory', [adapter, zeroAddress, zeroHash]);
     await page.getByLabel('Ballot processing').selectOption('custom');
     await page.getByLabel('Proposal factory address').fill(factory);
-  } else {
+  } else if (mode === 'enrolled') {
     await page.getByLabel('Ballot processing').selectOption(addresses.EnrolledProposalFactory);
+  } else {
+    await page.getByLabel('Start delay (blocks)').fill('8');
   }
-  await page.getByLabel('Tabulation period (blocks)').fill('40');
+  await page.getByLabel('Tabulation period (blocks)').fill(mode === 'claims' ? '4' : '40');
   await press('Review sub-democracy');
   await press('Create sub-democracy');
   const childLink = page.getByRole('link', { name: 'Open sub-democracy' });
@@ -86,6 +89,53 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
   const proposalLink = page.getByRole('link', { name: 'Open proposal' });
   await expect(proposalLink).toBeVisible(wait);
   const proposal = getAddress((await proposalLink.getAttribute('href'))!.split('/').at(-1)!);
+  return { client, rpcUrl, relayer, holder, page, wait, press, advance, token, abi, child, adapter, proposalLink, proposal };
+}
+
+test('an unused ERC-20 claims veto expires after its snapshot window and the approved action executes',
+  { timeout: 120_000 }, async t => {
+    const { client, relayer, holder, page, wait, press, advance, token, child, adapter, proposalLink, proposal } =
+      await prepareERC20Proposal(t, 'claims');
+    const abi = parseAbi(['function voteDirect(uint8)', 'function blockStart() view returns (uint256)',
+      'function voteBlockEnd() view returns (uint256)', 'function allowance(address,address) view returns (uint256)',
+      'function pinBlock(uint256)', 'error BlockHashUnavailable()',
+      'event ProposalCreated(address indexed approval,address indexed veto,bytes32 indexed topic,bytes32 manifestHash)']);
+    const [created] = await client.getContractEvents({ address: child, abi, eventName: 'ProposalCreated', fromBlock: 0n, strict: true });
+    assert.equal(created.args.approval, proposal);
+    const veto = created.args.veto;
+    const close = await client.readContract({ address: proposal, abi, functionName: 'voteBlockEnd' });
+    const vetoClose = await client.readContract({ address: veto, abi, functionName: 'voteBlockEnd' });
+    assert.equal(vetoClose, close + 8n);
+    await advance(await client.readContract({ address: proposal, abi, functionName: 'blockStart' }));
+    await client.writeContract({ address: proposal, abi, functionName: 'voteDirect', args: [2], account: holder });
+    await advance(close + 1n);
+    await proposalLink.click();
+    await page.getByLabel('Voter or token holder').fill(holder);
+    await press('Prove ERC-20 balance');
+    await expect(page.getByRole('status').filter({ hasText: /balance for.*100 base units/ })).toBeVisible(wait);
+    await press('Tabulate direct vote');
+    await expect(page.getByText('Direct vote tabulated.')).toBeVisible(wait);
+    assert.equal(await client.getBlockNumber(), close + 4n);
+    await advance(close + 5n);
+    await expect(page.getByText('Tally pending', { exact: true })).toBeVisible(wait);
+    await press('Prove ERC-20 supply');
+    await expect(page.getByRole('status').filter({ hasText: /supply proven.*100 base units/ })).toBeVisible(wait);
+    await press('Finalize track');
+    await expect(page.getByText('Approved', { exact: true })).toBeVisible(wait);
+    await page.getByLabel('Ballot track').selectOption('veto');
+    await advance(vetoClose + 257n);
+    await assert.rejects(client.simulateContract({ address: adapter, abi, functionName: 'pinBlock', args: [vetoClose], account: relayer }), /BlockHashUnavailable/);
+    await expect(page.getByText('Ready to finalize', { exact: true })).toBeVisible(wait);
+    await expect(page.getByRole('button', { name: 'Prove ERC-20 supply' })).toHaveCount(0);
+    await press('Finalize track');
+    await expect(page.getByText('Rejected', { exact: true })).toBeVisible(wait);
+    await press('Settle proposal');
+    await expect.poll(() => client.readContract({ address: token, abi, functionName: 'allowance', args: [child, relayer] }), wait).toBe(1n);
+  });
+
+async function runPackedDashboard(t: TestContext, whole: boolean) {
+  const { client, rpcUrl, relayer, holder, page, wait, press, advance, token, abi, child, adapter, proposalLink, proposal } =
+    await prepareERC20Proposal(t, whole ? 'whole' : 'enrolled');
   if (whole) {
     const selector = toFunctionSelector('enrollmentRequired()');
     let unavailable = true;

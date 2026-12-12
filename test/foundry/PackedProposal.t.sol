@@ -50,6 +50,19 @@ contract PackedProposalTest is GovernanceFixture {
         assertTrue(enrolled.validateSource(source, IProposal.QuorumType.Absolute));
     }
 
+    function testEmptyEnrollmentStillRequiresSupplyForAbsoluteQuorum() public {
+        PackedProposal p = PackedProposal(
+            address(electorate.createProposal(token, delegation, bytes32(0), 4, block.number, 5, IProposal.QuorumType.Absolute))
+        );
+        uint256 close = p.voteBlockEnd();
+        vm.mockCallRevert(
+            address(token), abi.encodeCall(token.totalSupplyAt, (close)), abi.encodeWithSignature("MissingWeight()")
+        );
+        vm.roll(close + 257);
+        vm.expectRevert(bytes4(keccak256("MissingWeight()")));
+        p.finalize();
+    }
+
     function testWholeSimpleTrackRequiresASnapshotSupplyAtCreation() public {
         MiniMeToken nativeWeight = MiniMeToken(payable(deployCode("NativeETHWeight.sol:NativeETHWeight")));
         ProposalFactory factory = ProposalFactory(

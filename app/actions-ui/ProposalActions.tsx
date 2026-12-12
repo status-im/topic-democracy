@@ -71,6 +71,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
   const revealing = tabulating && nextBlock <= window.revealEnd;
   const locked = !verified || proposal.settled !== undefined || !account || task.busy;
   const canProve = !!window && window.result === 0 && currentBlock > window.end && (!!packed || tabulating);
+  const supplyRequired = !!window && needsSupply(window, currentBlock);
   async function send(functionName: string, args: readonly unknown[], message: string) {
     if (!verified || proposal.settled !== undefined) throw Error('Verified pending proposal required.');
     await transact({ address: selected, abi: track, functionName, args, blockTag: 'pending' });
@@ -109,11 +110,11 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
         <button type="button" disabled={locked || !canProve} onClick={() => void task.run(() => proveNativeBalance(client, transact, window.token, window.end, source()))}>Prove ETH balance</button>
       </>}
       {window?.view && <ViewWeightReceipt adapter={window.token} policy={window.view} close={window.end}
-        allowBalance={!locked && canProve} allowSupply={!locked && currentBlock > window.end && window.result === 0} requireSupply={needsSupply(window)} selectHolder={setHolder} />}
+        allowBalance={!locked && canProve} allowSupply={!locked && currentBlock > window.end && window.result === 0} requireSupply={supplyRequired} selectHolder={setHolder} />}
       {window?.asset && !window.view && <>
-        <p>Use a closing-block proof to count the holder’s ERC-20 balance.{needsSupply(window) && ' This track also requires the token’s closing supply.'}</p>
+        <p>Use a closing-block proof to count the holder’s ERC-20 balance.{supplyRequired && ' This track also requires the token’s closing supply.'}</p>
         <button type="button" disabled={locked || !canProve} onClick={() => void task.run(() => proveERC20Weight(client, transact, window.token, window.end, source()))}>Prove ERC-20 balance</button>
-        {needsSupply(window) && <button type="button" disabled={locked || currentBlock <= window.end || window.result !== 0} onClick={() => void task.run(() => proveERC20Weight(client, transact, window.token, window.end))}>Prove ERC-20 supply</button>}
+        {supplyRequired && <button type="button" disabled={locked || currentBlock <= window.end || window.result !== 0} onClick={() => void task.run(() => proveERC20Weight(client, transact, window.token, window.end))}>Prove ERC-20 supply</button>}
       </>}
       {window && (!window.progress || window.progress.replayed === window.progress.batches) &&
         <button type="button" disabled={task.busy || currentBlock < window.end} onClick={() => void task.run(resolve)}>Find effective voter</button>}
@@ -122,7 +123,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
       <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDelegated', [source(), false], 'Delegated weight tabulated.'))}>Tabulate delegated weight</button></>}
     </fieldset>
     <div className="button-row">
-      <button type="button" disabled={locked || !window || window.result !== 0 || currentBlock <= window.last || !completeTally(window)} onClick={() => void task.run(() => send('finalize', [], 'Track finalized.'))}>Finalize track</button>
+      <button type="button" disabled={locked || !window || window.result !== 0 || currentBlock <= window.last || !completeTally(window, currentBlock)} onClick={() => void task.run(() => send('finalize', [], 'Track finalized.'))}>Finalize track</button>
       <button type="button" disabled={locked || !window?.result || !otherResult} onClick={() => void task.run(settle)}>Settle proposal</button>
     </div>{task.notice}
   </>;
