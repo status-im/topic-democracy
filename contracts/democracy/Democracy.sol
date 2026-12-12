@@ -100,6 +100,7 @@ abstract contract DemocracyCore is QuorumPolicy {
 
     function _checkToken(MiniMeToken source) private view {
         require(address(source).code.length > 0, "Invalid token");
+        WeightRequirements.requireReusableSource(source);
         source.balanceOfAt(address(this), block.number);
     }
 

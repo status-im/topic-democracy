@@ -5,13 +5,9 @@ import {DemocracyCore, DemocracyFixture, Proposal, IProposal, IDelegation} from 
 import {OptimisticFixture, OptimisticProposal} from "./OptimisticProposal.t.sol";
 import {PackedProposal} from "../../contracts/democracy/proposal/PackedProposal.sol";
 import {QuorumExceptions} from "../../contracts/democracy/QuorumExceptions.sol";
+import {MiniMeToken} from "../../contracts/token/MiniMeToken.sol";
 
 contract QuorumExceptionsTest is DemocracyFixture {
-    function _one(address owner) private pure returns (address[] memory accounts) {
-        accounts = new address[](1);
-        accounts[0] = owner;
-    }
-
     function testOnlyAnExecutedSelfCallReplacesOrClearsThePolicyForFuturePairs() public {
         _mint(delegate, 900);
         _mint(defaultVoter, 50);
@@ -193,6 +189,27 @@ contract QuorumExceptionsTest is DemocracyFixture {
         assertEq(veto.quorumSupply(), 110);
     }
 
+    function testInvalidSupplyIncludesDeductionsThatOverflowAcrossBatches() public {
+        address[] memory owners = new address[](2);
+        owners[0] = delegate;
+        owners[1] = defaultVoter;
+        democracy = _standalone(token, 0, IProposal.QuorumType.Absolute, owners);
+        (Proposal approval,) = _propose(0, voter, "");
+        _tabulation(approval);
+        uint256 close = approval.voteBlockEnd();
+        vm.mockCall(address(token), abi.encodeCall(token.totalSupplyAt, (close)), abi.encode(type(uint256).max));
+        vm.mockCall(address(token), abi.encodeCall(token.balanceOfAt, (delegate, close)), abi.encode(type(uint256).max));
+        vm.mockCall(address(token), abi.encodeCall(token.balanceOfAt, (defaultVoter, close)), abi.encode(uint256(1)));
+        vm.expectRevert(Proposal.InvalidQuorumSupply.selector);
+        approval.quorumSupply();
+        approval.cacheQuorumExceptions(1);
+        vm.expectRevert(Proposal.InvalidQuorumSupply.selector);
+        approval.quorumSupply();
+        vm.expectRevert(Proposal.InvalidQuorumSupply.selector);
+        approval.cacheQuorumExceptions(1);
+        assertEq(approval.cachedExceptionCount(), 1);
+    }
+
     function testInconsistentSupplyCannotTurnAnInvalidDenominatorIntoApproval() public {
         _mint(delegate, 105);
         democracy = _standalone(token, 0, IProposal.QuorumType.Absolute, _one(delegate));
@@ -234,6 +251,45 @@ contract QuorumExceptionPackedTest is OptimisticFixture {
         vm.roll(track.blockStart());
         _vote(track, delegate, NO);
         _vote(track, voter, YES);
+    }
+
+    function testCannotRotateToASingleClosingSnapshotEvenAtItsClose() public {
+        democracy = _standalone(token, 0, IProposal.QuorumType.Absolute, new address[](0));
+        Proposal externalTrack = _factory(address(0), false).createProposalWithExceptions(
+            token, delegation, bytes32(0), 10, block.number, 60, SIMPLE, new QuorumExceptions(_one(delegate))
+        );
+        address snapshot = PackedProposal(address(externalTrack)).tallySource();
+        assertEq(snapshot, address(externalTrack));
+        (Proposal change, Proposal veto) = _propose(0, address(democracy),
+            abi.encodeCall(democracy.setToken, (MiniMeToken(payable(snapshot)))));
+        _decide(change, veto, false);
+        vm.roll(externalTrack.voteBlockEnd());
+        assertEq(MiniMeToken(payable(snapshot)).totalSupplyAt(vm.getBlockNumber()), 100);
+        vm.expectRevert("Single snapshot source");
+        democracy.executeProposal(change);
+        assertEq(address(democracy.token()), address(token));
+        vm.roll(vm.getBlockNumber() + 1);
+        _propose(0, voter, "");
+    }
+
+    function testFullRecountReadsEachExcludedBalanceOnceOnFinalization() public {
+        OptimisticProposal track = _withReserve(false);
+        _close(track);
+        track.countHolders(_one(voter));
+        vm.expectCall(address(token), abi.encodeCall(token.balanceOfAt, (delegate, track.voteBlockEnd())), 1);
+        _finalize(track);
+        _assertPhase(track, OptimisticProposal.Phase.Recounted);
+        assertTrue(track.isApproved());
+    }
+
+    function testUnchallengedClaimReadsEachExcludedBalanceOnceOnFinalization() public {
+        OptimisticProposal track = _withReserve(false);
+        _close(track);
+        _claim(track, [uint256(100), 0, 0, 0, 100]);
+        vm.expectCall(address(token), abi.encodeCall(token.balanceOfAt, (delegate, track.voteBlockEnd())), 1);
+        _finalize(track);
+        _assertPhase(track, OptimisticProposal.Phase.Accepted);
+        assertTrue(track.isApproved());
     }
 
     function testWholeSupplyRejectsRawAssertionsAndReceiptsAndAcceptsAdjustedTotals() public {

@@ -92,11 +92,6 @@ abstract contract OptimisticFixture is DemocracyFixture {
         p.submitTallyProof("receipt", totals[0], totals[1], totals[2], totals[3], totals[4]);
     }
 
-    function _one(address holder) internal pure returns (address[] memory holders) {
-        holders = new address[](1);
-        holders[0] = holder;
-    }
-
     function _assertPhase(OptimisticProposal p, OptimisticProposal.Phase phase) internal view {
         assertEq(uint8(p.phase()), uint8(phase));
     }

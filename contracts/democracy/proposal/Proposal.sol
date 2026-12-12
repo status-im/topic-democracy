@@ -59,8 +59,9 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         _;
     }
 
-    modifier tabulationFinished() {
+    modifier finalizable() {
         require(block.number > tabulationBlockEnd, "Tabulation not ended");
+        require(result == Vote.Null, "Already finalized");
         _;
     }
 
@@ -266,16 +267,20 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
     function _exceptionWeight(address[] memory accounts, uint256 end) private view returns (uint256 weight) {
         weight = cachedExceptionWeight;
         for (uint256 i = cachedExceptionCount; i < end; ++i) {
-            weight += token.balanceOfAt(accounts[i], voteBlockEnd);
+            uint256 balance = token.balanceOfAt(accounts[i], voteBlockEnd);
+            if (balance > type(uint256).max - weight) revert InvalidQuorumSupply();
+            weight += balance;
         }
     }
 
     /**
      * @notice finalizes and set result
      */
-    function finalize() public virtual override tabulationFinished {
-        require(result == Vote.Null, "Already finalized");
-        Vote finalResult = calculateResult();
+    function finalize() public virtual override finalizable {
+        _recordResult(calculateResult());
+    }
+
+    function _recordResult(Vote finalResult) internal {
         emit FinalResult(finalResult);
         result = finalResult;
     }
@@ -345,20 +350,22 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
     }
 
     /// @notice Get the result of the currently tabulated votes.
-    function calculateResult() public view returns (Vote finalResult) {
+    function calculateResult() public view returns (Vote) {
+        bool needsSupply = quorum != QuorumType.Simple && _needsQuorumSupply(results[uint8(Vote.Approve)]);
+        return _resultForSupply(needsSupply ? quorumSupply() : 0);
+    }
+
+    function _resultForSupply(uint256 totalTokens) internal view returns (Vote finalResult) {
         uint256 approvals = results[uint8(Vote.Approve)];
         bool approved;
 
         if (quorum == QuorumType.Simple) {
             uint256 rejects = results[uint8(Vote.Reject)];
             approved = approvals > rejects;
-        } else if (_needsQuorumSupply(approvals)) {
-            uint256 totalTokens = quorumSupply();
-            if (quorum == QuorumType.Absolute) {
-                approved = approvals > (totalTokens / 2);
-            } else if (quorum == QuorumType.Qualified) {
-                approved = approvals > (totalTokens / 5) * 3 + ((totalTokens % 5) * 3) / 5;
-            }
+        } else if (quorum == QuorumType.Absolute) {
+            approved = approvals > (totalTokens / 2);
+        } else if (quorum == QuorumType.Qualified) {
+            approved = approvals > (totalTokens / 5) * 3 + ((totalTokens % 5) * 3) / 5;
         }
         finalResult = approved ? Vote.Approve : Vote.Reject;
     }

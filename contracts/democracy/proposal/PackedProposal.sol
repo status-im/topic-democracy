@@ -231,6 +231,11 @@ contract PackedProposal is Proposal {
         return address(exceptions) == address(0) ? address(token) : address(this);
     }
 
+    /// @dev The proof guest can read this snapshot, but a democracy needs a source for future blocks.
+    function electorateRestriction() external pure returns (bytes32) {
+        return WeightRequirements.SINGLE_SNAPSHOT;
+    }
+
     function balanceOfAt(address holder, uint256 height) external view returns (uint256) {
         if (height != voteBlockEnd) revert SnapshotUnavailable();
         return votingWeight(holder);
@@ -302,15 +307,34 @@ contract PackedProposal is Proposal {
 
     function _onProofVerified(bytes32) internal virtual {}
 
-    function _recountComplete() internal view returns (bool) {
-        return processedBatches == batchHash.length && (enrollmentRequired
-            ? countedHolders == enrolledCount : coveredWeight == quorumSupply());
+    struct Recount {
+        bool complete;
+        bool checkedSupply;
+        uint256 supply;
+    }
+
+    function _recountStatus() internal view returns (Recount memory status) {
+        if (processedBatches != batchHash.length) return status;
+        if (enrollmentRequired) {
+            status.complete = countedHolders == enrolledCount;
+        } else {
+            status.supply = quorumSupply();
+            status.checkedSupply = true;
+            status.complete = coveredWeight == status.supply;
+        }
+    }
+
+    /// @dev Reuse only the actual closing supply read during this call, never an enrolled or asserted total.
+    function _finalizeAfterRecount(Recount memory status) internal finalizable {
+        _recordResult(status.checkedSupply ? _resultForSupply(status.supply) : calculateResult());
     }
 
     /// @notice An incomplete approval or veto stays pending. Replaying and counting remain open for retries.
     function finalize() public virtual override {
-        if (!tallyProven && !_recountComplete()) revert TallyNotReady();
-        super.finalize();
+        if (tallyProven) return super.finalize();
+        Recount memory status = _recountStatus();
+        if (!status.complete) revert TallyNotReady();
+        _finalizeAfterRecount(status);
     }
 
     function voteSigned(bytes32) external pure override {

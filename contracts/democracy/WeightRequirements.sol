@@ -15,11 +15,19 @@ library WeightRequirements {
     error EnrollmentRequired();
 
     bytes32 internal constant ENROLLED_ONLY = keccak256("Topic Democracy: enrolled electorate only");
+    bytes32 internal constant SINGLE_SNAPSHOT = keccak256("Topic Democracy: single closing snapshot");
     // The reviewed canonical WETH9 runtime, including its compiler metadata.
     bytes32 private constant WETH9_CODE_HASH = 0xd0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23;
 
     function assetRestriction(address asset) internal view returns (bytes32) {
         return asset.codehash == WETH9_CODE_HASH ? ENROLLED_ONLY : bytes32(0);
+    }
+
+    function requireReusableSource(MiniMeToken source) internal view {
+        require(
+            _optionalWord(address(source), IElectorateRestriction.electorateRestriction.selector) != SINGLE_SNAPSHOT,
+            "Single snapshot source"
+        );
     }
 
     function requireConservingSource(MiniMeToken source) internal view {
