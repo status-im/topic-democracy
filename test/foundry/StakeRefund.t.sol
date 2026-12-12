@@ -3,6 +3,7 @@ pragma solidity 0.9.0;
 
 import {DemocracyFixture} from "./Democracy.t.sol";
 import {MiniMeToken} from "../../contracts/token/MiniMeToken.sol";
+import {TestToken} from "../../contracts/token/TestToken.sol";
 import {ProposalBase} from "../../contracts/democracy/proposal/ProposalBase.sol";
 
 contract PausableAction {
@@ -16,6 +17,14 @@ contract PausableAction {
 
     function execute() external {
         if (!open) revert Paused();
+        executed = true;
+    }
+}
+
+contract NoReturnAction {
+    bool public executed;
+
+    function transfer(address, uint256) external {
         executed = true;
     }
 }
@@ -65,6 +74,95 @@ contract StakeRefundTest is DemocracyFixture {
         assertEq(token.allowance(address(democracy), delegate), 42);
         vm.expectRevert("Invalid proposal");
         democracy.executeProposal(pending);
+    }
+
+    function testRetryAfterPaymentReturnsFalseRefundsStakeOnce() public {
+        uint256 startingBalance = token.balanceOf(voter);
+        (ProposalBase approval, ProposalBase veto) =
+            _propose(0, address(token), abi.encodeCall(token.transfer, (delegate, 1)));
+        _decide(approval, veto, false);
+
+        // The only tokens held by the democracy are reserved for the refund.
+        vm.expectRevert("Token action failed");
+        democracy.executeProposal(approval);
+        assertEq(token.balanceOf(voter), startingBalance - STAKE);
+        assertEq(token.balanceOf(address(democracy)), STAKE);
+        assertEq(token.balanceOf(delegate), 0);
+
+        _mint(address(democracy), 1);
+        (bool executed, bytes memory result) = democracy.executeProposal(approval);
+        assertTrue(executed);
+        assertEq(result, abi.encode(true));
+        assertEq(token.balanceOf(delegate), 1);
+        assertEq(token.balanceOf(voter), startingBalance);
+        assertEq(token.balanceOf(address(democracy)), 0);
+        vm.expectRevert("Invalid proposal");
+        democracy.executeProposal(approval);
+    }
+
+    function testRetryAfterTransferFromReturnsFalse() public {
+        (ProposalBase approval, ProposalBase veto) =
+            _propose(0, address(token), abi.encodeCall(token.transferFrom, (defaultVoter, delegate, 1)));
+        _decide(approval, veto, false);
+        _mint(defaultVoter, 1);
+        vm.expectRevert("Token action failed");
+        democracy.executeProposal(approval);
+        assertEq(token.balanceOf(address(democracy)), STAKE);
+
+        vm.prank(defaultVoter);
+        assertTrue(token.approve(address(democracy), 1));
+        (bool executed,) = democracy.executeProposal(approval);
+        assertTrue(executed);
+        assertEq(token.balanceOf(delegate), 1);
+        assertEq(token.balanceOf(address(democracy)), 0);
+    }
+
+    function testExternalTokenPaymentRequiresSuccessfulReturn() public {
+        TestToken asset = new TestToken();
+        (ProposalBase approval, ProposalBase veto) =
+            _propose(0, address(asset), abi.encodeCall(asset.transfer, (delegate, 1)));
+        _decide(approval, veto, false);
+        vm.expectRevert("Token action failed");
+        democracy.executeProposal(approval);
+
+        asset.mint(1);
+        assertTrue(asset.transfer(address(democracy), 1));
+        (bool executed,) = democracy.executeProposal(approval);
+        assertTrue(executed);
+        assertEq(asset.balanceOf(delegate), 1);
+    }
+
+    function testExternalActionWithSameSelectorCanReturnNothing() public {
+        NoReturnAction action = new NoReturnAction();
+        _pass(0, address(action), abi.encodeCall(action.transfer, (delegate, 1)));
+        assertTrue(action.executed());
+    }
+
+    function testStakeTokenApprovalMustReturnTrue() public {
+        ProposalBase pending = _approvedAction();
+        bytes memory action = abi.encodeCall(token.approve, (delegate, 42));
+        vm.mockCall(address(token), action, abi.encode(false));
+        vm.expectRevert("Token action failed");
+        democracy.executeProposal(pending);
+        vm.clearMockedCalls();
+
+        vm.mockCall(address(token), action, bytes(""));
+        vm.expectRevert("Token action failed");
+        democracy.executeProposal(pending);
+        vm.clearMockedCalls();
+
+        (bool executed,) = democracy.executeProposal(pending);
+        assertTrue(executed);
+        assertEq(token.allowance(address(democracy), delegate), 42);
+    }
+
+    function testZeroReturnFromAnUnrelatedCallIsValid() public {
+        (ProposalBase approval, ProposalBase veto) =
+            _propose(0, address(token), abi.encodeCall(token.balanceOf, (delegate)));
+        _decide(approval, veto, false);
+        (bool executed, bytes memory result) = democracy.executeProposal(approval);
+        assertTrue(executed);
+        assertEq(result, abi.encode(uint256(0)));
     }
 
     function testRevertedActionCanExecuteAfterTheTargetResumes() public {

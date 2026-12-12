@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity 0.9.0;
 
+import {ERC20Token} from "../token/ERC20Token.sol";
 import "../token/MiniMeToken.sol";
 import "./delegation/DelegationFactory.sol";
 import "./proposal/ProposalFactory.sol";
@@ -125,8 +126,25 @@ contract Democracy {
             if(isTopicAllowed(pdata.topic, pdata.destination, pdata.data)){
                 (success, r) = pdata.destination.call(pdata.data);
                 checkCallResult(success, r);
+                checkTokenResult(pdata, r);
             }
          }
+    }
+
+    /// @dev Check ERC-20 write results only. Other actions can legitimately return zero.
+    function checkTokenResult(ProposalData memory action, bytes memory result) private view {
+        bytes4 selector = bytes4(action.data);
+        if (
+            selector != ERC20Token.transfer.selector && selector != ERC20Token.transferFrom.selector
+                && selector != ERC20Token.approve.selector
+        ) return;
+
+        // The proposal's MiniMe token promises a bool. Other contracts can share
+        // these selectors without declaring a return value.
+        if (result.length == 0 && action.destination != address(action.stakeToken) && action.destination.code.length > 0) {
+            return;
+        }
+        require(result.length == 32 && abi.decode(result, (bool)), "Token action failed");
     }
 
     function executeDelegateCall(
