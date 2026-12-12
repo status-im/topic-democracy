@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { isAddress, parseAbi, parseEventLogs, zeroAddress, zeroHash } from 'viem';
-import type { Address, Hex } from 'viem';
+import type { Address, Hex, PublicClient } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import type { TopicItem } from '../model.ts';
-import { delegation, factory, tokenAbi } from './contracts.ts';
+import { delegation, factory, tokenAbi, unsupportedRead } from './contracts.ts';
 import { ERC20WeightSetup, type PreparedAdapter } from './ERC20WeightSetup.tsx';
 import { useERC20Weight } from './useERC20Weight.ts';
 import { SpawnPolicyFields, checkReceiptFactory, readSpawnPolicy } from './SpawnPolicyFields.tsx';
@@ -48,8 +48,21 @@ function readTrust(data: FormData, role: string) {
 }
 type Launch = { approval: ReturnType<typeof readTrust>; veto: ReturnType<typeof readTrust>; policy: ReturnType<typeof readPolicy>; token: Address; instance: ReturnType<typeof readSpawnPolicy>; title: string; description: string; cid: string;
   receiptFactory?: { base: Address; controller: Address; verifier: Address; imageId: Hex; enrolled: boolean } };
-function relationship(role: Launch['approval']) {
-  if (!role.specialize) return `Reuse ${role.source} directly. Its current controller retains authority.`;
+const controllerAbi = parseAbi(['function controller() view returns (address)']);
+async function readControllers(client: PublicClient, launch: Launch, blockNumber?: bigint) {
+  const reused = [launch.approval, launch.veto].filter(role => !role.specialize).map(role => role.source);
+  return new Map(await Promise.all([...new Set(reused)].map(async source => {
+    const controller = await client.readContract({ address: source, abi: controllerAbi, functionName: 'controller', blockNumber }).catch(unsupportedRead);
+    return [source, controller] as const;
+  })));
+}
+type Review = Launch & { controllers: Awaited<ReturnType<typeof readControllers>> };
+function relationship(role: Launch['approval'], controllers: Review['controllers']) {
+  if (!role.specialize) {
+    const controller = controllers.get(role.source);
+    const authority = !controller ? 'Controller unavailable.' : controller === zeroAddress ? 'No controller is set.' : `Current controller: ${controller}.`;
+    return `Reuse ${role.source} directly. ${authority}`;
+  }
   const source = role.source === zeroAddress ? 'Start a new trust network.' : `Inherit from ${role.source}.`;
   return `${source} The new democracy controls the local default${role.defaultDelegate === zeroAddress ? '.' : ' set to ' + role.defaultDelegate + '.'}`;
 }
@@ -68,14 +81,14 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
   const inheritedLayout = useERC20Weight(assetMode === 'erc20' ? undefined : source);
   const layout = assetMode === 'erc20' ? erc20Adapter?.layout : inheritedLayout;
   const allowComplete = assetMode === 'erc20' && !!erc20Adapter?.allowComplete;
-  const [review, setReview] = useState<Launch>();
+  const [review, setReview] = useState<Review>();
   const [created, setCreated] = useState<Address>();
   async function prepare(data: FormData) {
     setReview(undefined); setCreated(undefined);
     if (assetMode === 'erc20' && !erc20Adapter) throw Error('Find or deploy the ERC-20 adapter before reviewing the democracy.');
     const launch: Launch = { approval: readTrust(data, 'approval'), veto: readTrust(data, 'veto'), policy: readPolicy(data),
       token: address(weightSource ?? '', 'voting weight source'), instance: readSpawnPolicy(data), title: field(data, 'title'), description: field(data, 'description'), cid: field(data, 'cid') };
-    const at = await client.getBlockNumber();
+    const at = await client.getBlockNumber({ cacheTime: 0 });
     const factoryMode = field(data, 'tallyFactory');
     if (factoryMode === 'receipt' || factoryMode === 'whole') {
       const enrolled = factoryMode === 'receipt';
@@ -95,17 +108,17 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
       }
     }
     const trustReads = [...new Set([launch.approval.source, launch.veto.source])].filter(src => src !== zeroAddress).flatMap(src => [
-      client.readContract({ address: src, abi: delegation, functionName: 'delegatedTo', args: [account ?? zeroAddress] }),
-      client.readContract({ address: src, abi: delegation, functionName: 'delegatedToAt', args: [account ?? zeroAddress, at] })
+      client.readContract({ address: src, abi: delegation, functionName: 'delegatedTo', args: [account ?? zeroAddress], blockNumber: at }),
+      client.readContract({ address: src, abi: delegation, functionName: 'delegatedToAt', args: [account ?? zeroAddress, at], blockNumber: at })
     ]);
-    await Promise.all([...trustReads,
+    const [controllers] = await Promise.all([readControllers(client, launch, at), ...trustReads,
       client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'balanceOfAt', args: [account ?? zeroAddress, at], blockNumber: at }),
       (launch.policy.quorum !== 2 || factoryMode === 'whole') && client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'totalSupplyAt', args: [at], blockNumber: at }),
       launch.policy.stake !== '0' && client.readContract({ address: launch.instance.bondAsset === zeroAddress ? launch.token : launch.instance.bondAsset, abi: tokenAbi, functionName: 'allowance', args: [account ?? zeroAddress, democracy.address], blockNumber: at })
     ]);
-    setReview(launch);
+    setReview({ ...launch, controllers });
   }
-  async function submit(r: Launch) {
+  async function submit(r: Review) {
     const customPolicy = r.instance.bondAsset !== zeroAddress || r.instance.proposalFactory !== zeroAddress;
     const manifest = await publishOrImport(storage, { version: 1, kind: 'democracy', title: r.title, description: r.description, chainId,
       context: { parent: democracy.address, parentTopic: topic.id, token: r.token, approval: r.approval, veto: r.veto, policy: r.policy, ...(customPolicy ? r.instance : {}) } }, r.cid);
@@ -113,6 +126,10 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
       const { base, controller } = r.receiptFactory;
       const current = await checkReceiptFactory(client, r.instance.proposalFactory, { source: r.token, ...r.receiptFactory }, base);
       if (controller !== current.controller) throw Error('Factory control changed. Review the updated launch before submitting.');
+    }
+    const controllers = await readControllers(client, r);
+    for (const [source, controller] of r.controllers) {
+      if (controllers.get(source) !== controller) throw Error('Delegation control changed. Review the updated launch before submitting.');
     }
     const p = r.policy;
     const args = [
@@ -144,7 +161,7 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
       </fieldset>
     </form>
     {review && <div className="review"><h3>Launch review</h3><dl>
-      <dt>Voting asset</dt><dd>{nativeETH && 'Native ETH · '}{review.token}</dd><dt>Approval</dt><dd>{relationship(review.approval)}</dd><dt>Veto</dt><dd>{relationship(review.veto)}</dd>
+      <dt>Voting asset</dt><dd>{nativeETH && 'Native ETH · '}{review.token}</dd><dt>Approval</dt><dd>{relationship(review.approval, review.controllers)}</dd><dt>Veto</dt><dd>{relationship(review.veto, review.controllers)}</dd>
       {layout && <><dt>Underlying ERC-20</dt><dd>{layout.asset}</dd></>}
       {layout && 'verifier' in layout && <><dt>ERC-20 view verifier</dt><dd>{layout.verifier}</dd><dt>ERC-20 view program</dt><dd>{layout.imageId}</dd></>}
       <dt>Stake</dt><dd>{review.policy.stake} base units{review.instance.bondAsset !== zeroAddress && ` of ${review.instance.bondAsset}`}</dd>
