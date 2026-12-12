@@ -52,7 +52,7 @@ function optionLabel(index: number, value: Hex) {
 
 export function ProposalActions(props: ActionProps) {
   const { account, client, currentBlock, refresh } = useGovernance();
-  const [role, setRole] = useState('approval');
+  const [selectedAddress, setSelectedAddress] = useState(props.proposal.approval);
   // The option snapshot is temporarily unknown at each new block. Keep the wallet request alive across refreshes.
   const cancellation = useAction(account);
   // A one-block veto can open or reopen between directory scans. The usual
@@ -79,9 +79,15 @@ export function ProposalActions(props: ActionProps) {
   const winner = options.results && parameterWinner(options.results);
   const accepted = approval.state?.result === 2 && veto.state?.result === 1;
   const canSettle = settled === undefined && !!approval.state?.result && !!veto.state?.result && (!accepted || !parameter || winner !== undefined);
-  const index = parameter?.tracks.findIndex((_, i) => role === 'option-' + i) ?? -1;
-  const parent = role === 'veto' ? 'veto' : 'approval';
-  const selected = parent === 'approval' ? approval : veto;
+  const choices = parameter?.values.map((value, i) => ({
+    id: 'option-' + i, label: optionLabel(i, value), address: parameter.tracks[i], value
+  })) ?? [];
+  const tracks = [
+    { id: 'approval', label: 'Approval', address: props.proposal.approval, state: approval.state },
+    { id: 'veto', label: 'Veto', address: props.proposal.veto, state: veto.state },
+    ...choices
+  ];
+  const selected = tracks.find(t => t.address === selectedAddress) ?? tracks[0];
   return <section className="action-panel"><h2>Proposal tracks</h2>
     <div className="track-comparison"><TrackSummary name="Approval" address={props.proposal.approval} {...approval}/>
       <TrackSummary name="Veto" address={props.proposal.veto} {...veto}/></div>
@@ -89,9 +95,9 @@ export function ProposalActions(props: ActionProps) {
       <h3>Parameter votes</h3>
       <p>Vote on the proposal and separately on each acceptable value. Among values that pass quorum, the one with the most approval weight wins. A tie for first place or no passing value prevents execution.</p>
       {options.failed ? <button type="button" onClick={options.retry}>Retry option lookup</button> :
-        <dl>{parameter.values.map((value, i) => {
+        <dl>{choices.map(({ value, label }, i) => {
           const tally = options.results?.[i];
-          return <Fragment key={value}><dt>{optionLabel(i, value)}</dt>
+          return <Fragment key={value}><dt>{label}</dt>
             <dd>{tally ? `${['Pending', 'Rejected', 'Approved'][tally.result]} · ${tally.approves} approval units` : 'Loading tally…'}</dd></Fragment>;
         })}</dl>}
       {accepted && settled === undefined && <p role="status">{winner === undefined ? 'Waiting for all parameter results.' :
@@ -99,15 +105,14 @@ export function ProposalActions(props: ActionProps) {
           <>Winning value for option {winner + 1} <code>{parameter.values[winner]}</code></>}</p>}
     </>}
     <h2>Participate</h2>
-    <label>Ballot track<select value={role} onChange={e => setRole(e.target.value)}>
-      <option value="approval">Approval</option><option value="veto">Veto</option>
-      {parameter?.values.map((value, i) => <option key={value} value={'option-' + i}>{optionLabel(i, value)}</option>)}
+    <label>Ballot track<select value={selected.id} onChange={e => setSelectedAddress(tracks[e.currentTarget.selectedIndex].address)}>
+      {tracks.map(t => <option key={t.address} value={t.id}>{t.label}</option>)}
     </select></label>
-    {role === 'veto' && <p>An approval on this track supports vetoing the proposal.</p>}
-    {parameter && index >= 0 ?
-      <OptionTrack key={parameter.tracks[index]} {...props} selected={parameter.tracks[index]} value={parameter.values[index]} canSettle={canSettle} /> :
+    {selected.id === 'veto' && <p>An approval on this track supports vetoing the proposal.</p>}
+    {'value' in selected ?
+      <OptionTrack key={selected.address} {...props} selected={selected.address} value={selected.value} canSettle={canSettle} /> :
       <div hidden={!selected.state}>
-        <TrackActions key={props.proposal[parent]} {...props} selected={props.proposal[parent]} window={selected.state} canSettle={canSettle} />
+        <TrackActions key={selected.address} {...props} selected={selected.address} window={selected.state} canSettle={canSettle} />
       </div>}
     {settled === undefined && (approval.state?.result === 0 || veto.state?.result === 0 || accepted && options.results?.some(o => o.result === 0)) &&
       <UnfinishedRecovery {...props} task={cancellation} />}
