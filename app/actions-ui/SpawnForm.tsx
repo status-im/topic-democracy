@@ -1,11 +1,10 @@
-import { useEffect, useState } from 'react';
-import { isAddress, keccak256, parseAbi, parseEventLogs, zeroAddress, zeroHash } from 'viem';
+import { useState } from 'react';
+import { isAddress, parseAbi, parseEventLogs, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import type { TopicItem } from '../model.ts';
 import { delegation, factory, tokenAbi } from './contracts.ts';
-import { ERC20WeightSetup } from './ERC20WeightSetup.tsx';
-import { mainnetWETH9CodeHash } from './erc20Proof.ts';
+import { ERC20WeightSetup, type PreparedAdapter } from './ERC20WeightSetup.tsx';
 import { useERC20Weight } from './useERC20Weight.ts';
 import { SpawnPolicyFields, checkReceiptFactory, readSpawnPolicy } from './SpawnPolicyFields.tsx';
 import { address, field, MetadataFields, PeriodFields, publishOrImport, readPolicy, useAction, useVotingToken, WalletPrompt } from './common.tsx';
@@ -62,27 +61,13 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
   const [assetMode, setAssetMode] = useState('parent');
   const [separateBond, setSeparateBond] = useState(false);
   const [customToken, setCustomToken] = useState('');
-  const [erc20Adapter, setERC20Adapter] = useState<Address>();
-  const weightSource = assetMode === 'erc20' ? erc20Adapter : assetMode === 'native' ? addresses.NativeETHWeight : assetMode === 'parent' ? parentToken : customToken;
+  const [erc20Adapter, setERC20Adapter] = useState<PreparedAdapter>();
+  const weightSource = assetMode === 'erc20' ? erc20Adapter?.adapter : assetMode === 'native' ? addresses.NativeETHWeight : assetMode === 'parent' ? parentToken : customToken;
   const nativeETH = !!addresses.NativeETHWeight && weightSource?.toLowerCase() === addresses.NativeETHWeight.toLowerCase();
   const source = weightSource && isAddress(weightSource) && weightSource.toLowerCase() !== zeroAddress ? weightSource : undefined;
-  const layout = useERC20Weight(source);
-  const [completeSource, setCompleteSource] = useState<Address>();
-  useEffect(() => {
-    let active = true;
-    setCompleteSource(undefined);
-    if (assetMode === 'erc20' && source && layout && (!('totalSupplySlot' in layout) || layout.totalSupplySlot !== undefined)) {
-      const adapter = source;
-      void (async () => {
-        const at = await client.getBlockNumber({ cacheTime: 0 });
-        const [code] = await Promise.all([client.getCode({ address: layout.asset, blockNumber: at }),
-          client.readContract({ address: adapter, abi: tokenAbi, functionName: 'totalSupplyAt', args: [at], blockNumber: at })]);
-        if (active && code && code !== '0x' && keccak256(code) !== mainnetWETH9CodeHash) setCompleteSource(adapter);
-      })().catch(() => {});
-    }
-    return () => { active = false; };
-  }, [assetMode, client, layout, source]);
-  const allowComplete = assetMode === 'erc20' && !!source && source === completeSource;
+  const inheritedLayout = useERC20Weight(assetMode === 'erc20' ? undefined : source);
+  const layout = assetMode === 'erc20' ? erc20Adapter?.layout : inheritedLayout;
+  const allowComplete = assetMode === 'erc20' && !!erc20Adapter?.allowComplete;
   const [review, setReview] = useState<Launch>();
   const [created, setCreated] = useState<Address>();
   async function prepare(data: FormData) {
@@ -150,7 +135,7 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
           <option value="custom">Use another snapshot contract</option>
         </select></label>
         {assetMode === 'custom' && <label>Snapshot voting token<input value={customToken} onChange={e => setCustomToken(e.target.value)} required spellCheck={false} /></label>}
-        {assetMode === 'erc20' && addresses.ERC20StorageWeightFactory && <ERC20WeightSetup factory={addresses.ERC20StorageWeightFactory} onSelect={setERC20Adapter} />}
+        {assetMode === 'erc20' && addresses.ERC20StorageWeightFactory && <ERC20WeightSetup factory={addresses.ERC20StorageWeightFactory} onSelect={adapter => { setERC20Adapter(adapter); setReview(undefined); setCreated(undefined); }} />}
         {nativeETH && <p>Wallet ETH at each track’s closing block determines voting weight. Native ETH uses simple majority.</p>}
         {tokenError && <p role="alert">{tokenError}</p>}
         <TrustSelector role="approval" topic={topic} topics={topics} /><TrustSelector role="veto" topic={topic} topics={topics} />
