@@ -102,7 +102,7 @@ contract DelegationTest is Test {
     }
 
     function testSameBlockHistoryKeepsTheLastChoiceAfterLaterChanges() public {
-        DelegationAbstract child = childOf(root, dana);
+        Delegation child = childOf(root, dana);
         setAndCheckDelegate(root, alice, bob);
         vm.roll(101);
         setAndCheckDelegate(child, alice, bob);

@@ -4,6 +4,7 @@ pragma solidity 0.9.0;
 import {DemocracyFixture, Proposal} from "./Democracy.t.sol";
 import {ERC20Token} from "../../contracts/token/ERC20Token.sol";
 import {MiniMeToken} from "../../contracts/token/MiniMeToken.sol";
+import {StakeEscrow} from "../../contracts/democracy/StakeEscrow.sol";
 import {ProposalBond} from "../../contracts/democracy/ProposalBond.sol";
 import {
     DemocracyFactory,
@@ -58,7 +59,7 @@ contract SeparateBondTest is DemocracyFixture {
         (ERC20Token lockedAsset, uint256 owed) = democracy.proposalBond(address(approval));
         assertEq(address(lockedAsset), address(bond));
         assertEq(owed, STAKE);
-        assertEq(bond.balanceOf(address(democracy)), STAKE);
+        assertEq(bond.balanceOf(address(democracy.stakeEscrow())), STAKE);
         _decide(approval, veto, false);
         assertEq(approval.results(uint8(YES)), 100);
 
@@ -87,7 +88,7 @@ contract SeparateBondTest is DemocracyFixture {
         bond.setFee(1);
         vm.expectRevert(ProposalBond.InexactTransfer.selector);
         democracy.executeProposal(approval);
-        assertEq(bond.balanceOf(address(democracy)), STAKE);
+        assertEq(bond.balanceOf(address(democracy.stakeEscrow())), STAKE);
         bond.setFee(0);
         (bool executed,) = democracy.executeProposal(approval);
         assertTrue(executed);
@@ -131,6 +132,17 @@ contract SeparateBondTest is DemocracyFixture {
         token.approve(address(child), 5);
         child.newProposalWithBond(0, delegate, "", block.number + 3, keccak256("manifest"), ERC20Token(address(token)));
         vm.stopPrank();
-        assertEq(token.balanceOf(address(child)), 5);
+        assertEq(token.balanceOf(address(child)), 0);
+        assertEq(token.balanceOf(address(child.stakeEscrow())), 5);
+        SpawnedDemocracy sibling = factory.spawn(
+            DemocracyCore(address(0)), 0, token, choice, choice, 0, SIMPLE, [uint256(3), 8, 12], keccak256("sibling")
+        );
+        assertNotEq(address(child.stakeEscrow()), address(sibling.stakeEscrow()));
+        assertFalse(child.isTopicAllowed(0, address(child.stakeEscrow()), ""));
+        ERC20Token asset = ERC20Token(address(token));
+        StakeEscrow escrow = child.stakeEscrow();
+        vm.prank(address(sibling));
+        vm.expectRevert("Unauthorized");
+        escrow.release(asset, voter, 5);
     }
 }

@@ -5,9 +5,10 @@ import {MiniMeToken} from "../token/MiniMeToken.sol";
 import {IDelegation} from "./delegation/IDelegation.sol";
 import {DelegationFactory} from "./delegation/DelegationFactory.sol";
 import {IProposal} from "./proposal/IProposal.sol";
-import {ProposalFactory} from "./proposal/ProposalFactory.sol";
+import {ProposalCreator, ProposalFactory} from "./proposal/ProposalFactory.sol";
 import {Proposal} from "./proposal/Proposal.sol";
 import {WeightRequirements} from "./WeightRequirements.sol";
+import {StakeEscrow} from "./StakeEscrow.sol";
 import {ProposalBond} from "./ProposalBond.sol";
 import {ERC20Token} from "../token/ERC20Token.sol";
 
@@ -73,6 +74,20 @@ abstract contract DemocracyCore {
     FactoryPolicy[] private factoryPolicies;
     mapping(ProposalFactory => mapping(IProposal.QuorumType => uint256)) private policyIndexPlusOne;
 
+    // Each clone creates its own escrow during initialization, outside the shared implementation.
+    StakeEscrow public stakeEscrow;
+
+    function _initializeAssets(MiniMeToken source) internal {
+        _checkToken(source);
+        token = source;
+        stakeEscrow = new StakeEscrow();
+    }
+
+    function _checkToken(MiniMeToken source) private view {
+        require(address(source).code.length > 0, "Invalid token");
+        source.balanceOfAt(address(this), block.number);
+    }
+
     modifier selfOnly {
         require(msg.sender == address(this), "Unauthorized");
         _;
@@ -123,7 +138,7 @@ abstract contract DemocracyCore {
         address proponent = proposal.proponent;
         uint256 amount = proposal.lockedStake;
         delete proposals[address(approval)];
-        if (amount != 0) ProposalBond.move(asset, proponent, amount, true);
+        if (amount != 0) stakeEscrow.release(asset, proponent, amount);
         emit ProposalSettled(address(approval), Settlement.CancelledIncomplete);
     }
 
@@ -151,6 +166,7 @@ abstract contract DemocracyCore {
 
     function _newProposal(bytes32 _topicId, address _destination, bytes calldata _data, uint256 blockStart, bytes32 manifestHash) internal {
         require(_destination != address(0), "Missing destination");
+        require(_destination != address(stakeEscrow), "Reserved destination");
         Topic memory topic = topics[_topicId];
         require(address(topic.approveDelegation) != address(0), "Invalid topic");
         require(isTopicAllowed(_topicId, _destination, _data)); //require call allowance
@@ -158,7 +174,7 @@ abstract contract DemocracyCore {
         MiniMeToken proposalToken = token;
         ERC20Token stakeToken = bondAsset();
         if(topic.stakeValue > 0) {
-            ProposalBond.move(stakeToken, msg.sender, topic.stakeValue, false);
+            ProposalBond.collect(stakeToken, address(stakeEscrow), topic.stakeValue);
         }
         uint256 blockEnd = blockStart + topic.votingBlockDelay;
         bytes32 dataHash = keccak256(
@@ -191,11 +207,13 @@ abstract contract DemocracyCore {
             outcome = Settlement.Vetoed;
         } else if (!proposal.isApproved()) {
             outcome = Settlement.Rejected;
-        } else {
-            if (pdata.lockedStake > 0) {
-                ProposalBond.move(pdata.stakeToken, pdata.proponent, pdata.lockedStake, true);
-            }
-            if(isTopicAllowed(pdata.topic, pdata.destination, pdata.data)){
+        }
+        bool approved = outcome == Settlement.Executed;
+        if (pdata.lockedStake > 0) {
+            stakeEscrow.release(pdata.stakeToken, approved ? pdata.proponent : address(this), pdata.lockedStake);
+        }
+        if (approved) {
+            if (isTopicAllowed(pdata.topic, pdata.destination, pdata.data)) {
                 (success, r) = pdata.destination.call(pdata.data);
                 checkCallResult(success, r);
                 checkTokenResult(pdata, r);
@@ -351,8 +369,7 @@ abstract contract DemocracyCore {
     }
 
     function _setToken(MiniMeToken _token) private {
-        require(address(_token) != address(0), "Bad call");
-        _token.balanceOfAt(address(this), block.number);
+        _checkToken(_token);
         if (needsSnapshotSupply) WeightRequirements.requireSupply(_token);
         if (needsTokenBonds && address(configuredBondAsset) == address(0)) {
             WeightRequirements.requireTokenBond(ERC20Token(address(_token)));
@@ -365,7 +382,15 @@ abstract contract DemocracyCore {
     }
 
     function _checkFactory(ProposalFactory factory, MiniMeToken source, IProposal.QuorumType quorum) private view {
+        // A generic factory can share the same implementation but cannot supply the controller.
+        require(
+            address(factory).code.length > 0
+                && factory.supportsInterface{gas: 30_000}(type(ProposalCreator).interfaceId),
+            "Invalid proposal factory"
+        );
         address implementation = address(factory.base());
+        // Unified proposal models initialize their own clones. Delegation models have no voting period.
+        Proposal(implementation).voteBlockEnd();
         (bool ok, bytes memory result) = implementation.staticcall(abi.encodeCall(Proposal.validateSource, (source, quorum)));
         if (!ok && result.length != 0) checkCallResult(false, result);
         require(ok && result.length == 32 && bytes32(result) == bytes32(uint256(1)), "Factory lacks source validation");
@@ -424,6 +449,7 @@ abstract contract DemocracyCore {
         view 
         returns (bool) 
     {
+        if (destination == address(stakeEscrow)) return false;
         if(topic == bytes32(0)) {
             return true; //root topic can always everything
         }
@@ -456,10 +482,9 @@ contract Democracy is DemocracyCore {
         uint256 votingBlockDelay,
         uint256 tabulationBlockDelay
     ) {
-        token = _token;
+        _initializeAssets(_token);
         delegationFactory = _delegationFactory;
         _registerWeightRequirements(_stakeValue, _quorumType);
-        _token.balanceOfAt(address(this), block.number);
         _registerFactory(_proposalFactory, _quorumType);
 
         topics[bytes32(0)] = Topic(

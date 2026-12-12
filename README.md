@@ -200,15 +200,15 @@ Each poll creation message carries its own random 32-byte `nonce`. Recompute the
 
 ### Factories and snapshots
 
-A typed factory needs a deployed implementation and initializer. Switch the active implementation before removing its prototype. Existing upgrade and extension approvals remain until explicitly revoked.
+Typed governance factories create clones of their active implementation. Changing the implementation affects future instances only.
 
-Democracy requires a factory that advertises the seven-argument `ProposalCreator` interface through ERC-165. `ProposalFactory` supplies the caller as controller. A generic `InstanceFactory` forwards the arguments unchanged, even when configured with the same proposal implementation and initializer. For deterministic creation with `newInstance`, encode the eight-argument initializer with an explicit controller.
+Democracy requires a factory that advertises the seven-argument `ProposalCreator` interface through ERC-165 and an implementation that accepts the voting source and quorum. `ProposalFactory.createProposal` supplies the caller as controller. A generic `InstanceFactory` forwards the arguments unchanged, even when configured with the same proposal implementation. For deterministic creation with `newInstance`, encode the eight-argument initializer with an explicit controller.
 
 A token clone inherits the closing state of the selected block. Wait until the next block before transferring, minting or burning in the clone.
 
 ### Action execution
 
-Approve the Democracy contract to collect the proposal deposit. It sends the deposit directly to its `stakeEscrow()`, separately from treasury funds and spending allowances. Settlement refunds an approved, unvetoed proposal in its original token. A rejected or vetoed proposal forfeits its deposit to the treasury at settlement. If the topic's permission was revoked, an approved proposal still receives its refund and the action is skipped.
+Approve the Democracy contract to collect the proposal deposit. It sends the deposit directly to its `stakeEscrow()`, separately from treasury funds and spending allowances. Settlement refunds an approved, unvetoed proposal in its original token. A rejected or vetoed proposal forfeits its deposit to the treasury at settlement. If the topic's permission was revoked, an approved proposal still receives its refund and the action is skipped. Cancelling an unfinished packed tally after its grace period returns the deposit to the original proposer.
 
 Finalized proposals keep their results on chain. If the target reverts or the stake refund fails, the transaction rolls back. Anyone can retry `executeProposal` after the cause is resolved. A successful retry executes the action and refunds the stake once. A finalized proposal's controller can recover its ETH separately with `withdrawEther(recipient)`.
 

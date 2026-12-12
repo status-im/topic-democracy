@@ -20,7 +20,7 @@ contract UnfinishedTallyTest is DemocracyFixture {
     function _holders() private view returns (address[] memory holders) {
         holders = new address[](2);
         holders[0] = voter;
-        holders[1] = address(democracy); // The original stake is part of the electorate at both closing blocks.
+        holders[1] = address(democracy.stakeEscrow()); // The original stake is part of the electorate at both closing blocks.
     }
 
     function testLateUnfinishedVetoIsCancelledAndOriginalBondRefundedOnce() public {
@@ -58,6 +58,7 @@ contract UnfinishedTallyTest is DemocracyFixture {
         democracy.cancelUnfinishedProposal(approval);
         assertEq(token.balanceOf(voter), 100);
         assertEq(token.balanceOf(address(democracy)), 0);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), 0);
         assertEq(democracy.unfinishedCancellationBlock(approval), 0);
         vm.expectRevert("Cancellation unavailable");
         democracy.cancelUnfinishedProposal(approval);

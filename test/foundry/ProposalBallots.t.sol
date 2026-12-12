@@ -41,7 +41,7 @@ contract ProposalBallotsTest is GovernanceFixture {
     }
 
     function testMissingBatchIsDistinctFromInvalidProof() public {
-        ProposalBase p = _openProposal();
+        Proposal p = _openProposal();
         bytes memory sig = _signature(1, p.getVoteHash(YES));
         bytes32[] memory proof = new bytes32[](0);
         vm.expectRevert("Unknown ballot batch");

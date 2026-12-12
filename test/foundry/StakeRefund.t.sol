@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity 0.9.0;
 
+import {ERC20Token} from "../../contracts/token/ERC20Token.sol";
 import {StakeEscrow} from "../../contracts/democracy/StakeEscrow.sol";
 import {DemocracyFixture} from "./Democracy.t.sol";
 import {MiniMeToken} from "../../contracts/token/MiniMeToken.sol";
@@ -41,7 +42,7 @@ contract StakeRefundTest is DemocracyFixture {
         StakeEscrow escrow = democracy.stakeEscrow();
         assertFalse(democracy.isTopicAllowed(0, address(escrow), ""));
         vm.expectRevert("Unauthorized");
-        escrow.release(token, voter, STAKE);
+        escrow.release(ERC20Token(address(token)), voter, STAKE);
         uint256 start = vm.getBlockNumber() + START_DELAY;
         vm.prank(voter);
         vm.expectRevert("Reserved destination");
@@ -50,10 +51,10 @@ contract StakeRefundTest is DemocracyFixture {
     }
 
     function testPaymentCannotSpendAnotherPendingRefund() public {
-        (ProposalBase payment, ProposalBase veto) =
+        (Proposal payment, Proposal veto) =
             _propose(0, address(token), abi.encodeCall(token.transfer, (delegate, 1)));
         _decide(payment, veto, false);
-        ProposalBase pending = _approvedAction();
+        Proposal pending = _approvedAction();
         vm.expectRevert("Token action failed");
         democracy.executeProposal(payment);
         assertEq(token.balanceOf(delegate), 0);
@@ -65,6 +66,7 @@ contract StakeRefundTest is DemocracyFixture {
         // A treasury allowance must not let its spender draw on an outstanding refund.
         vm.prank(delegate);
         assertFalse(token.transferFrom(address(democracy), delegate, 1));
+        assertEq(token.allowance(address(democracy), delegate), 42);
         _mint(address(democracy), 1);
         (bool paid,) = democracy.executeProposal(payment);
         assertTrue(paid);
@@ -73,7 +75,7 @@ contract StakeRefundTest is DemocracyFixture {
     }
 
     function testRejectedDepositBecomesTreasuryFundsOnlyAfterSettlement() public {
-        (ProposalBase approval, ProposalBase veto) = _propose(0, delegate, "");
+        (Proposal approval, Proposal veto) = _propose(0, delegate, "");
         vm.roll(veto.tabulationBlockEnd() + 1);
         approval.finalize();
         veto.finalize();
@@ -87,10 +89,10 @@ contract StakeRefundTest is DemocracyFixture {
     }
 
     function testFundedActionLeavesSecondRefundAvailable() public {
-        (ProposalBase payment, ProposalBase veto) =
+        (Proposal payment, Proposal veto) =
             _propose(0, address(token), abi.encodeCall(token.transfer, (delegate, 1)));
         _decide(payment, veto, false);
-        ProposalBase pending = _approvedAction();
+        Proposal pending = _approvedAction();
         _mint(address(democracy), 1);
         (bool paid,) = democracy.executeProposal(payment);
         assertTrue(paid);

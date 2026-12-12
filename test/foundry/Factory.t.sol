@@ -2,15 +2,15 @@
 pragma solidity 0.9.0;
 
 import {DemocracyFixture} from "./Democracy.t.sol";
-import {ProposalBase, ProposalFactory} from "./GovernanceFixture.sol";
+import {Proposal, ProposalFactory} from "./GovernanceFixture.sol";
 import {ProposalCreator} from "../../contracts/democracy/proposal/ProposalFactory.sol";
+import {Delegation} from "../../contracts/democracy/delegation/Delegation.sol";
+import {ERC1167} from "../../contracts/deploy/ERC1167.sol";
+import {IInstance} from "../../contracts/deploy/IInstance.sol";
 import {Instance} from "../../contracts/deploy/Instance.sol";
-import {InstanceAbstract} from "../../contracts/deploy/InstanceAbstract.sol";
 import {InstanceFactory} from "../../contracts/deploy/InstanceFactory.sol";
 
 contract FactoryTest is DemocracyFixture {
-    InstanceAbstract private constant NONE = InstanceAbstract(address(0));
-
     function testProposalCreationInterfaceMatchesTheControllerAssigningOverload() public view {
         bytes4 selector = ProposalCreator.createProposal.selector;
         assertTrue(proposalFactory.supportsInterface(selector));
@@ -20,10 +20,10 @@ contract FactoryTest is DemocracyFixture {
     }
 
     function testGenericFactoryCannotReplaceRootProposalFactory() public {
-        InstanceAbstract implementation = proposalFactory.base();
-        InstanceFactory generic = new InstanceFactory(implementation, proposalFactory.getInit(implementation), NONE);
+        IInstance implementation = proposalFactory.base();
+        InstanceFactory generic = new InstanceFactory(implementation, implementation);
         ProposalFactory candidate = ProposalFactory(address(generic));
-        (ProposalBase approval, ProposalBase veto) =
+        (Proposal approval, Proposal veto) =
             _propose(0, address(democracy), abi.encodeCall(democracy.setProposalFactory, (bytes32(0), candidate)));
         _decide(approval, veto, false);
         vm.expectRevert("Invalid proposal factory");
@@ -34,66 +34,34 @@ contract FactoryTest is DemocracyFixture {
         assertEq(token.allowance(address(democracy), delegate), 1);
     }
 
-    function testActivePrototypesCannotBeDeletedOrOverwrittenWithoutInitialization() public {
-        InstanceAbstract implementation = proposalFactory.base();
-        InstanceAbstract initializer = proposalFactory.getInit(implementation);
-        vm.expectRevert("Active prototype");
-        proposalFactory.delPrototype(implementation);
-        vm.expectRevert("Invalid initializer");
-        proposalFactory.addPrototype(implementation, NONE, NONE);
-        vm.expectRevert("Invalid base");
-        proposalFactory.updateBase(InstanceAbstract(voter), initializer, NONE, false, false);
+    function testTypedFactoriesRequireDeployedCodeForTheirUnifiedModel() public {
+        IInstance implementation = proposalFactory.base();
+        vm.expectRevert(abi.encodeWithSelector(ERC1167.MissingCode.selector, voter));
+        new ProposalFactory(Proposal(voter));
+        vm.expectRevert(abi.encodeWithSelector(ERC1167.MissingCode.selector, voter));
+        proposalFactory.setImplementation(IInstance(voter));
         assertEq(address(proposalFactory.base()), address(implementation));
-        assertEq(address(proposalFactory.getInit(implementation)), address(initializer));
         assertEq(address(_openProposal().token()), address(token));
-
-        InstanceAbstract delegationBase = delegationFactory.base();
-        vm.expectRevert("Active prototype");
-        delegationFactory.delPrototype(delegationBase);
-        vm.expectRevert("Invalid initializer");
-        delegationFactory.updateBase(delegationBase, InstanceAbstract(voter), NONE, false, false);
-        assertEq(delegationFactory.createDelegation(delegation, voter, delegate).controller(), voter);
     }
 
-    function testTypedConstructorRejectsMissingInitializer() public {
-        InstanceAbstract implementation = proposalFactory.base();
-        vm.expectRevert("Invalid initializer");
-        new ProposalFactory(implementation, NONE, NONE);
-    }
-
-    function testRetiredPrototypeCannotCreateNewProposalsButKeepsApprovedUpgrade() public {
-        InstanceAbstract oldBase = proposalFactory.base();
-        InstanceAbstract initializer = proposalFactory.getInit(oldBase);
-        InstanceAbstract replacement = InstanceAbstract(deployCode("ProposalBase.sol:ProposalBase"));
-        proposalFactory.updateBase(replacement, initializer, NONE, true, false);
-        proposalFactory.delPrototype(oldBase);
-        assertFalse(proposalFactory.isBase(oldBase));
-        assertEq(address(proposalFactory.getInit(oldBase)), address(0));
-        assertTrue(proposalFactory.isUpgradable(oldBase, replacement));
+    function testRetiredModelCannotCreateNewProposalsButExistingInstancesStayFixed() public {
+        IInstance oldBase = proposalFactory.base();
+        Proposal first = _openProposal();
+        Proposal replacement = Proposal(deployCode("Proposal.sol:Proposal"));
+        proposalFactory.setImplementation(replacement);
+        assertEq(address(first.base()), address(oldBase));
         assertEq(address(_openProposal().base()), address(replacement));
         bytes memory data = _initialization(voter);
-        vm.expectRevert("Unregistered initializer");
-        proposalFactory.newInstance(oldBase, initializer, data, 42);
-    }
-
-    function testEmergencyBaseIsRecognizedUntilItsLastReferenceIsRemoved() public {
-        InstanceAbstract implementation = proposalFactory.base();
-        InstanceAbstract initializer = proposalFactory.getInit(implementation);
-        InstanceAbstract other = InstanceAbstract(deployCode("ProposalBase.sol:ProposalBase"));
-        InstanceAbstract emergency = InstanceAbstract(deployCode("ProposalBase.sol:ProposalBase"));
-        proposalFactory.addPrototype(implementation, initializer, emergency);
-        proposalFactory.addPrototype(other, initializer, emergency);
-        proposalFactory.delPrototype(other);
-        assertTrue(proposalFactory.isBase(emergency));
-        proposalFactory.addPrototype(implementation, initializer, NONE);
-        assertFalse(proposalFactory.isBase(emergency));
+        vm.expectRevert("Unregistered implementation");
+        proposalFactory.newInstance(oldBase, data, 42);
     }
 
     function testMissingInitializerAtCreationRollsBackStake() public {
-        vm.etch(address(proposalFactory.getInit(proposalFactory.base())), "");
+        address implementation = address(proposalFactory.base());
+        vm.etch(implementation, "");
         uint256 start = vm.getBlockNumber() + START_DELAY;
         vm.prank(voter);
-        vm.expectRevert("Invalid initializer");
+        vm.expectRevert(abi.encodeWithSelector(ERC1167.MissingCode.selector, implementation));
         democracy.newProposal(0, delegate, "", start);
         assertEq(token.balanceOf(voter), 100);
         assertEq(token.allowance(voter, address(democracy)), 100);
@@ -101,37 +69,41 @@ contract FactoryTest is DemocracyFixture {
     }
 
     function testDelegationRejectsMissingInitializerAndNonInitializingCalls() public {
-        InstanceAbstract implementation = delegationFactory.base();
-        InstanceAbstract initializer = delegationFactory.getInit(implementation);
-        bytes memory data = abi.encodeWithSignature("createDelegation(address)", delegation);
-        vm.expectRevert("Invalid initializer");
-        delegationFactory.newInstance(implementation, NONE, data, 42);
-        (bool ok,) = address(delegationFactory).call(abi.encodeWithSignature("parentDelegation()"));
-        assertFalse(ok);
-        vm.etch(address(initializer), "");
-        vm.expectRevert("Invalid initializer");
+        IInstance implementation = delegationFactory.base();
+        bytes memory data = abi.encodeCall(Delegation.initialize, (delegation, payable(voter), delegate));
+        IInstance wrongBase = proposalFactory.base();
+        vm.expectRevert("Unregistered implementation");
+        delegationFactory.newInstance(wrongBase, data, 42);
+        vm.expectRevert("Invalid delegation initializer");
+        delegationFactory.newInstance(implementation, abi.encodeWithSignature("parentDelegation()"), 42);
+        vm.expectRevert("Invalid delegation initializer");
+        delegationFactory.newInstance(implementation, "", 42);
+        assertEq(Delegation(delegationFactory.newInstance(implementation, data, 42)).controller(), voter);
+        vm.etch(address(implementation), "");
+        vm.expectRevert(abi.encodeWithSelector(ERC1167.MissingCode.selector, address(implementation)));
         delegationFactory.createDelegation(delegation);
     }
 
+    function testCloneCannotBeUsedAsAnUninitializedModel() public {
+        Proposal clone = _openProposal();
+        proposalFactory.setImplementation(clone);
+        bytes memory data = _initialization(voter);
+        vm.expectRevert("Invalid clone target");
+        proposalFactory.newInstance(clone, data, 42);
+        vm.expectRevert("Invalid clone target");
+        _openProposal();
+    }
+
     function _initialization(address controller) private view returns (bytes memory) {
-        return abi.encodeWithSignature(
-            "createProposal(address,address,bytes32,uint256,uint256,uint256,uint8,address)",
-            token,
-            delegation,
-            keccak256("agenda"),
-            10,
-            vm.getBlockNumber(),
-            5,
-            SIMPLE,
-            controller
+        return abi.encodeCall(
+            Proposal.initialize, (token, delegation, keccak256("agenda"), 10, vm.getBlockNumber(), 5, SIMPLE, payable(controller))
         );
     }
 
     function testDeterministicProposalRequiresExplicitController() public {
-        InstanceAbstract implementation = proposalFactory.base();
-        InstanceAbstract initializer = proposalFactory.getInit(implementation);
+        IInstance implementation = proposalFactory.base();
         bytes memory implicitData = abi.encodeWithSignature(
-            "createProposal(address,address,bytes32,uint256,uint256,uint256,uint8)",
+            "initialize(address,address,bytes32,uint256,uint256,uint256,uint8)",
             token,
             delegation,
             keccak256("agenda"),
@@ -141,16 +113,14 @@ contract FactoryTest is DemocracyFixture {
             SIMPLE
         );
         vm.expectRevert("Explicit controller required");
-        proposalFactory.newInstance(implementation, initializer, implicitData, 42);
-        InstanceFactory generic = new InstanceFactory(implementation, initializer, NONE);
-        vm.expectRevert("deploy failed");
-        generic.newInstance(implementation, initializer, implicitData, 42);
-
+        proposalFactory.newInstance(implementation, implicitData, 42);
+        vm.expectRevert("Explicit controller required");
+        proposalFactory.newInstance(implementation, abi.encodeWithSignature("voteBlockEnd()"), 42);
         vm.prank(voter);
-        ProposalBase ordinary = _openProposal();
+        Proposal ordinary = _openProposal();
         bytes memory data = _initialization(voter);
-        ProposalBase deterministic =
-            ProposalBase(address(proposalFactory.newInstance(implementation, initializer, data, 42)));
+        Proposal deterministic = Proposal(proposalFactory.newInstance(implementation, data, 42));
+        assertEq(address(deterministic), proposalFactory.predictInstanceAddress(implementation, data, 42));
         assertEq(ordinary.controller(), voter);
         assertEq(deterministic.controller(), ordinary.controller());
         vm.prank(voter);
@@ -166,9 +136,9 @@ contract FactoryTest is DemocracyFixture {
     }
 
     function testGenericFactoryStillAllowsInstancesWithoutInitialization() public {
-        InstanceAbstract implementation = delegationFactory.base();
-        InstanceFactory generic = new InstanceFactory(implementation, NONE, NONE);
-        Instance clone = generic.newInstance(implementation, NONE, "", 42);
+        IInstance implementation = delegationFactory.base();
+        InstanceFactory generic = new InstanceFactory(implementation, implementation);
+        Instance clone = generic.newInstance(implementation, IInstance(address(0)), "", 42);
         assertEq(address(clone.base()), address(implementation));
     }
 }

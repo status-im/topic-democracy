@@ -3,6 +3,7 @@ pragma solidity 0.9.0;
 
 import {Vm} from "forge-std/Vm.sol";
 import {GovernanceFixture, Proposal, IDelegation} from "./GovernanceFixture.sol";
+import {ProposalFactory} from "../../contracts/democracy/proposal/ProposalFactory.sol";
 import {Democracy, DemocracyCore} from "../../contracts/democracy/Democracy.sol";
 import {MiniMeToken} from "../../contracts/token/MiniMeToken.sol";
 import {Delegation} from "../../contracts/democracy/delegation/Delegation.sol";
@@ -95,12 +96,57 @@ contract DemocracyTest is DemocracyFixture {
             START_DELAY, VOTING_DELAY, TABULATION_DELAY, new address[](0), new bytes4[](0));
         _assertDelegationControllers(bytes32(0));
         _assertDelegationControllers(child);
+        DemocracyCore.Topic memory root = democracy.topicInfo(0);
+        DemocracyCore.Topic memory branch = democracy.topicInfo(child);
+        vm.startPrank(voter);
+        root.approveDelegation.delegate(delegate);
+        root.vetoDelegation.delegate(defaultVoter);
+        vm.stopPrank();
+        assertEq(branch.approveDelegation.delegatedTo(voter), delegate);
+        assertEq(branch.vetoDelegation.delegatedTo(voter), defaultVoter);
     }
 
     function _assertDelegationControllers(bytes32 topicId) private view {
         DemocracyCore.Topic memory topic = democracy.topicInfo(topicId);
         assertEq(Delegation(address(topic.approveDelegation)).controller(), address(democracy));
         assertEq(Delegation(address(topic.vetoDelegation)).controller(), address(democracy));
+    }
+
+    function testRejectsUnusableGovernanceDependenciesAndUnknownTopics() public {
+        address empty = makeAddr("not deployed");
+        bytes32 child = keccak256("child");
+        vm.startPrank(address(democracy));
+        vm.expectRevert("Invalid token");
+        democracy.setToken(MiniMeToken(payable(empty)));
+        vm.expectRevert("Invalid proposal factory");
+        democracy.setProposalFactory(0, ProposalFactory(empty));
+        vm.expectRevert("Invalid topic");
+        democracy.setProposalFactory(child, proposalFactory);
+        vm.expectRevert("Invalid proposal factory");
+        democracy.addTopic(child, ProposalFactory(empty), 0, 0, SIMPLE, 1, 2, 3, new address[](0), new bytes4[](0));
+        vm.expectRevert();
+        democracy.setToken(MiniMeToken(payable(address(delegationFactory))));
+        vm.expectRevert();
+        democracy.setProposalFactory(0, ProposalFactory(address(delegationFactory)));
+        democracy.addTopic(child, proposalFactory, 0, 0, SIMPLE, 1, 2, 3, new address[](0), new bytes4[](0));
+        democracy.setProposalFactory(child, proposalFactory);
+        vm.stopPrank();
+        assertEq(address(democracy.token()), address(token));
+        _pass(0, address(democracy), abi.encodeCall(democracy.setProposalFactory, (bytes32(0), proposalFactory)));
+        _pass(0, address(token), abi.encodeCall(token.approve, (delegate, 1)));
+        assertEq(token.allowance(address(democracy), delegate), 1);
+    }
+
+    function testInvalidGovernanceChangeRollsBackAndLeavesRootUsable() public {
+        ProposalFactory missing = ProposalFactory(makeAddr("not deployed"));
+        (Proposal approval, Proposal veto) =
+            _propose(0, address(democracy), abi.encodeCall(democracy.setProposalFactory, (bytes32(0), missing)));
+        _decide(approval, veto, false);
+        vm.expectRevert("Invalid proposal factory");
+        democracy.executeProposal(approval);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), STAKE);
+        _pass(0, address(token), abi.encodeCall(token.approve, (delegate, 1)));
+        assertEq(token.allowance(address(democracy), delegate), 1);
     }
 
     function testZeroDestinationIsRejectedBeforeCollectingStake() public {
@@ -174,7 +220,7 @@ contract DemocracyTest is DemocracyFixture {
         assertTrue(approval.isApproved());
     }
 
-    function testVetoBlocksActionAndLeavesStakeLocked() public {
+    function testVetoBlocksActionAndForfeitsStakeToTreasury() public {
         (Proposal approval, Proposal veto) =
             _propose(0, address(token), abi.encodeCall(token.approve, (delegate, 42)));
         _decide(approval, veto, true);
@@ -182,6 +228,7 @@ contract DemocracyTest is DemocracyFixture {
         assertFalse(executed);
         assertEq(token.allowance(address(democracy), delegate), 0);
         assertEq(token.balanceOf(address(democracy)), STAKE);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), 0);
         assertTrue(approval.isFinalized());
         assertTrue(veto.isApproved());
     }
@@ -223,6 +270,10 @@ contract DemocracyTest is DemocracyFixture {
         _pass(topic, address(token), approve);
         assertEq(token.allowance(address(democracy), voter), 42);
 
+        (Proposal pending, Proposal veto) =
+            _propose(topic, address(token), abi.encodeCall(token.approve, (voter, 0)));
+        _decide(pending, veto, false);
+
         destinations = new address[](3);
         selectors = new bytes4[](3);
         bool[] memory allowed = new bool[](3);
@@ -238,6 +289,11 @@ contract DemocracyTest is DemocracyFixture {
             abi.encodeCall(democracy.changeTopicAllowance, (topic, destinations, selectors, allowed))
         );
         assertFalse(democracy.isTopicAllowed(topic, address(token), approve));
+        (bool executed,) = democracy.executeProposal(pending);
+        assertFalse(executed);
+        assertEq(token.allowance(address(democracy), voter), 42);
+        vm.expectRevert("Invalid proposal");
+        democracy.executeProposal(pending);
         assertTrue(democracy.isTopicAllowed(topic, address(token), transfer));
         assertTrue(democracy.isTopicAllowed(topic, defaultVoter, ""));
         assertFalse(democracy.isTopicAllowed(topic, delegate, ""));
