@@ -4,7 +4,7 @@ import type { Deployment } from '../config.ts';
 import { useGovernance } from '../governance.tsx';
 import { address, field, uint, useAction, WalletPrompt } from './common.tsx';
 import { factoryAbi, readFactory, sameDispute, sameSettings, type Settings } from './spawnFactory.ts';
-import { checkAssertionWindow } from './proofSnapshot.ts';
+import { checkAssertionWindow, needsAssertionSupply } from './proofSnapshot.ts';
 import { packedTallyRetryBlocks, type DisputePolicy } from './optimistic.ts';
 
 const optimisticConstructor = parseAbi(['constructor(address source,bool enrolled,address verifier,bytes32 imageId,address collateral,uint256 assertionBond,uint256 challengeBond,uint256 reviewBlocks,uint256 responseBlocks,address treasury)']);
@@ -49,7 +49,7 @@ function usePreparedFactory({ source, verifier, imageId, enrolled }: FactorySele
     if (!source) throw Error('Select a voting source first.');
     const settings = { source, verifier, imageId, enrolled };
     if (optimistic) {
-      await checkAssertionWindow(client, source, !enrolled || optimistic.quorum !== 2, optimistic.dispute,
+      await checkAssertionWindow(client, source, needsAssertionSupply(enrolled, optimistic.quorum), optimistic.dispute,
         optimistic.tabulationDelay, await client.getBlockNumber({ cacheTime: 0 }));
     }
     let created = active;

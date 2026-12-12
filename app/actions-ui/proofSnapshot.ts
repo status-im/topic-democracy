@@ -24,7 +24,12 @@ export async function closedHead(client: PublicClient, close: bigint) {
 }
 
 const anchorAbi = parseAbi(['function blockHashes(uint256) view returns (bytes32)', 'function pinBlock(uint256) returns (bytes32)']);
-const storageRoot = parseAbi(['function storageRoots(uint256) view returns (bytes32)']);
+const storageRoot = parseAbi(['function storageRoots(uint256) view returns (bytes32)', 'function supplyFromAccountBalance() view returns (bool)']);
+
+export function needsAssertionSupply(enrolled: boolean, quorum: number) {
+  // Even an enrolled assertion needs the closing supply if blanks reduce the quorum base.
+  return !enrolled || quorum !== 2;
+}
 
 // The latest posting block is tabulationBlockEnd + retryBlocks - review - response.
 // Reserve one confirmation after close, any prerequisite transactions, and the post.
@@ -38,9 +43,12 @@ export async function checkAssertionWindow(client: PublicClient, source: Address
     const query = { address: source, args: [0n], blockNumber } as const;
     const anchor = await client.readContract({ ...query, abi: anchorAbi, functionName: 'blockHashes' }).catch(unsupportedRead);
     if (anchor !== undefined) {
-      // A view receipt is one transaction. Storage proofs first authenticate the token, then its supply.
+      // A view receipt and a WETH9 account proof each establish supply in one transaction.
       const root = await client.readContract({ ...query, abi: storageRoot, functionName: 'storageRoots' }).catch(unsupportedRead);
-      required += root === undefined ? 1n : 2n;
+      const accountSupply = root !== undefined && await client.readContract({
+        address: source, blockNumber, abi: storageRoot, functionName: 'supplyFromAccountBalance'
+      }).catch(unsupportedRead);
+      required += root === undefined || accountSupply ? 1n : 2n;
     }
   }
   if (tabulation + spare < required) {
@@ -56,8 +64,7 @@ export async function checkClaimWindow(client: PublicClient, source: Address, fa
   // Check format compatibility even when there is ample time for the supply proof.
   if (BigInt(delay) >= 5n) return;
   if (ballot.packed && ballot.dispute) {
-    // Even an enrolled assertion needs the closing supply if blanks reduce the quorum base.
-    return checkAssertionWindow(client, source, !ballot.packed.enrolled || quorum !== 2, ballot.dispute, delay, blockNumber);
+    return checkAssertionWindow(client, source, needsAssertionSupply(ballot.packed.enrolled, quorum), ballot.dispute, delay, blockNumber);
   }
   if (ballot.packed || BigInt(delay) >= 4n) return;
   const anchor = await client.readContract({ address: source, abi: anchorAbi, functionName: 'blockHashes', args: [0n], blockNumber }).catch(unsupportedRead);

@@ -15,6 +15,27 @@ const factoryAbi = parseAbi([
 const vote = parseAbi(['function voteDirect(uint8)']);
 const verifierAbi = parseAbi(['function IMAGE() view returns(bytes32)']);
 
+test('new proposals require a blank-aware implementation for both receipt electorates and claims', async t => {
+  const { client, deploy } = await startProofChain(t);
+  const reader = createPublicClient({ transport: custom({ request: client.request }), cacheTime: 0 });
+  const legacy = createPublicClient({ transport: custom({ request: async ({ method, params }) => {
+    if (method === 'eth_call' && params[0].data.startsWith(toFunctionSelector('getVoteHash(uint8)'))) return zeroHash;
+    return client.transport.request({ method, params });
+  } }) });
+  const source = await deploy('MiniMeToken', [zeroAddress, zeroAddress, 0n, 'Votes', 0, 'V', true]);
+  const verifier = await deploy('JournalFixture', [], 'PackedProposal.t');
+  const image = await reader.readContract({ address: verifier, abi: verifierAbi, functionName: 'IMAGE' });
+  for (const factory of [
+    await deploy('VerifiedEnrolledProposalFactory', [source, verifier, image], 'PackedProposalFactory'),
+    await deploy('PackedProposalFactory', [source, verifier, image]),
+    await deploy('ProposalFactory', [await deploy('Proposal')])
+  ]) {
+    const at = await client.getBlockNumber();
+    await readFactory(reader, factory, at);
+    await assert.rejects(checkClaimWindow(legacy, source, factory, { tabulationDelay: '5', quorum: 1 }, at), /older .*tally format/);
+  }
+});
+
 test('the mined closing block includes the last vote even when the only posting slot is the next block', async t => {
   const { client, deploy, mineTo, mined } = await startProofChain(t);
   const reader = createPublicClient({ transport: custom({ request: client.request }), cacheTime: 0 });

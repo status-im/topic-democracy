@@ -42,12 +42,13 @@ export async function readFactory(client: PublicClient, address: Address, blockN
       client.readContract({ ...model, functionName: 'imageId' }),
       readDisputePolicy(client, base, blockNumber)
     ]);
-    // This dashboard must be able to review and challenge every new optimistic assertion.
-    if (policy && !await supportsBlank(client, await client.getChainId(), base, blockNumber)) {
-      throw Error('This factory uses the older optimistic tally format. Use its original dashboard or select an updated factory.');
-    }
     packed = { source, enrolled, verifier, imageId };
     dispute = policy;
+  }
+  // Never offer a new election whose ballots or receipts this dashboard cannot submit.
+  if (!await supportsBlank(client, await client.getChainId(), base, blockNumber)) {
+    const format = dispute ? 'optimistic tally' : 'tally';
+    throw Error(`This factory uses the older ${format} format. Use its original dashboard or select an updated factory.`);
   }
   if (previous && !sameSettings(previous.packed, packed)) throw Error('The tally policy changed. Review the updated launch before submitting.');
   if (previous && !sameDispute(previous.dispute, dispute)) throw Error('The dispute policy changed. Review the updated launch before submitting.');
