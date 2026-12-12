@@ -274,13 +274,8 @@ contract PackedProposal is Proposal {
 
     function _validateTotals(uint256[6] memory totals) internal view {
         if (totals[0] + totals[1] + totals[2] + totals[3] + totals[4] != totals[5]) revert TallyNotReady();
-        if (!enrollmentRequired) {
-            if (totals[5] != token.totalSupplyAt(voteBlockEnd)) revert TallyNotReady();
-        } else if (quorum != QuorumType.Simple && totals[3] != 0) {
-            // Require the snapshot before accepting blank weight. Rounded enrolled balances
-            // can exhaust supply, in which case calculateResult rejects even a proven tally.
-            token.totalSupplyAt(voteBlockEnd);
-        }
+        // Enrolled proofs establish coverage by membership, like recounts. Only finalization needs quorum supply.
+        if (!enrollmentRequired && totals[5] != token.totalSupplyAt(voteBlockEnd)) revert TallyNotReady();
     }
 
     function _recordTotals(uint256[6] memory totals) internal {

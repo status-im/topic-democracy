@@ -131,6 +131,10 @@ contract OptimisticProposal is PackedProposal {
         if (reviewEnd + responseBlocks >= recoveryBlock()) revert InvalidAssertion();
         pinSnapshot();
         _validateTotals(totals);
+        // An unverified claim that reduces the quorum must have a closing supply available for review.
+        if (enrollmentRequired && quorum != QuorumType.Simple && totals[3] != 0) {
+            token.totalSupplyAt(voteBlockEnd);
+        }
         bytes32 journal = journalDigest(totals);
         claimId = keccak256(abi.encode(policyId, journal));
         asserter = msg.sender;

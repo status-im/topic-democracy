@@ -600,6 +600,51 @@ contract OptimisticRecountTest is OptimisticFixture {
         p.resolveRecount();
     }
 
+    function testLastBlockEnrolledBlankCorrectionSettlesBeforeQuorumSupplyIsAvailable() public {
+        _mint(delegate, 120);
+        OptimisticProposal p = _track(_factory(address(0), true), delegation, IProposal.QuorumType.Qualified);
+        p.enroll(_one(voter));
+        p.enroll(_one(delegate));
+        _vote(p, voter, YES);
+        _vote(p, delegate, BLANK);
+        _close(p);
+        vm.mockCallRevert(
+            address(token),
+            abi.encodeCall(token.totalSupplyAt, (p.voteBlockEnd())),
+            abi.encodeWithSignature("MissingWeight()")
+        );
+        _claim(p, [uint256(100), 0, 0, 0, 120, 220]);
+        vm.roll(p.reviewEnd());
+        _challenge(p);
+        vm.roll(p.responseEnd());
+        uint256[6] memory truth = [uint256(100), 0, 0, 120, 0, 220];
+        uint256 challenged = vm.snapshotState();
+        p.countHolders(_one(voter));
+        p.countHolders(_one(delegate));
+        p.resolveRecount();
+        _assertPhase(p, OptimisticProposal.Phase.Recounted);
+        _assertTotals(p, truth);
+        assertEq(p.credits(observerReviewer), CLAIM / 4);
+
+        assertTrue(vm.revertToStateAndDelete(challenged));
+        vm.expectRevert("Invalid receipt");
+        p.submitTallyProof("receipt", 100, 0, 0, 120, 0, 220);
+        _prove(p, truth);
+        _assertPhase(p, OptimisticProposal.Phase.Proven);
+        _assertTotals(p, truth);
+        assertEq(p.credits(claimant), 0);
+        assertEq(p.credits(observer), CHALLENGE + CLAIM / 2 - CLAIM / 4);
+        assertEq(p.credits(observerReviewer), CLAIM / 4);
+
+        vm.roll(p.responseEnd() + 1);
+        vm.expectRevert(bytes4(keccak256("MissingWeight()")));
+        p.finalize();
+        assertFalse(p.isFinalized());
+        vm.clearMockedCalls();
+        p.finalize();
+        assertTrue(p.isApproved());
+    }
+
     function testEnrolledAbsoluteQuorumKeepsSeparateTokenSupplyDenominator() public {
         _mint(defaultVoter, 900);
         OptimisticProposal p = _track(_factory(address(0), true), delegation, IProposal.QuorumType.Absolute);
