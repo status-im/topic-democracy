@@ -84,7 +84,7 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
     return t(`Ballot root published at position ${pos}. The downloaded batch contains all proof inputs.`, `Raiz publicada na posição ${pos}. O lote baixado contém todos os dados necessários para a prova.`);
   }
   async function checkReceipt() {
-    const index = position.trim() === '' ? undefined : uint(position, 'inbox batch');
+    const index = position.trim() === '' ? undefined : uint(position, t('inbox batch', 'o lote da caixa de entrada'));
     const { match, asOf } = await findBallotReceipt(client, proposal, votes[selected], index);
     if (match) return t(`Ballot confirmed in batch ${match.batch}, record ${match.record}, at block ${asOf}.`, `Cédula confirmada no lote ${match.batch}, registro ${match.record}, bloco ${asOf}.`);
     return t(`Ballot absent from ${index === undefined ? 'the published inbox' : 'batch ' + index} through block ${asOf}.`, `Cédula ausente ${index === undefined ? 'dos lotes publicados' : 'do lote ' + index} até o bloco ${asOf}.`) +
@@ -92,7 +92,7 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
   }
   async function reveal() {
     if (!tree || !verified || !tabulating || !votes[selected]) throw Error(t('Choose a committed ballot during tabulation.', 'Selecione uma cédula publicada durante a apuração.'));
-    const pos = uint(position, 'root position');
+    const pos = uint(position, t('root position', 'a posição da raiz'));
     const committed = await client.readContract({ address: proposal, abi: track, functionName: 'signatures', args: [pos] });
     if (committed.toLowerCase() !== tree.root) throw Error(t('The batch does not match the on-chain root at this position. Import the complete published batch.', 'O lote não corresponde à raiz registrada nessa posição. Importe o lote publicado completo.'));
     const vote = votes[selected];

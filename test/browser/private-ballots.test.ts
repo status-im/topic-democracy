@@ -97,6 +97,11 @@ test('a private track uses the local voter prover, publishes ciphertext, verifie
   await coordinatorPage.getByLabel('Import public key request').setInputFiles({ name: 'request.json', mimeType: 'application/json', buffer: publicRequest });
   const publicKey = () => toHex(Buffer.from(generateKeyPairSync('x25519').publicKey.export({ format: 'jwk' }).x!, 'base64url'));
   const key = publicKey(), vetoKey = publicKey();
+  await coordinatorPage.getByRole('button', { name: 'Mudar para português' }).click();
+  await coordinatorPage.getByLabel('Chave pública X25519 de aprovação').fill('0x01');
+  await coordinatorPage.getByRole('button', { name: 'Reservar chaves das votações' }).click();
+  await expect(coordinatorPage.getByText('Informe a chave pública de aprovação com o prefixo 0x seguido de 64 dígitos hexadecimais.')).toBeVisible(wait);
+  await coordinatorPage.getByRole('button', { name: 'Switch to English' }).click();
   await coordinatorPage.getByLabel('Approval X25519 public key').fill(key);
   await coordinatorPage.getByLabel('Veto X25519 public key').fill(key);
   await coordinatorPage.getByRole('button', { name: 'Reserve track keys' }).click();

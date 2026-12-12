@@ -97,7 +97,7 @@ export function PrivateCreationKeys({ plan, topic, children }: { plan: PrivateCr
       <label>{t('Approval X25519 public key', 'Chave pública X25519 de aprovação')}<input value={approval} onChange={e => setApproval(e.target.value)} spellCheck={false} /></label>
       <label>{t('Veto X25519 public key', 'Chave pública X25519 de veto')}<input value={veto} onChange={e => setVeto(e.target.value)} spellCheck={false} /></label>
       <button type="button" onClick={() => void task.run(async () => {
-        const a = hex(approval.trim(), 'approval public key', 32), v = hex(veto.trim(), 'veto public key', 32);
+        const a = hex(approval.trim(), t('approval public key', 'a chave pública de aprovação'), 32), v = hex(veto.trim(), t('veto public key', 'a chave pública de veto'), 32);
         if (a === zeroHash || v === zeroHash || a.toLowerCase() === v.toLowerCase()) throw Error(t('Use two different, nonzero public keys.', 'Use duas chaves públicas distintas e não nulas.'));
         const current = await privatePolicy(client, topic.proposalFactory);
         if (current?.base !== policy.base || current.registry !== policy.registry) throw Error(t('The factory changed. Review a new key request.', 'A fábrica mudou. Revise um novo pedido de chaves.'));
@@ -122,8 +122,8 @@ export function ImportedKeyRequest({ topic, policy }: { topic: TopicItem; policy
         const r = JSON.parse(await file.text());
         if (r?.format !== 'private-proposal-keys' || r.version !== 1 || r.chainId !== chainId || getAddress(r.democracy) !== getAddress(topic.democracy) || r.topic !== topic.id)
           throw Error(t('Open the original network, democracy and topic to import this request.', 'Abra a rede, a democracia e o tópico de origem para importar este pedido.'));
-        const plan = await creationKeys(client, chainId, topic, policy, address(r.proposer, 'proposer'), address(r.destination, 'destination'),
-          hex(r.calldata, 'calldata'), uint(r.start, 'start block', 1n));
+        const plan = await creationKeys(client, chainId, topic, policy, address(r.proposer, t('proposer', 'do proponente')), address(r.destination, t('destination', 'de destino')),
+          hex(r.calldata, t('calldata', 'os dados da chamada')), uint(r.start, t('start block', 'o bloco inicial'), 1n));
         if (plan.request.scope !== r.scope) throw Error(t('The requested keys do not match the current proposal, factory and voting schedule.', 'As chaves solicitadas não correspondem à proposta, à fábrica e ao cronograma atual.'));
         setImported(plan); return '';
       });

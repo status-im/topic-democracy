@@ -95,7 +95,7 @@ export function SpawnPolicyFields({ separateBond, setSeparateBond, tallyFactory,
   const factory = selection === 'whole' && !allowComplete ? '' : selection;
   const enrolled = electorate === 'enrolled' || !allowPrivateComplete;
   let keyOwner: Address | undefined;
-  if (coordinator.trim()) { try { keyOwner = address(coordinator.trim(), 'coordinator'); } catch { /* Show setup once an address is complete. */ } }
+  if (coordinator.trim()) { try { keyOwner = address(coordinator.trim(), t('coordinator', 'do coordenador')); } catch { /* Show setup once an address is complete. */ } }
   const hasVerifier = addresses.TallyVerifier && tallyImageId;
   return <fieldset className="creation-policy"><legend>{t('Proposal settings', 'Processamento dos votos')}</legend>
     <div className="creation-columns">

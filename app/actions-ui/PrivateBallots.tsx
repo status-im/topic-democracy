@@ -82,11 +82,11 @@ export function PrivateBallots({ state, data, admissionImageId, verified, settle
     if (file.size > 32 * 1024) throw Error(t('Private tally receipt exceeds 32 KiB.', 'O recibo da apuração privada excede 32 KiB.'));
     const proof = JSON.parse(await file.text());
     if (proof.imageId !== data.image || !Array.isArray(proof.totals) || proof.totals.length !== 5) throw Error(t('Choose a receipt for the pinned private tally program.', 'Escolha o recibo gerado pelo programa de apuração privada registrado.'));
-    const totals = proof.totals.map((t: string) => uint(t, 'tally total')) as [bigint,bigint,bigint,bigint,bigint];
-    const journal = hex(proof.journal, 'private tally journal', 17 * 32);
+    const totals = proof.totals.map((value: string) => uint(value, t('tally total', 'o total da apuração'))) as [bigint,bigint,bigint,bigint,bigint];
+    const journal = hex(proof.journal, t('private tally journal', 'o registro da apuração privada'), 17 * 32);
     const digest = await client.readContract({ address: track, abi: packedAbi, functionName: 'journalDigest', args: [totals] });
     if (sha256(journal) !== digest) throw Error(t('The private receipt does not match the pinned snapshot, key and inbox.', 'O recibo privado não corresponde à referência, à chave e às cédulas registradas.'));
-    await transact({ address: track, abi: packedAbi, functionName: 'submitTallyProof', args: [hex(proof.seal, 'tally seal', 260), ...totals] });
+    await transact({ address: track, abi: packedAbi, functionName: 'submitTallyProof', args: [hex(proof.seal, t('tally seal', 'o selo da apuração'), 260), ...totals] });
     return t('Private tally proof accepted.', 'Prova de apuração privada aceita.');
   }
   const closed = currentBlock > state.end;
@@ -100,12 +100,12 @@ export function PrivateBallots({ state, data, admissionImageId, verified, settle
       <p>{t('Waiting for the coordinator to pin this track’s public key.', 'Aguardando o registro da chave pública da votação pelo coordenador.')}</p>
       {account && getAddress(account) === data.coordinator && beforeClose && <><label>{t('X25519 public key', 'Chave pública X25519')}<input spellCheck={false} value={key} onChange={e => setKey(e.target.value)} /></label>
         <button type="button" disabled={!writable} onClick={() => void task.run(async () => {
-          await transact({ ...call, functionName: 'setEncryptionKey', args: [hex(key, 'public key', 32)] }); return t('Track encryption key pinned.', 'Chave de cifragem da votação registrada.');
+          await transact({ ...call, functionName: 'setEncryptionKey', args: [hex(key, t('public key', 'a chave pública'), 32)] }); return t('Track encryption key pinned.', 'Chave de cifragem da votação registrada.');
         })}>{t('Pin track encryption key', 'Registrar chave de cifragem')}</button></>}</fieldset> : <p>{t('Encryption key', 'Chave de cifragem')} <code>{data.key}</code></p>}
     {state.enrollment && !closed && <fieldset><legend>{t('Enrolled electorate', 'Inscrição de titular')}</legend>
       <label>{t('Holder to enroll', 'Titular a inscrever')}<input spellCheck={false} placeholder={account} value={holder} onChange={e => setHolder(e.target.value)} /></label>
       <button type="button" disabled={!account || !writable || !voting} onClick={() => void task.run(async () => {
-        await transact({ address: track, abi: packedAbi, blockTag: 'pending', functionName: 'enroll', args: [[address(holder.trim() || account || '', 'holder', true)]] });
+        await transact({ address: track, abi: packedAbi, blockTag: 'pending', functionName: 'enroll', args: [[address(holder.trim() || account || '', t('holder', 'do titular'), true)]] });
         return t('Holder enrolled on this track.', 'Titular inscrito nesta votação.');
       })}>{t('Enroll holder', 'Inscrever titular')}</button></fieldset>}
     <div className={!settled && beforeClose && data.key !== zeroHash ? 'private-grid' : undefined}>
@@ -123,7 +123,7 @@ export function PrivateBallots({ state, data, admissionImageId, verified, settle
           if (file.size > 16 * 1024) throw Error(t('Encrypted ballot file exceeds 16 KiB.', 'O arquivo da cédula cifrada excede 16 KiB.'));
           const v = JSON.parse(await file.text());
           if (v.format === 'private-inclusion' && v.version === 1 && v.chainId === chainId && getAddress(v.track) === getAddress(track)) {
-            setId(hex(v.envelopeHash, 'ciphertext hash', 32)); setPosition(v.index === undefined ? '' : String(uint(v.index, 'inbox position')));
+            setId(hex(v.envelopeHash, t('ciphertext hash', 'o hash do conteúdo cifrado'), 32)); setPosition(v.index === undefined ? '' : String(uint(v.index, t('inbox position', 'a posição na caixa de entrada'))));
             setBallot(undefined); setRelayId(undefined); return t('Inclusion receipt loaded.', 'Recibo de inclusão carregado.');
           }
           load(readProvenEnvelope(v, chainId, track)); return t('Encrypted ballot loaded.', 'Cédula cifrada carregada.');
@@ -138,15 +138,15 @@ export function PrivateBallots({ state, data, admissionImageId, verified, settle
       <label>{t('Ciphertext hash', 'Hash da cédula cifrada')}<input value={id} onChange={e => { setId(e.target.value); setPosition(''); }} spellCheck={false} /></label>
       <label>{t('Inbox position (optional)', 'Posição na lista de cédulas (opcional)')}<input value={position} onChange={e => setPosition(e.target.value)} inputMode="numeric" /></label>
       <button type="button" disabled={!id} onClick={() => void task.run(async () => {
-        const r = await findPrivateReceipt(client, track, hex(id.trim(), 'ciphertext hash', 32), state.start, state.end, position === '' ? undefined : uint(position, 'inbox position'));
+        const r = await findPrivateReceipt(client, track, hex(id.trim(), t('ciphertext hash', 'o hash do conteúdo cifrado'), 32), state.start, state.end, position === '' ? undefined : uint(position, t('inbox position', 'a posição na caixa de entrada')));
         if (r.match === undefined) return position === ''
           ? t('Inclusion could not be verified from this RPC through block ', 'Não foi possível verificar a inclusão neste RPC até o bloco ') + r.asOf + t('. Enter the inbox position from your receipt or try another RPC.', '. Informe a posição indicada no recibo ou tente outro RPC.')
           : t('The ciphertext does not match that inbox position through block ', 'A cédula cifrada não corresponde à posição informada até o bloco ') + r.asOf + '.';
         setPosition(String(r.match)); return t('Ciphertext confirmed at position ', 'Cédula cifrada confirmada na posição ') + r.match + t(' through block ', ' até o bloco ') + r.asOf + '.';
       })}>{t('Check ciphertext inclusion', 'Verificar inclusão da cédula cifrada')}</button>
       {id && <button type="button" onClick={() => void task.run(async () => {
-        downloadBallot('private-inclusion.json', { format: 'private-inclusion', version: 1, chainId, track, envelopeHash: hex(id.trim(), 'ciphertext hash', 32),
-          ...(position !== '' && { index: String(uint(position, 'inbox position')) }) });
+        downloadBallot('private-inclusion.json', { format: 'private-inclusion', version: 1, chainId, track, envelopeHash: hex(id.trim(), t('ciphertext hash', 'o hash do conteúdo cifrado'), 32),
+          ...(position !== '' && { index: String(uint(position, t('inbox position', 'a posição na caixa de entrada'))) }) });
       })}>{t('Save inclusion receipt', 'Salvar recibo de inclusão')}</button>}
     </fieldset>
     </div>

@@ -19,16 +19,16 @@ export function ERC20WeightSetup({ factory, onSelect }: { factory: Address; onSe
   const task = useAction();
   async function prepare() {
     if (!account) throw Error(t('Connect a wallet to prepare an adapter.', 'Conecte a carteira para preparar um adaptador.'));
-    const token = address(asset.trim(), 'ERC-20 token');
+    const token = address(asset.trim(), t('ERC-20 token', 'do token ERC-20'));
     let adapter: Address;
     if (accounting === 'view') {
-      adapter = await prepareViewAdapter(client, transact, factory, { asset: token, verifier: address(verifier.trim(), 'receipt verifier'), imageId: hex(image.trim(), 'ERC-20 view program ID', 32) });
+      adapter = await prepareViewAdapter(client, transact, factory, { asset: token, verifier: address(verifier.trim(), t('receipt verifier', 'do verificador de recibos')), imageId: hex(image.trim(), t('ERC-20 view program ID', 'o identificador do programa de consulta ERC-20'), 32) });
     } else if (accounting === 'weth9') {
-      adapter = await prepareWETH9Adapter(client, transact, factory, token, hex(reviewedHash.trim(), 'reviewed WETH9 runtime hash', 32));
+      adapter = await prepareWETH9Adapter(client, transact, factory, token, hex(reviewedHash.trim(), t('reviewed WETH9 runtime hash', 'o hash revisado do código WETH9'), 32));
     } else {
       adapter = await prepareERC20Adapter(client, transact, factory, {
-        asset: token, balancesSlot: uint(balances.trim(), 'balances mapping slot'), totalSupplySlot: uint(supply.trim(), 'total supply slot')
-      }, address(holder.trim() || account, 'sample holder'));
+        asset: token, balancesSlot: uint(balances.trim(), t('balances mapping slot', 'a posição do mapeamento de saldos')), totalSupplySlot: uint(supply.trim(), t('total supply slot', 'a posição da oferta total'))
+      }, address(holder.trim() || account, t('sample holder', 'do titular de teste')));
     }
     onSelect(adapter);
     return t(`ERC-20 voting adapter ready at ${adapter}.`, `Adaptador de voto ERC-20 disponível em ${adapter}.`);

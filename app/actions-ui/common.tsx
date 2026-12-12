@@ -23,7 +23,11 @@ export function uint(value: string, label: string, min = 0n) {
   return BigInt(value);
 }
 export function hex(value: string, label: string, bytes?: number): Hex {
-  if (!isHex(value) || value.length % 2 || (bytes !== undefined && value.length !== bytes * 2 + 2)) throw Error(t(`Enter valid ${label} in 0x-prefixed hexadecimal.`, `Informe ${label} em formato hexadecimal com o prefixo 0x.`));
+  if (!isHex(value) || value.length % 2 || (bytes !== undefined && value.length !== bytes * 2 + 2)) {
+    if (bytes !== undefined) throw Error(t(`Enter ${label} as 0x followed by ${bytes * 2} hexadecimal digits.`,
+      `Informe ${label} com o prefixo 0x seguido de ${bytes * 2} dígitos hexadecimais.`));
+    throw Error(t(`Enter valid ${label} in 0x-prefixed hexadecimal.`, `Informe ${label} em formato hexadecimal com o prefixo 0x.`));
+  }
   return value;
 }
 export function explain(error: unknown) {

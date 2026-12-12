@@ -109,4 +109,13 @@ test('keyboard focus follows pagination, wallet dialogs, delegated choices and l
     await expect(summary).toBeFocused(wait)
     await expect(summary).toContainText(period === '0' ? 'Apuração 0 (a rede aplica o mínimo de 1 bloco)' : 'Apuração 1')
   }
+  await page.getByRole('combobox', { name: 'Ativo de voto', exact: true }).selectOption('erc20')
+  await page.getByLabel('Endereço do token ERC-20').fill(destination)
+  await page.getByLabel('Posição do mapeamento de saldos').fill('abc')
+  await button('Localizar ou implantar adaptador ERC-20').press('Enter')
+  await expect(page.getByRole('alert')).toHaveText('Informe um número inteiro de pelo menos 0 para a posição do mapeamento de saldos.')
+  await button('EN — Switch to English').press('Enter')
+  await expect(button('PT — Mudar para português')).toBeVisible()
+  await button('Find or deploy ERC-20 adapter').press('Enter')
+  await expect(page.getByRole('alert')).toHaveText('Enter a whole number of at least 0 for balances mapping slot.')
 })
