@@ -47,6 +47,8 @@ function Frame({ networks, network, select, parts, walletEnabled, switchLanguage
   walletEnabled?: boolean; block?: bigint; children: ReactNode;
 }) {
   const menu = useRef<HTMLDialogElement>(null);
+  const main = useRef<HTMLElement>(null);
+  const previousRoute = useRef(parts);
   const page = activeSection(parts);
   const items = links();
   const name = items.find(([id]) => id === page)?.[1];
@@ -54,6 +56,10 @@ function Frame({ networks, network, select, parts, walletEnabled, switchLanguage
   useEffect(() => {
     close();
     document.title = name ? name + ' · GOV.BLOCK' : 'GOV.BLOCK';
+    if (previousRoute.current !== parts) {
+      previousRoute.current = parts;
+      main.current?.focus({ preventScroll: true });
+    }
   }, [parts, name]);
   const nav = <nav aria-label={t('Main navigation', 'Navegação principal')}>
     {items.map(([id, label]) => <a key={id} href={'#/' + id} aria-current={id === page ? 'page' : undefined} onClick={close}>{label}</a>)}
@@ -69,7 +75,7 @@ function Frame({ networks, network, select, parts, walletEnabled, switchLanguage
   const blockLabel = <span className="block"><Box size={14}/>{block === undefined ? t('Offline', 'Sem sinal') :
     t('Block #', 'Bloco #') + number(block)}</span>;
   const localeButton = <button className="locale" onClick={switchLanguage} lang={language === 'en' ? 'pt-BR' : 'en'}
-    aria-label={t('Mudar para português', 'Switch to English')}>{t('PT', 'EN')}</button>;
+    aria-label={t('PT — Mudar para português', 'EN — Switch to English')}>{t('PT', 'EN')}</button>;
   return <>
     <a className="skip" href="#main" onClick={e => { e.preventDefault(); document.getElementById('main')?.focus(); }}>
       {t('Skip to content', 'Ir para o conteúdo')}
@@ -99,7 +105,7 @@ function Frame({ networks, network, select, parts, walletEnabled, switchLanguage
         </section>
       </div>
     </dialog>
-    <main id="main" tabIndex={-1}>{children}</main>
+    <main ref={main} id="main" tabIndex={-1}>{children}</main>
     {parts.length > 0 && page !== 'overview' && parts.at(-1) !== 'new' && parts.at(-1) !== 'spawn' &&
       <nav className="mobile-destinations" aria-label={t('Quick access', 'Acesso rápido')}>
         {items.map(([id, label, Icon]) => <a key={id} href={'#/' + id} aria-current={id === page ? 'page' : undefined}>
@@ -152,6 +158,10 @@ export function App() {
     return () => { live = false; };
   }, [network, revision, catalogReady]);
   const frame = { networks, network, switchLanguage, select: (n: Network) => { setConfig(undefined); select(n); window.location.hash = '/overview'; }, parts };
-  if (!config) return <Frame {...frame}><Offline message={error} busy={busy} page={parts[0] || 'overview'} retry={() => setRevision(x => x+1)}/></Frame>;
+  if (!config) {
+    const section = activeSection(parts);
+    const heading = section === 'overview' ? undefined : links().find(([id]) => id === section)?.[1];
+    return <Frame {...frame}><Offline message={error} busy={busy} heading={heading} retry={() => setRevision(x => x+1)}/></Frame>;
+  }
   return <GovernanceProvider key={network.manifest} config={config} name={network.name}><Connected {...frame}/></GovernanceProvider>;
 }

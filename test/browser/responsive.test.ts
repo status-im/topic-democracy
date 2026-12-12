@@ -53,8 +53,11 @@ test('Portuguese navigation, read-only search and connected voting at desktop an
     await route.continue()
   })
   await reader.route('**/networks.json', route => route.fulfill({ status: 503, body: '' }), { times: 1 })
-  await reader.goto(url)
+  await reader.goto(url + '/#/proposals')
   await expect(reader.getByRole('heading', { name: 'Falha de conexão com a rede' })).toBeVisible(wait)
+  await expect(reader.getByRole('heading', { level: 1 })).toHaveText('Propostas')
+  await reader.getByRole('navigation', { name: 'Acesso rápido' }).getByRole('link', { name: 'Visão geral' }).click()
+  await expect(reader.getByRole('heading', { level: 1 })).toHaveText('Visão geral')
   await reader.getByRole('button', { name: 'Tentar novamente' }).click()
   await expect(reader.getByText(title, { exact: true })).toBeVisible(wait)
   await expect(reader.getByText('Aberta', { exact: true })).toHaveCount(3, wait)
@@ -93,7 +96,7 @@ test('Portuguese navigation, read-only search and connected voting at desktop an
   await expect(page.getByText('Tópico raiz', { exact: true })).toBeVisible()
   await quick.getByRole('link', { name: 'Propostas' }).click()
   const search = page.getByRole('searchbox')
-  for (const term of ['democracia raiz', 'topico raiz']) {
+  for (const term of ['democracia raiz', 'topico raiz', zeroHash]) {
     await search.fill(term)
     await expect(page.locator('.proposal-list a')).toHaveCount(3)
   }

@@ -31,16 +31,16 @@ function Loading() {
     <RefreshCw size={17}/>{t('Syncing with the network…', 'Sincronizando com a rede…')}
   </div>;
 }
-export function Offline({ message, retry, busy, page }: { message: string; retry: () => void; busy: boolean; page: string }) {
+export function Offline({ message, retry, busy, heading }: { message: string; retry: () => void; busy: boolean; heading?: string }) {
   return <>
-    <Heading name={t('Governance overview', 'Visão geral')}/>
+    <Heading name={heading ?? t('Governance overview', 'Visão geral')}/>
     {busy ? <Loading/> : <section className="blank connection-error">
       <AlertTriangle size={30}/><h2>{t('Network unavailable', 'Falha de conexão com a rede')}</h2>
       <p role="alert">{message}</p>
       <p>{t('Check the selected network and deployment, then try again.', 'Confira a rede selecionada e a configuração da aplicação.')}</p>
       <button className="primary" onClick={retry}><RefreshCw size={15}/>{t('Retry connection', 'Tentar novamente')}</button>
     </section>}
-    {page === 'overview' && <StatCards/>}
+    {!heading && <StatCards/>}
   </>;
 }
 export function Overview() {
@@ -74,6 +74,7 @@ export function Browse({ page }: { page: string }) {
   const [filter, setFilter] = useState('all');
   const [offset, setOffset] = useState(0);
   const summary = useRef<HTMLParagraphElement>(null);
+  const search = useRef<HTMLInputElement>(null);
   const paging = useRef(false);
   const isDem = page === 'democracies', isProp = page === 'proposals', delegate = page === 'delegations';
   const { choices, block, loading: readingDelegations } = useDelegations(delegate ? ctx.topics : [], true);
@@ -96,7 +97,7 @@ export function Browse({ page }: { page: string }) {
   const open = new Set(ctx.proposals.filter(p => p.settled === undefined).map(p => p.democracy + p.topic));
   const democracies = ctx.democracies.filter(d => matches(title(d), d.address) &&
     (selected === 'all' || (selected === 'root') === (d.parent === zeroAddress)));
-  const proposals = ctx.proposals.filter(p => matches(title(p), p.approval, p.veto, p.democracy,
+  const proposals = ctx.proposals.filter(p => matches(title(p), p.approval, p.veto, p.democracy, p.topic,
     communities.get(p.democracy) ?? '', topics.get(p.democracy + p.topic) ?? '') &&
     (selected === 'all' || proposalPhase(p, ctx.currentBlock) === selected)).reverse();
   const subjects = ctx.topics.filter(o => {
@@ -111,7 +112,7 @@ export function Browse({ page }: { page: string }) {
   const start = Math.min(offset, Math.max(0, Math.ceil(count / size) - 1) * size);
   const range = number(start + 1) + '–' + number(Math.min(start + size, count));
   const loading = ctx.loading || readingDelegations;
-  const clear = () => { setQuery(''); setFilter('all'); setOffset(0); };
+  const clearSearch = () => { setQuery(''); setOffset(0); search.current?.focus(); };
   const flip = (value: number) => { paging.current = true; setOffset(value); };
   useLayoutEffect(() => {
     if (!paging.current || !summary.current) return;
@@ -132,11 +133,11 @@ export function Browse({ page }: { page: string }) {
       <div>{t('Connect to see your current delegations. You can look up any account by topic.', 'Conecte-se para ver suas delegações. Você pode consultar qualquer conta por tópico.')}
         <WalletButton inline/></div></div>}
     <div className="filters">
-      <label className="search"><Search size={17}/><input type="search" value={query}
+      <label className="search"><Search size={17}/><input ref={search} type="search" value={query}
         aria-label={t('Search ', 'Buscar em ') + name.toLowerCase()}
         placeholder={t('Search by name or address…', 'Buscar por nome ou endereço…')}
         onChange={e => { setQuery(e.target.value); setOffset(0); }}/>
-        {query && <button type="button" aria-label={t('Clear search', 'Limpar busca')} onClick={() => { setQuery(''); setOffset(0); }}><X size={16}/></button>}
+        {query && <button type="button" aria-label={t('Clear search', 'Limpar busca')} onClick={clearSearch}><X size={16}/></button>}
       </label>
       {(!delegate || ctx.account) && <Choices label={t('Filter results', 'Filtrar resultados')} options={options}
         value={selected} onChange={value => { setFilter(value); setOffset(0); }}/>}
@@ -151,7 +152,7 @@ export function Browse({ page }: { page: string }) {
       {!count && (term || selected !== 'all') ? <Blank>
         <h2>{t('No results', 'Nenhum resultado')}{term && t(' for ', ' para ') + '“' + query.trim() + '”'}</h2>
         <p>{t('Try another search or remove the filters.', 'Tente outra busca ou remova os filtros.')}</p>
-        <button className="primary" onClick={clear}>{t('Clear filters', 'Limpar filtros')}</button>
+        <button className="primary" onClick={() => { setFilter('all'); clearSearch(); }}>{t('Clear filters', 'Limpar filtros')}</button>
       </Blank> : isDem ? <DemocracyRows expanded items={democracies.slice(start, start + size)}/> :
         isProp ? <ProposalRows expanded items={proposals.slice(start, start + size)}/> :
           <TopicRows expanded items={subjects.slice(start, start + size)} choices={delegate ? choices : undefined}/>}
