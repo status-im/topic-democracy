@@ -11,8 +11,7 @@ test('voters review the possible calls and settle only the winning parameter', {
   const democracy = addresses.Democracy;
   const destination = addresses.TestStatusNetwork;
   const selector = toFunctionSelector('mint(uint256)');
-  const abi = parseAbi(['function mint(uint256)', 'function balanceOf(address) view returns (uint256)',
-    'function parameterChoices(address) view returns (bytes32[],address[])']);
+  const abi = parseAbi(['function mint(uint256)', 'function balanceOf(address) view returns (uint256)']);
   const hash = await client.writeContract({ address: destination, abi, functionName: 'mint', args: [100n], account, gas: 300_000n });
   assert.equal((await client.waitForTransactionReceipt({ hash })).status, 'success');
   const context = await browser.newContext();
@@ -43,7 +42,7 @@ test('voters review the possible calls and settle only the winning parameter', {
   const approval = getAddress((await link.getAttribute('href'))!.split('/').at(-1)!);
   const [event] = await client.getLogs({ address: democracy, event: getAbiItem({ abi: governance, name: 'ProposalCreated' }),
     args: { approval }, fromBlock: 0n, strict: true });
-  const [published, choices] = await client.readContract({ address: democracy, abi, functionName: 'parameterChoices', args: [approval] });
+  const [published, choices] = await client.readContract({ address: democracy, abi: governance, functionName: 'parameterChoices', args: [approval] });
   assert.deepEqual(published, values);
   await advance(await client.readContract({ address: approval, abi: track, functionName: 'blockStart' }));
   await link.click();

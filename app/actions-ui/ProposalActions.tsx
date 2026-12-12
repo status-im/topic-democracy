@@ -13,7 +13,7 @@ import { proveERC20Weight } from './erc20Proof.ts';
 import { ViewWeightReceipt } from './ViewWeightReceipt.tsx';
 import { pinWeightBlock } from './proofSnapshot.ts';
 import { OptimisticTally } from './OptimisticTally.tsx';
-import { isTallyOpen } from './optimistic.ts';
+import { expiredClaim, isTallyOpen, Phase } from './optimistic.ts';
 import { parameterWinner, type OptionResult } from './parameterResults.ts';
 
 type ActionProps = { democracy: DemocracyItem; proposal: ProposalItem; verified: boolean };
@@ -76,7 +76,7 @@ export function ProposalActions(props: ActionProps) {
   const options = useOptionResults(parameter?.tracks);
   const winner = options.results && parameterWinner(options.results);
   const accepted = approval.state?.result === 2 && veto.state?.result === 1;
-  const canSettle = !!approval.state?.result && !!veto.state?.result && (!accepted || !parameter || winner !== undefined);
+  const canSettle = settled === undefined && !!approval.state?.result && !!veto.state?.result && (!accepted || !parameter || winner !== undefined);
   const index = parameter?.tracks.findIndex((_, i) => role === 'option-' + i) ?? -1;
   const parent = role === 'veto' ? 'veto' : 'approval';
   const selected = parent === 'approval' ? approval : veto;
@@ -153,14 +153,20 @@ function TrackActions({ democracy, proposal, verified, selected, window, canSett
   const packed = window?.enrollment === undefined ? undefined : { enrollmentRequired: window.enrollment, proofEnabled: !!window.proofEnabled };
   const task = useAction();
   const nextBlock = currentBlock + 1n;
-  const voting = !!window && acceptsVoteAt(window, nextBlock);
-  const tabulating = !!window && nextBlock > window.end && nextBlock <= window.last;
+  const pending = proposal.settled === undefined;
+  // Veto or rejection can close the action before an option's separate dispute bonds are decided.
+  const liveClaim = window?.optimistic && window.optimisticPolicy && window.result === 0 &&
+    (window.optimistic.phase === Phase.Asserted || window.optimistic.phase === Phase.Challenged) &&
+    !expiredClaim(window.optimistic, window.optimisticPolicy, nextBlock);
+  const canTally = pending || !!liveClaim;
+  const voting = pending && !!window && acceptsVoteAt(window, nextBlock);
+  const tabulating = pending && !!window && nextBlock > window.end && nextBlock <= window.last;
   const revealing = tabulating && nextBlock <= window.revealEnd;
-  const locked = !verified || proposal.settled !== undefined || !account || task.busy;
+  const locked = !verified || !canTally || !account || task.busy;
   const canProve = !!window && window.result === 0 && currentBlock > window.end && (!!packed || tabulating);
   const supplyRequired = !!window && needsSupply(window);
   async function send(functionName: string, args: readonly unknown[], message: string) {
-    if (!verified || proposal.settled !== undefined) throw Error('Verified pending proposal required.');
+    if (!verified || !(pending || (liveClaim && functionName === 'finalize'))) throw Error('Verified open track required.');
     await transact({ address: selected, abi: track, functionName, args, blockTag: 'pending' });
     return message;
   }
@@ -184,11 +190,12 @@ function TrackActions({ democracy, proposal, verified, selected, window, canSett
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [2], 'Approval vote recorded.'))}>Vote approve</button>
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [1], 'Rejection vote recorded.'))}>Vote reject</button>
     </div>
-    <BallotExchange proposal={selected} voting={voting} tabulating={revealing} verified={verified && proposal.settled === undefined}
+    {!pending && liveClaim && <p>The proposal has settled. This option still has a bonded tally to resolve.</p>}
+    <BallotExchange proposal={selected} voting={voting} tabulating={revealing} verified={verified && canTally}
       mode={packed} canCount={!!window && currentBlock > window.end && window.result === 0 && !window.progress?.proven &&
         (!window.optimistic || isTallyOpen(window.optimistic.phase))} />
     {window?.optimistic && window.optimisticPolicy && <OptimisticTally track={selected} state={window.optimistic} policy={window.optimisticPolicy}
-      verified={verified} settled={proposal.settled !== undefined || window.result !== 0} end={window.end} recountComplete={completeRecount(window)}
+      verified={verified} settled={!canTally || window.result !== 0} end={window.end} recountComplete={completeRecount(window)}
       wholeElectorate={window.enrollment === false} supply={window.total} />}
     <fieldset><legend>Tabulation</legend>
       <label>Voter or token holder<input value={holder} placeholder={account || '0x…'} onChange={e => setHolder(e.target.value)} /></label>
