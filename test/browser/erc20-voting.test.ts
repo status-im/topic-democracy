@@ -116,8 +116,11 @@ test('an unused ERC-20 claims veto expires after its snapshot window and the app
     const choice = await client.writeContract({ address: delegation, abi, functionName: 'delegate', args: [holder], account: relayer });
     assert.equal((await client.waitForTransactionReceipt({ hash: choice })).status, 'success');
     await advance(await client.readContract({ address: proposal, abi, functionName: 'blockStart' }));
-    await client.writeContract({ address: proposal, abi, functionName: 'voteDirect', args: [2], account: holder });
+    // A pending vote can move the head after advance reads it, consuming the last tabulation block.
+    const vote = await client.writeContract({ address: proposal, abi, functionName: 'voteDirect', args: [2], account: holder });
+    assert.equal((await client.waitForTransactionReceipt({ hash: vote })).status, 'success');
     await advance(close + 1n);
+    assert.equal(await client.getBlockNumber(), close + 1n);
     const cached = encodeFunctionData({ abi, functionName: 'cachedDelegateOf', args: [relayer] });
     await Promise.all([waitForContractRead(page, rpcUrl, proposal, cached), proposalLink.click()]);
     const approval = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Approval', exact: true }) });
