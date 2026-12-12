@@ -219,6 +219,7 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
   await page.getByLabel('Voter or token holder').fill(holder);
   const supplyProof = page.getByRole('button', { name: 'Prove ERC-20 supply', exact: true });
   await expect(supplyProof).toBeEnabled(wait);
+  await expect(page.getByText('Precompute a long delegation chain')).toHaveCount(0);
   const approvalPanel = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Approval', exact: true }) });
   await expect(approvalPanel.getByText('Snapshot pending')).toBeVisible(wait);
   await expect(approvalPanel.getByText('Your effective voter')).toHaveCount(0);

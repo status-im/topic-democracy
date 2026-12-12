@@ -3,10 +3,10 @@ import { isHex, sha256, size, zeroHash } from 'viem';
 import type { Address } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import { address, uint, useAction } from './common.tsx';
-import { packedAbi, publishedBatch } from './packedInbox.ts';
+import { packedAbi, publishedBatch, type PackedRules } from './packedInbox.ts';
 
-export function PackedTally({ proposal, voting, verified, enrollment, proofEnabled, canCount, stepsPerHolder }: {
-  proposal: Address; voting: boolean; verified: boolean; enrollment: boolean; proofEnabled: boolean; canCount: boolean; stepsPerHolder?: bigint
+export function PackedTally({ proposal, voting, verified, enrollment, proofEnabled, canCount, stepsPerHolder }: PackedRules & {
+  proposal: Address; voting: boolean; verified: boolean; canCount: boolean
 }) {
   const { account, client, currentBlock, transact } = useGovernance();
   const [holder, setHolder] = useState('');

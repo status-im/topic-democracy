@@ -2,6 +2,8 @@ import { concatHex, keccak256, parseAbi, toHex } from 'viem';
 import type { Address, Hex, PublicClient } from 'viem';
 import type { SignedBallot } from './ballotFiles.ts';
 
+export type PackedRules = { enrollment: boolean; proofEnabled: boolean; stepsPerHolder?: bigint };
+
 export const packedAbi = parseAbi([
   'function enrollmentRequired() view returns (bool)', 'function enrolled(address) view returns (bool)',
   'function enroll(address[])', 'function submitBallots(bytes)', 'function countHolders(address[])',

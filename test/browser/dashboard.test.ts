@@ -16,16 +16,20 @@ const governance = parseAbi([
   'function tabulationBlockEnd() view returns (uint256)', 'function result() view returns (uint8)',
   'event ProposalCreated(address indexed approval,address indexed veto,bytes32 indexed topic,bytes32 manifestHash)',
   'function signedRevealBlockEnd() view returns (uint256)',
-  'function delegatedTo(address) view returns (address)', 'function delegatedToAt(address,uint256) view returns (address)'
+  'function delegatedTo(address) view returns (address)', 'function delegatedToAt(address,uint256) view returns (address)',
+  'function delegate(address)', 'function precomputeDelegation(address,bool)', 'function tabulateDelegated(address,bool)',
+  'function tabulated(address) view returns (address)'
 ])
 const wait = { timeout: 16_000 }
 
 test('mixed-trust sub-democracy, independent discovery, portable approval ballot and execution', { timeout: 180_000 }, async t => {
   const { url, browser, client, manifest: { addresses }, installWallet, temp } = await dashboardFixture(t)
-  const [account, spender] = await client.getAddresses()
-  const mint = await client.writeContract({ address: addresses.TestStatusNetwork, abi: token, functionName: 'mint',
-    args: [100n], account, gas: 300_000n })
-  assert.equal((await client.waitForTransactionReceipt({ hash: mint })).status, 'success')
+  const [account, spender, holder] = await client.getAddresses()
+  for (const owner of [account, holder]) {
+    const mint = await client.writeContract({ address: addresses.TestStatusNetwork, abi: token, functionName: 'mint',
+      args: [100n], account: owner, gas: 300_000n })
+    assert.equal((await client.waitForTransactionReceipt({ hash: mint })).status, 'success')
+  }
   async function advanceTo(target: bigint) {
     const head = await client.getBlockNumber()
     if (target > head) await client.mine({ blocks: Number(target - head) })
@@ -67,6 +71,10 @@ test('mixed-trust sub-democracy, independent discovery, portable approval ballot
     }
     const [root, branch] = await Promise.all([topic(addresses.Democracy), topic(child)])
     assert.equal(branch.approveDelegation, root.approveDelegation)
+    for (const [from, to] of [[holder, spender], [spender, account]]) {
+      const hash = await client.writeContract({ address: branch.approveDelegation, abi: governance, functionName: 'delegate', args: [to], account: from })
+      assert.equal((await client.waitForTransactionReceipt({ hash })).status, 'success')
+    }
     assert.notEqual(branch.vetoDelegation, root.vetoDelegation)
     assert.equal(await client.readContract({ address: branch.vetoDelegation, abi: governance, functionName: 'parentDelegation' }), root.vetoDelegation)
     const reader = await browser.newContext({ viewport: { width: 390, height: 844 } })
@@ -146,6 +154,8 @@ test('mixed-trust sub-democracy, independent discovery, portable approval ballot
     await page.getByLabel('Import ballot files').setInputFiles(path)
     await press(page, 'Publish ballot root')
     await expect(page.getByRole('status').filter({ hasText: /Ballot root published at position 0/ })).toBeVisible(wait)
+    const precompute = page.getByText('Precompute a long delegation chain', { exact: true })
+    await expect(precompute).toHaveCount(0)
     await advanceTo(await end(approval, 'voteBlockEnd') + 1n)
     await press(page, 'Reveal selected ballot')
     await expect(page.getByRole('status').filter({ hasText: /reveal/i })).toBeVisible(wait)
@@ -157,8 +167,24 @@ test('mixed-trust sub-democracy, independent discovery, portable approval ballot
     await expect(page.getByRole('button', { name: 'Reveal selected ballot' })).toBeDisabled(wait)
     await expect(page.getByRole('button', { name: 'Tabulate delegated weight' })).toBeEnabled(wait)
     await expect(page.getByRole('button', { name: 'Finalize track' })).toBeDisabled()
+    await page.getByLabel('Voter or token holder').fill(holder)
+    await precompute.click()
+    const start = page.getByLabel('Starting address')
+    await start.fill('invalid')
+    await press(page, 'Precompute delegation')
+    await expect(page.getByRole('alert').filter({ hasText: 'Enter a valid starting address.' })).toBeVisible()
+    await start.fill(spender)
+    await press(page, 'Precompute delegation')
+    await expect(page.getByRole('status').filter({ hasText: 'Delegation precomputed for ' + getAddress(spender) })).toBeVisible(wait)
+    const latestInput = async () => (await client.getBlock({ includeTransactions: true })).transactions[0].input
+    assert.equal(await latestInput(), encodeFunctionData({ abi: governance, functionName: 'precomputeDelegation', args: [spender, false] }))
+    await press(page, 'Tabulate delegated weight')
+    await expect(page.getByRole('status').filter({ hasText: 'Delegated weight tabulated.' })).toBeVisible(wait)
+    assert.equal(await latestInput(), encodeFunctionData({ abi: governance, functionName: 'tabulateDelegated', args: [holder, true] }))
+    assert.equal(await client.readContract({ address: approval, abi: governance, functionName: 'tabulated', args: [holder] }), getAddress(account))
     await advanceTo(approvalEnd)
     await press(page, 'Finalize track')
+    await expect(precompute).toHaveCount(0)
     await expect.poll(() => client.readContract({ address: approval, abi: governance, functionName: 'result' }), wait).toBe(2)
     assert.equal(await client.getBlockNumber(), approvalEnd + 1n)
     await page.getByLabel('Ballot track').selectOption({ label: 'Veto' })

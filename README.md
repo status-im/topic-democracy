@@ -108,6 +108,8 @@ Your nearest personal choice takes precedence, including a choice inherited from
 
 At tabulation, cached and uncached lookups use the delegation as of the final voting block. They select the first delegate with a recorded vote. If a chain repeats without reaching one, the lookup reverts with `No delegate voted` and the balance stays uncounted.
 
+If a single claim exceeds the gas limit, open **Precompute a long delegation chain** during tabulation. For a chain `holder → A → B → C` where only C voted, precompute B, then A, then select **Tabulate delegated weight** for the holder. Each `precomputeDelegation(start, false)` can reuse a later segment. The dashboard calls `tabulateDelegated(holder, true)` to use valid segments. The first signed reveal for each new voter invalidates all segments on that track, so precompute after reveals close when possible.
+
 ### Proposal Types
 
 Initially it would be implemented 3 types of proposals:
