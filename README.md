@@ -27,13 +27,13 @@ A default delegate address is defined, but anyone can change their delegate at a
 Default delegate can be defined as a kickstart curator, for taking actions to unclog approval of needed proposals.
 Once most users are engaged with governance, the default delegate would become irrelevant for approval.
 Once proven that Default Delegate is unnecessary, a removal can be proposed, or the change of it can be requested.
-Sub democracies can set their own default delegate. The parent default delegation would came in priority over the child default delegate. If parent default delegate don’t claims non engaged users influence, child default delegate can claim it.
+A sub-democracy can set its own default delegate. A nonzero local default takes priority over the parent default. Clearing the local default restores the parent default. An individual voter’s explicit delegation still applies before the default is consulted.
 
 #### Veto safety
-After a proposal is approved, a cancelation proposal can be approved to cancel the execution.
+Each action has an approval proposal and a veto proposal. Both must be finalized before the action can execute.
 
 Even with advanced democratic properties on delegation, a last minute vote could cast undesirable execution by a cheaply bribed/forced superdelegate(s).
-- Once a Vote proposal is accepted, anyone can vote in veto proposal.
+- The veto opens on the approval proposal's final voting block and stays open through that block plus the topic's `startBlockDelay`. With a zero delay, voters have only the shared block to veto. Veto voting can close before the approval tally is final.
 - Veto process is a totally brand new Proposal, that if Approved causes the cancelation of execution proposal.
 - Veto phase gives a second chance of canceling a pending execution proposal.
 - To be executed a proposal needs to be Approved in “Vote” phase and rejected/ignored in “Veto” phase.
@@ -55,6 +55,12 @@ Sub democracies can implement their own rules and become governed by the same tr
 
 #### Gasless voting
 
+Sign the EIP-712 message `Ballot(uint8 choice)` with choice 1 for Reject or 2 for Approve. The domain has name `Topic Democracy`, version `1`, the voting chain ID, and the proposal instance as `verifyingContract`. Pass the result of `ballot(chainId, proposal, choice)` to viem's `signTypedData`. [Ballot helpers](utils/signedVote.ts)
+
+Each Merkle leaf is `keccak256(0x00 || voteDigest || voter || signature)`, with the 32-byte digest from `getVoteHash(choice)`, the 20-byte voter address, and a canonical 65-byte signature. `getVotePrefixedHash(choice)` returns the same EIP-712 digest. Use `voteLeaf` for each ballot and `ballotTree` to produce the root and inclusion proofs. Keep the `0x` prefix and all leading zeros. The helpers reject inputs of the wrong width before hashing. Each internal node hashes its two children in ascending byte order.
+
+A direct vote takes precedence. If both signed choices from one voter are proven by `signedRevealBlockEnd`, their own and delegated weight goes into the neutral `Conflict` tally.
+
 Absolutely free to vote, outsourcing the cost to the execution of proposal.
 
 Topic Democracy enables users to set delegates and vote in proposals, by sending their signature in a specific status.im #channels, volunteers can include all signatures in one transaction near voting period end. 
@@ -66,13 +72,16 @@ Anyone can be a volunteer to include merkle root of voters signatures in the pro
 - Volunteering voters could include their signed vote along other user’s vote.
 - Voters should wait for volunteer merkle proof response and verify vote inclusion.
 Gas intense operations are done in tabulation, using signatures and merkle proofs provided by volunteers or collected from whisper channels. 
-The tabulation extends the finalization block at every tabulation. 
+Counting starts in the block after voting ends. The topic's tabulation delay sets the length of the counting period, with a minimum of one block. If a voter or relayer submitted a signed ballot root, anyone can reveal ballots through `signedRevealBlockEnd`. The proposal then allows one more period of the same length to count direct votes and update delegated balances. If a reveal changes the nearest delegate who voted, call `tabulateDelegated` for each affected holder.
+
+Without a signed root, counting ends after the first period. In both cases, `tabulationBlockEnd` is the last block in which votes can be counted. The deadline is fixed when voting closes. Anyone can finalize in the next block. A proposal with no counted votes is rejected, so an unused veto can expire.
 
 #### Delegations
 
 Every address have a delegate, which by default is address `0x0000000000000000000000000000000000000000` (default delegate). Circular delegations are possible.
-For root delegation, the default delegate (`0x0000000000000000000000000000000000000000`) always delegates to `0x0000000000000000000000000000000000000000`, but for sub delegations it may delegate to another address (defined by the sub delegation), which becomes the default delegatee of that sub democracy.  
+A root with no parent starts with the zero address as its default delegate. An approved root proposal can change the default for approval votes or veto votes. A child delegation can set its own default or inherit its parent's default.
 When an address defines the delegate to itself, it means an delegation endpoint (equivalent to "not having a delegate"), but in practice is a ciruclar delegation to itself.
+At tabulation, cached and uncached lookups use the delegation as of the final voting block. They select the first delegate with a recorded vote. If a chain repeats without reaching one, the lookup reverts with `No delegate voted` and the balance stays uncounted.
 
 ### Proposal Types
 
@@ -109,15 +118,27 @@ A simple way to implement an ICO for Topic Democracy would be ICO contract, the 
 - Extensions in v1 are not implemented
 - Dapps cannot access chat key or broadcast to status network.
 
-## Running
-Requires https://github.com/creationix/nvm
- ```
- nvm install v10.15
- nvm use v10.15
- npm install -g embark
- git clone https://github.com/status-im/topic-democracy.git
- cd topic-democracy
- npm install
- embark test
- embark run
- ```
+## Contract development
+
+Use Node.js 24.2 or later and Foundry v1.10.1. Install the pinned Foundry release with `foundryup --install v1.10.1` or use its prebuilt binaries on Windows. Forge downloads Solidity 0.9.0 and targets the Cancun EVM with 200 optimizer runs. [Foundry v1.10.1](https://github.com/foundry-rs/foundry/releases/tag/v1.10.1)
+
+```sh
+git submodule update --init --recursive
+npm ci
+npm run build
+npm test
+```
+
+`npm test` runs the Forge suites, checks TypeScript, and exercises a signed ballot, a child-topic action and a veto on a fresh Anvil node. The integration suite starts and stops its own node. [Governance coverage](test/checkpoint-governance.md) · [Token and delegation coverage](test/checkpoint-token.md)
+
+### Local deployment
+
+Start `anvil --hardfork cancun --chain-id 31337` in one terminal. Run `npm run deploy:local` in another. Set `ANVIL_RPC_URL` to use a different local port. The script deploys the token and governance factories, hands the token to the test mint controller, and writes the verified contract addresses to `deployments/31337.json`. The local root topic uses simple majority, zero stake, and start, voting and tabulation delays of 3, 7 and 12 blocks. [Deployment script](script/DeployLocal.s.sol)
+
+### Action execution
+
+Finalized proposals keep their results on chain. If the target reverts or the stake refund fails, the transaction rolls back. Anyone can retry `executeProposal` after the cause is resolved. A successful retry executes the action and refunds the stake once. A finalized proposal's controller can recover its ETH separately with `withdrawEther(recipient)`.
+
+For direct calls with the ERC-20 selectors `transfer`, `transferFrom` and `approve`, Democracy requires a returned value to be ABI-encoded `true`. The proposal's original stake token must always return this value. Other contracts with these selectors can omit the return value. A returned `false` rolls back the action and refund. Democracy passes through the return data of other calls without interpreting it as a boolean.
+
+The React delegation app is retained for a separate frontend migration. Commit `61136a9` contains its Embark environment and the Solidity 0.7.3 checkpoint.

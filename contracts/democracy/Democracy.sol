@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
-pragma solidity >=0.6.0 <0.8.0;
+pragma solidity 0.9.0;
 
+import {ERC20Token} from "../token/ERC20Token.sol";
 import "../token/MiniMeToken.sol";
 import "./delegation/DelegationFactory.sol";
 import "./proposal/ProposalFactory.sol";
@@ -24,6 +25,7 @@ contract Democracy {
 
     struct ProposalData {
         address proponent;
+        MiniMeToken stakeToken;
         Proposal vetoProposal;
         uint256 lockedStake;
         bytes32 topic;
@@ -61,8 +63,8 @@ contract Democracy {
 
         topics[bytes32(0)] = Topic(
             bytes32(0),
-            _delegationFactory.createDelegation(_parentApproveDelegation),
-            _delegationFactory.createDelegation(_parentVetoDelegation),
+            _delegationFactory.createDelegation(_parentApproveDelegation, payable(address(this)), address(0)),
+            _delegationFactory.createDelegation(_parentVetoDelegation, payable(address(this)), address(0)),
             _proposalFactory,
             _stakeValue,
             _quorumType,
@@ -82,12 +84,14 @@ contract Democracy {
     ) 
         external
     {
+        require(_destination != address(0), "Missing destination");
         Topic memory topic = topics[_topicId];
         require(address(topic.approveDelegation) != address(0), "Invalid topic");
         require(isTopicAllowed(_topicId, _destination, _data)); //require call allowance
         require(blockStart >= block.number + topic.startBlockDelay, "Bad blockStart");
+        MiniMeToken proposalToken = token;
         if(topic.stakeValue > 0) {
-            require(token.transferFrom(msg.sender, address(this), topic.stakeValue), "Stake payment failed");
+            require(proposalToken.transferFrom(msg.sender, address(this), topic.stakeValue), "Stake payment failed");
         }
         uint256 blockEnd = blockStart + topic.votingBlockDelay;
         bytes32 dataHash = keccak256(
@@ -97,10 +101,10 @@ contract Democracy {
                 _data
             )
         );
-        Proposal approveProposal = topic.proposalFactory.createProposal(token, topic.approveDelegation, dataHash, topic.tabulationBlockDelay, blockStart, blockEnd, topic.quorum);
-        Proposal vetoProposal = topic.proposalFactory.createProposal(token, topic.vetoDelegation, dataHash, topic.tabulationBlockDelay, blockEnd, blockEnd + topic.startBlockDelay, topic.quorum);
+        Proposal approveProposal = topic.proposalFactory.createProposal(proposalToken, topic.approveDelegation, dataHash, topic.tabulationBlockDelay, blockStart, topic.votingBlockDelay, topic.quorum);
+        Proposal vetoProposal = topic.proposalFactory.createProposal(proposalToken, topic.vetoDelegation, dataHash, topic.tabulationBlockDelay, blockEnd, topic.startBlockDelay, topic.quorum);
 
-        proposals[address(approveProposal)] = ProposalData(msg.sender, vetoProposal, topic.stakeValue, _topicId, _destination, _data);
+        proposals[address(approveProposal)] = ProposalData(msg.sender, proposalToken, vetoProposal, topic.stakeValue, _topicId, _destination, _data);
     }
 
     function executeProposal(
@@ -115,16 +119,32 @@ contract Democracy {
         require(pdata.vetoProposal.isFinalized(), "Veto not finalized");
         delete proposals[address(proposal)];
         bool approved = proposal.isApproved() && !pdata.vetoProposal.isApproved();
-        proposal.clear();
-        pdata.vetoProposal.clear();
         if(approved){
             if (pdata.lockedStake > 0) {
-                token.transfer(pdata.proponent, pdata.lockedStake);
+                require(pdata.stakeToken.transfer(pdata.proponent, pdata.lockedStake), "Stake refund failed");
             }
             if(isTopicAllowed(pdata.topic, pdata.destination, pdata.data)){
-                (success, r) = pdata.destination.call(pdata.data); //execute the call
+                (success, r) = pdata.destination.call(pdata.data);
+                checkCallResult(success, r);
+                checkTokenResult(pdata, r);
             }
          }
+    }
+
+    /// @dev Check ERC-20 write results only. Other actions can legitimately return zero.
+    function checkTokenResult(ProposalData memory action, bytes memory result) private view {
+        bytes4 selector = bytes4(action.data);
+        if (
+            selector != ERC20Token.transfer.selector && selector != ERC20Token.transferFrom.selector
+                && selector != ERC20Token.approve.selector
+        ) return;
+
+        // The proposal's MiniMe token promises a bool. Other contracts can share
+        // these selectors without declaring a return value.
+        if (result.length == 0 && action.destination != address(action.stakeToken) && action.destination.code.length > 0) {
+            return;
+        }
+        require(result.length == 32 && abi.decode(result, (bool)), "Token action failed");
     }
 
     function executeDelegateCall(
@@ -135,6 +155,16 @@ contract Democracy {
         returns (bool success, bytes memory r) 
     {
         (success, r) = destination.delegatecall(data);
+        checkCallResult(success, r);
+    }
+
+    /// @dev A reverted action rolls back consumption of its proposal and any stake refund.
+    function checkCallResult(bool success, bytes memory returnData) private pure {
+        if (!success) {
+            assembly ("memory-safe") {
+                revert(add(returnData, 32), mload(returnData))
+            }
+        }
     }
 
     function addTopic(
@@ -183,8 +213,8 @@ contract Democracy {
 
         topics[topicId] = Topic(
             _parentTopic,
-            delegationFactory.createDelegation(parentTopic.approveDelegation),
-            delegationFactory.createDelegation(parentTopic.vetoDelegation),
+            delegationFactory.createDelegation(parentTopic.approveDelegation, payable(address(this)), address(0)),
+            delegationFactory.createDelegation(parentTopic.vetoDelegation, payable(address(this)), address(0)),
             _proposalFactory,
             _stakeValue,
             quorum,
@@ -201,7 +231,7 @@ contract Democracy {
     ) private {
         uint256 len = allowedDests.length;
         require(len == allowedSigs.length);
-        for(uint i = 0; i > len; i++) {
+        for(uint i = 0; i < len; i++) {
             allowance[keccak256(abi.encodePacked(topicId,allowedDests[i]))][allowedSigs[i]] = true;
         }
     }
@@ -221,7 +251,7 @@ contract Democracy {
         require(len == allowedSigs.length);
         require(len == _allowed.length);
         require(address(topics[_topicId].approveDelegation) != address(0), "Invalid topic");
-        for(uint i = 0; i > len; i++) {
+        for(uint i = 0; i < len; i++) {
             allowance[keccak256(abi.encodePacked(_topicId,allowedDests[i]))][allowedSigs[i]] = _allowed[i];
         }
     }
@@ -249,15 +279,16 @@ contract Democracy {
             return true; //root topic can always everything
         }
         
-        bytes4 calledSig; 
-        assembly {
-            calledSig := mload(add(data, 4))
+        bytes32 target = keccak256(abi.encodePacked(topic, destination));
+        bytes32 anyTarget = keccak256(abi.encodePacked(topic, address(0)));
+        if (allowance[target][bytes4(0)] || allowance[anyTarget][bytes4(0)]) {
+            return true;
         }
-        
-        return allowance[keccak256(abi.encodePacked(topic,destination))][bytes4(0)]
-            || allowance[keccak256(abi.encodePacked(topic,destination))][calledSig]
-            || allowance[keccak256(abi.encodePacked(topic,address(0)))][bytes4(0)]
-            || allowance[keccak256(abi.encodePacked(topic,address(0)))][calledSig];
+        if (data.length < 4) {
+            return false;
+        }
+        bytes4 calledSig = bytes4(data);
+        return allowance[target][calledSig] || allowance[anyTarget][calledSig];
 
     }
 }

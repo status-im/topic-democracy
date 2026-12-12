@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: CC0-1.0
-pragma solidity >=0.6.0 <0.8.0;
+pragma solidity 0.9.0;
 
 import "../../deploy/InstanceAbstract.sol";
 import "../../common/Controlled.sol";
@@ -33,15 +33,9 @@ abstract contract DelegationAbstract is InstanceAbstract, Controlled, Delegation
      * @param _to Address delegated.
      */
     function updateDelegate(address _from, address _to) internal {
+        require(block.number <= type(uint96).max, "Checkpoint block overflow");
         emit Delegate(_from, _to);
-        DelegateSet memory _newFrom; //allocate memory
-        DelegateSet[] storage fromHistory = delegations[_from];
-    
-        //Add the new delegation
-        _newFrom.fromBlock = uint96(block.number);
-        _newFrom.to = _to; //delegate address
-
-        fromHistory.push(_newFrom); //register `from` delegation update;
+        delegations[_from].push(DelegateSet(uint96(block.number), _to));
     }
 
     /**
@@ -72,7 +66,7 @@ abstract contract DelegationAbstract is InstanceAbstract, Controlled, Delegation
 
      /**
      * @notice Reads `_who` configured delegation at block number `_block` in this level, 
-     *         or from parent level if `_who` never defined/defined to parent address.
+      *         or from the parent if no local delegate was set or the choice was reset to zero.
      * @param _who What address to lookup.
      * @param _block Block number of what height in history.
      * @return directDelegate address `_who` choosen delegate to.
@@ -87,14 +81,11 @@ abstract contract DelegationAbstract is InstanceAbstract, Controlled, Delegation
     {
         DelegateSet[] storage checkpoints = delegations[_who];
 
-        //In case there is no registry
-        if (checkpoints.length == 0) {
-            return (
-                address(parentDelegation) == address(0) ?
-                address(0) : parentDelegation.delegatedToAt(_who, _block)
-            );
+        if (checkpoints.length != 0 && _block >= checkpoints[0].fromBlock) {
+            address local = getMemoryAt(checkpoints, _block).to;
+            if (local != address(0)) return local;
         }
-        return getMemoryAt(checkpoints, _block).to;
+        return address(parentDelegation) == address(0) ? address(0) : parentDelegation.delegatedToAt(_who, _block);
     }
 
 }

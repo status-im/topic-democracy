@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: CC0-1.0
-pragma solidity >=0.6.0 <0.8.0;
+pragma solidity 0.9.0;
 
 import "../../common/MessageSigned.sol";
 import "../../common/MerkleProof.sol";
@@ -11,29 +11,36 @@ import "./ProposalAbstract.sol";
  * Store votes and tabulate results for Democracy. Cannot be used stand alone, only as base of Instance.
  */
 contract ProposalBase is ProposalAbstract, MessageSigned {
+    bytes32 private constant DOMAIN_TYPEHASH = keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
+    bytes32 private constant NAME_HASH = keccak256("Topic Democracy");
+    bytes32 private constant VERSION_HASH = keccak256("1");
+    bytes32 private constant BALLOT_TYPEHASH = keccak256("Ballot(uint8 choice)");
     
     /**
      * @notice constructs a "ProposalAbstract Library Contract" for Instance and ProposalFactory
      */
     constructor() {
-        blockStart =  uint256(-1);
-        voteBlockEnd = uint256(-1);
+        blockStart = type(uint256).max;
+        voteBlockEnd = type(uint256).max;
+        tabulationBlockEnd = type(uint256).max;
+        signedRevealBlockEnd = type(uint256).max;
     }
 
     /** 
      * @notice include a merkle root of vote signatures 
-     * @dev votes can be included as bytes32 hash(signature), in a merkle tree format, 
-     * makes possible:
-     * - include multiple signatures by the same cost 
-     * - voters don't have to pay anything to vote 
-     * - the cost of ballot processing can be subsided to the party interested in the outcome
-     * @param _signatures merkle root of keccak256(address(this),uint8(vote))` leaf
+     * @dev A relayer commits a batch of signed ballots in a sorted-pair Merkle tree.
+     * Anyone can pay to prove and tabulate a committed ballot after voting closes.
+     * @param _signatures Merkle root with leaves keccak256(0x00 || vote digest || voter || signature)
      */
     function voteSigned(bytes32 _signatures)
         override
         external
         votingPeriod
     {
+        if (signatures.length == 0) {
+            // Leave a full period to update delegated balances after the last reveal.
+            tabulationBlockEnd += signedRevealBlockEnd - voteBlockEnd;
+        }
         emit VoteSignatures(
             signatures.length, 
             _signatures
@@ -54,7 +61,8 @@ contract ProposalBase is ProposalAbstract, MessageSigned {
         external
         votingPeriod
     {
-        require(_vote != Vote.Null, "Bad _vote parameter");
+        require(_vote == Vote.Approve || _vote == Vote.Reject, "Bad _vote parameter");
+        votedDirectly[msg.sender] = true;
         voteMap[msg.sender] = _vote;
         emit Voted(_vote, msg.sender);
     } 
@@ -85,12 +93,26 @@ contract ProposalBase is ProposalAbstract, MessageSigned {
         external
         tabulationPeriod
     {
-        require(MerkleProof.verifyProof(_proof, signatures[_position], keccak256(_signature)), "Invalid proof");
-        address _voter = recoverAddress(getSignHash(voteHash(_vote)), _signature);
-        require(voteMap[_voter] == Vote.Null, "Already voted");
-        voteMap[_voter] = _vote;
-        emit Voted(_vote, _voter);
-        setTabulation(_voter, _voter, _vote);
+        require(block.number <= signedRevealBlockEnd, "Signed reveals ended");
+        address voter = checkSignedVote(_vote, _position, _proof, _signature);
+        require(!votedDirectly[voter], "Already voted directly");
+        Vote previous = voteMap[voter];
+        if (previous == Vote.Null) {
+            voteMap[voter] = _vote;
+            delegationCacheEpoch++;
+            emit Voted(_vote, voter);
+            setTabulation(voter, voter, _vote);
+        } else {
+            require(previous != _vote && previous != Vote.Conflict, "Already voted");
+            voteMap[voter] = Vote.Conflict;
+            emit Voted(Vote.Conflict, voter);
+            uint256 weight = claimedWeight[voter];
+            if (weight > 0) {
+                emit PartialResult(previous, results[uint8(previous)] -= weight);
+                emit PartialResult(Vote.Conflict, results[uint8(Vote.Conflict)] += weight);
+                lastTabulationBlock = block.number;
+            }
+        }
     }
 
     /**
@@ -105,7 +127,8 @@ contract ProposalBase is ProposalAbstract, MessageSigned {
         external
         tabulationPeriod
     {
-        address claimer = _cached ? cachedDelegateOfAt(_source, voteBlockEnd): delegateOfAt(_source, voteBlockEnd);
+        require(voteMap[_source] == Vote.Null, "Source already voted");
+        address claimer = delegateOfAt(_source, voteBlockEnd, _cached);
         setTabulation(_source, claimer, voteMap[claimer]);
     } 
 
@@ -114,7 +137,6 @@ contract ProposalBase is ProposalAbstract, MessageSigned {
      * @dev to precompute a very long delegate chain, go from the end to start with _clean false. 
      * @param _start who will have delegate precomputed
      * @param _revalidate if true dont use precomputed results 
-     * TODO: fix long delegate chain recompute in case new votes
      */
     function precomputeDelegation(
         address _start,
@@ -151,17 +173,15 @@ contract ProposalBase is ProposalAbstract, MessageSigned {
         result = finalResult;
     }
 
-    /**
-     * @notice wipes all from state
-     * @dev once the proposal result was read, it might be cleared up to free up state
-     */
-    function clear()
-        override
-        external
-        onlyController 
-    {
+    /// @notice Recover the Ether held by this finalized proposal.
+    function withdrawEther(address payable recipient) external override onlyController {
         require(result != Vote.Null, "Not finalized");
-        selfdestruct(controller);
+        require(recipient != address(0), "Invalid recipient");
+        uint256 amount = address(this).balance;
+        require(amount != 0, "No Ether");
+        (bool success, ) = recipient.call{value: amount}("");
+        require(success, "Ether transfer failed");
+        emit EtherWithdrawn(recipient, amount);
     }
 
     function isApproved() override external view returns (bool) {
@@ -179,28 +199,36 @@ contract ProposalBase is ProposalAbstract, MessageSigned {
         bytes32[] calldata _proof,
         bytes calldata _signature
     ) 
-        external 
+        public
         view 
         returns (address) 
     {
-        require(MerkleProof.verifyProof(_proof, signatures[_position], keccak256(_signature)), "Invalid proof");
-        return recoverAddress(getSignHash(voteHash(_vote)), _signature);
+        bytes32 digest = voteHash(_vote);
+        address voter = recoverAddress(digest, _signature);
+        bytes32 leaf = keccak256(abi.encodePacked(bytes1(0), digest, voter, _signature));
+        require(MerkleProof.verifyProof(_proof, signatures[_position], leaf), "Invalid proof");
+        return voter;
     }
 
     function getVoteHash(Vote _vote) override external view returns (bytes32) { 
         return voteHash(_vote);
     }
 
-    function getVotePrefixedHash(Vote _vote) external view returns (bytes32) { 
-        return getSignHash(voteHash(_vote));
+    /// @notice Alias of getVoteHash. Both return the full EIP-712 digest, including the 0x1901 prefix.
+    function getVotePrefixedHash(Vote _vote) external view returns (bytes32) {
+        return voteHash(_vote);
+    }
+
+    function votingChainId() public view returns (uint256) {
+        return block.chainid;
     }
 
     function delegateOf(address _who) external view returns(address) {
-        return delegateOfAt(_who, voteBlockEnd);
+        return delegateOfAt(_who, voteBlockEnd, false);
     }
 
     function cachedDelegateOf(address _who) external view returns(address) {
-        return cachedDelegateOfAt(_who, voteBlockEnd);
+        return delegateOfAt(_who, voteBlockEnd, true);
     }
     
     /**
@@ -236,11 +264,13 @@ contract ProposalBase is ProposalAbstract, MessageSigned {
         }
         address currentClaimer = tabulated[_source];
         tabulated[_source] = _claimer;
+        claimedWeight[_claimer] += voterBalance;
         emit Claimed(_vote, _claimer, _source);
         if(currentClaimer != address(0))
         {
             require(currentClaimer != _source, "Voter already tabulated");
             require(currentClaimer != _claimer, "Claimer already tabulated");
+            claimedWeight[currentClaimer] -= voterBalance;
             Vote oldVote = voteMap[currentClaimer];
             if(oldVote == _vote) {
                 return;
@@ -251,35 +281,11 @@ contract ProposalBase is ProposalAbstract, MessageSigned {
         lastTabulationBlock = block.number;
     }
 
-    function voteHash(Vote _vote) internal view returns (bytes32) { 
-        require(_vote != Vote.Null, "Bad _vote parameter");
-        return keccak256(abi.encodePacked(address(this), _vote));
+    function voteHash(Vote _vote) internal view returns (bytes32) {
+        require(_vote == Vote.Approve || _vote == Vote.Reject, "Bad _vote parameter");
+        bytes32 domain = keccak256(abi.encode(DOMAIN_TYPEHASH, NAME_HASH, VERSION_HASH, votingChainId(), address(this)));
+        bytes32 ballot = keccak256(abi.encode(BALLOT_TYPEHASH, _vote));
+        return keccak256(abi.encodePacked("\x19\x01", domain, ballot));
     }
-
-    function findNearestDelegatable(address _source) internal view returns (address claimer, Vote vote){
-        vote = voteMap[_source];
-        require(vote == Vote.Null, "Not delegatable");
-        claimer = _source; // try finding first delegate from chain which voted
-        while(vote == Vote.Null) {
-            address claimerDelegate = delegation.delegatedToAt(claimer, voteBlockEnd);  
-            claimer = claimerDelegate; 
-            vote = voteMap[claimer]; //loads delegate vote.
-        }
-    }
-
-    function cachedFindNearestDelegatable(address _source) internal view returns (address claimer, Vote vote){
-        vote = voteMap[_source];
-        require(vote == Vote.Null, "Not delegatable");
-        claimer = _source; // try finding first delegate from chain which voted
-        while(vote == Vote.Null) {
-            address claimerDelegate = delegationOf[claimer];
-            if(claimerDelegate == address(0)){
-                claimerDelegate = delegation.delegatedToAt(claimer, voteBlockEnd);  
-            }
-            claimer = claimerDelegate; 
-            vote = voteMap[claimer]; //loads delegate vote.
-        }
-    }
-
 
 }

@@ -1,53 +1,24 @@
 {
   "name": "topic-democracy",
   "version": "0.0.1",
-  "description": "Liquid democracy for permissionless governance through trust networks of delegates.",
-  "scripts": {
-    "start": "npx embark run",
-    "ci": "npm run qa",
-    "clean": "npm run reset",
-    "package": "npm pack",
-    "qa": "npm-run-all test package",
-    "reset": "npx embark-reset && npx rimraf embark-*.tgz package",
-    "test": "npx embark test"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/status-im/topic-democracy.git"
-  },
-  "author": "Status Research & Development GMBH",
+  "private": true,
+  "type": "module",
+  "description": "Liquid democracy with topic-specific delegation",
   "license": "CC0-1.0",
-  "bugs": {
-    "url": "https://github.com/status-im/topic-democracy/issues"
+  "repository": "github:status-im/topic-democracy",
+  "engines": {
+    "node": ">=24.2.0"
   },
-  "homepage": "https://github.com/status-im/topic-democracy#readme",
+  "scripts": {
+    "build": "forge build",
+    "deploy:local": "node scripts/deploy-local.ts",
+    "test": "forge test && npm run typecheck && npm run test:integration",
+    "typecheck": "tsc --noEmit",
+    "test:integration": "node --test test/integration/governance.test.ts"
+  },
   "devDependencies": {
-    "npm-run-all": "4.1.5",
-    "rimraf": "3.0.0",
-    "embark": "^6.0.0",
-    "ethereumjs-util": "^6.1.0",
-    "embarkjs-web3": "^6.0.0",
-    "@openzeppelin/test-helpers": "^0.5.7",
-    "embarkjs": "^6.0.0",
-    "embark-basic-pipeline": "^6.0.0",
-    "embark-geth": "^6.0.0",
-    "solc": "^0.7.3"
-  },
-  "dependencies": {
-    "@material-ui/core": "^3.9.3",
-    "@material-ui/icons": "^3.0.2",
-    "@material-ui/lab": "^3.0.0-alpha.30",
-    "copy-to-clipboard": "^3.0.8",
-    "prop-types": "^15.6.2",
-    "react": "^16.7.0",
-    "react-blockies": "^1.4.1",
-    "react-bootstrap": "^1.0.0-beta.8",
-    "react-dom": "^16.7.0",
-    "react-dropdown": "^1.6.4",
-    "react-router-bootstrap": "^0.25.0",
-    "react-router-dom": "^5.0.0",
-    "react-spinkit": "^3.0.0",
-    "react-spinners": "^0.5.4",
-    "react-tabs": "^3.0.0"
+    "@types/node": "24.19.5",
+    "typescript": "7.0.2",
+    "viem": "2.58.10"
   }
 }

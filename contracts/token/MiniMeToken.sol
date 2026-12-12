@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-pragma solidity >=0.6.0 <0.8.0;
+pragma solidity 0.9.0;
 
 /**
  * @title MiniMeToken Contract
@@ -12,6 +12,7 @@ pragma solidity >=0.6.0 <0.8.0;
  */
 
 import "../common/Controlled.sol";
+import "./AssetRecovery.sol";
 import "./TokenController.sol";
 import "./ApproveAndCallFallBack.sol";
 
@@ -101,7 +102,7 @@ contract MiniMeToken is Controlled {
         name = _tokenName;                                 // Set the name
         decimals = _decimalUnits;                          // Set the decimals
         symbol = _tokenSymbol;                             // Set the symbol
-        parentToken = MiniMeToken(address(uint160(_parentToken)));
+        parentToken = MiniMeToken(payable(_parentToken));
         parentSnapShotBlock = _parentSnapShotBlock;
         transfersEnabled = _transfersEnabled;
         creationBlock = block.number;
@@ -201,7 +202,6 @@ contract MiniMeToken is Controlled {
         // Then update the balance array with the new value for the address
         //  receiving the tokens
         uint256 previousBalanceTo = balanceOfAt(_to, block.number);
-        require(previousBalanceTo + _amount >= previousBalanceTo, "Balance overflow"); // Check for overflow
         updateValueAtNow(balances[_to], previousBalanceTo + _amount);
 
         // An event to make the transfer easy to find on the blockchain
@@ -413,7 +413,7 @@ contract MiniMeToken is Controlled {
             _transfersEnabled
             );
 
-        cloneToken.changeController(msg.sender);
+        cloneToken.changeController(payable(msg.sender));
 
         // An event to make the token easy to find on the blockchain
         emit NewCloneToken(address(cloneToken), snapshotBlock);
@@ -439,9 +439,7 @@ contract MiniMeToken is Controlled {
         returns (bool)
     {
         uint curTotalSupply = totalSupplyAt(block.number);
-        require(curTotalSupply + _amount >= curTotalSupply, "Total overflow"); // Check for overflow
         uint previousBalanceTo = balanceOfAt(_owner, block.number);
-        require(previousBalanceTo + _amount >= previousBalanceTo, "Balance overflow"); // Check for overflow
         updateValueAtNow(totalSupplyHistory, curTotalSupply + _amount);
         updateValueAtNow(balances[_owner], previousBalanceTo + _amount);
         emit Transfer(address(0), _owner, _amount);
@@ -515,17 +513,17 @@ contract MiniMeToken is Controlled {
         }
 
         // Binary search of the value in the array
-        uint min = 0;
-        uint max = checkpoints.length-1;
-        while (max > min) {
-            uint mid = (max + min + 1) / 2;
+        uint low = 0;
+        uint high = checkpoints.length - 1;
+        while (high > low) {
+            uint mid = low + (high - low + 1) / 2;
             if (checkpoints[mid].fromBlock<=_block) {
-                min = mid;
+                low = mid;
             } else {
-                max = mid-1;
+                high = mid - 1;
             }
         }
-        return checkpoints[min].value;
+        return checkpoints[low].value;
     }
 
     /**
@@ -535,6 +533,8 @@ contract MiniMeToken is Controlled {
      * @param _value The new number of tokens
      */
     function updateValueAtNow(Checkpoint[] storage checkpoints, uint _value) internal {
+        require(block.number <= type(uint128).max, "Checkpoint block overflow");
+        require(_value <= type(uint128).max, "Checkpoint value overflow");
         if ((checkpoints.length == 0) || (checkpoints[checkpoints.length -1].fromBlock < block.number)) {
             checkpoints.push(Checkpoint(uint128(block.number), uint128(_value)));
         } else {
@@ -549,14 +549,7 @@ contract MiniMeToken is Controlled {
      * @return True if `_addr` is a contract
      */
     function isContract(address _addr) internal view returns(bool) {
-        uint size;
-        if (_addr == address(0)){
-            return false;
-        }    
-        assembly {
-            size := extcodesize(_addr)
-        }
-        return size>0;
+        return _addr.code.length != 0;
     }
 
     /**
@@ -572,6 +565,14 @@ contract MiniMeToken is Controlled {
      *  ether and creates tokens as described in the token controller contract
      */
     fallback() external payable {
+        _proxyPayment();
+    }
+
+    receive() external payable {
+        _proxyPayment();
+    }
+
+    function _proxyPayment() private {
         require(isContract(controller), "Deposit unallowed");
         require(TokenController(controller).proxyPayment{value:msg.value}(msg.sender), "Deposit denied");
     }
@@ -587,15 +588,9 @@ contract MiniMeToken is Controlled {
      *  set to 0 in case you want to extract ether.
      */
     function claimTokens(address _token) public onlyController {
-        if (_token == address(0)) {
-            controller.transfer(address(this).balance);
-            return;
-        }
-
-        MiniMeToken token = MiniMeToken(address(uint160(_token)));
-        uint balance = token.balanceOf(address(this));
-        token.transfer(controller, balance);
-        emit ClaimedTokens(_token, controller, balance);
+        address payable recipient = controller;
+        uint256 amount = AssetRecovery.transferBalance(_token, recipient);
+        if (amount != 0) emit ClaimedTokens(_token, recipient, amount);
     }
 
 ////////////////
@@ -653,7 +648,7 @@ contract MiniMeTokenFactory {
             _transfersEnabled
             );
 
-        newToken.changeController(msg.sender);
+        newToken.changeController(payable(msg.sender));
         return newToken;
     }
 }

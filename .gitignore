@@ -43,6 +43,12 @@ coverage.json
 node_modules/
 npm-debug.log
 
+# Foundry and local Anvil deployments
+/out/
+/cache/
+/broadcast/
+/deployments/
+
 # other
 .vs/
 bin/

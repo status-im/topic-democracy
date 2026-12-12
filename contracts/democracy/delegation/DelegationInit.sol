@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: CC0-1.0
-pragma solidity >=0.6.0 <0.8.0;
+pragma solidity 0.9.0;
 
 import "./DelegationAbstract.sol";
 
@@ -24,7 +24,7 @@ contract DelegationInit is DelegationAbstract {
      * @notice Constructor of the model
      */
     constructor() {
-        parentDelegation = Delegation(address(-1)); //avoids calling create delegation within the Init contract.
+        parentDelegation = Delegation(address(type(uint160).max)); //avoids calling create delegation within the Init contract.
     }
 
     /**

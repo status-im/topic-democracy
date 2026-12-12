@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: CC0-1.0
-pragma solidity >=0.6.0 <0.8.0;
+pragma solidity 0.9.0;
 
 /// @dev `Owned` is a base level contract that assigns an `owner` that can be
 ///  later changed
@@ -16,7 +16,7 @@ abstract contract Owned {
 
     /// @notice The Constructor assigns the message sender to be `owner`
     constructor() {
-        owner = msg.sender;
+        owner = payable(msg.sender);
     }
 
     address payable public newOwner;
