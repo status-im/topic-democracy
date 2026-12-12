@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import { createPublicClient, getContract, http, keccak256, parseAbi, parseEventLogs, toHex, zeroAddress, zeroHash } from 'viem';
-import { factory, governance, track } from '../../app/actions-ui/contracts.ts';
+import test, { type TestContext } from 'node:test';
+import { createPublicClient, custom, getContract, http, keccak256, parseAbi, parseEventLogs, toFunctionSelector, toHex, zeroAddress, zeroHash } from 'viem';
+import { factory, governance, tokenAbi, track } from '../../app/actions-ui/contracts.ts';
 import { optimisticAbi } from '../../app/actions-ui/optimistic.ts';
 import { checkOptimisticTally } from '../../scripts/check-optimistic-tally.ts';
 import { exportElection } from '../../scripts/export-election.ts';
@@ -63,7 +63,7 @@ for (const enrolled of [false, true]) test(`quorum exceptions agree across ${enr
   assert.equal(await ballot.read.result(), 2);
 });
 
-test('a full exception list can be processed under a fixed per-transaction gas budget', async t => {
+async function fullExceptionChain(t: TestContext) {
   const { client, deploy, mined, mineTo } = await startProofChain(t);
   const [sender, reserve, helper] = await client.getAddresses();
   const root = getContract({ client, address: await deploy('MiniMeToken', [zeroAddress, zeroAddress, 0n, 'Votes', 0, 'V', true]),
@@ -78,6 +78,11 @@ test('a full exception list can be processed under a fixed per-transaction gas b
   const owners = [reserve, ...Array.from({ length: 31 }, (_, i) => toHex(i + 1, { size: 20 }))];
   const policy = await deploy('QuorumExceptions', [owners]);
   const graph = await deploy('Delegation');
+  return { client, deploy, mined, mineTo, sender, helper, source, policy, graph };
+}
+
+test('a full exception list can be processed under a fixed per-transaction gas budget', async t => {
+  const { client, deploy, mined, mineTo, sender, helper, source, policy, graph } = await fullExceptionChain(t);
   const proposals = getContract({ client, abi: factoryAbi, address: await deploy('PackedProposalFactory', [source, zeroAddress, zeroHash]) });
   const start = await client.getBlockNumber() + 1n;
   const receipt = await mined(proposals.write.createProposalWithExceptions(
@@ -97,4 +102,45 @@ test('a full exception list can be processed under a fixed per-transaction gas b
   }
   await mined(ballot.write.finalize(budget));
   assert.equal(await ballot.read.result(), 2);
+});
+
+test('a cached optimistic claim can be checked at the uncached closing block under the same gas limit', async t => {
+  const { client, deploy, mined, mineTo, sender, helper, source, policy, graph } = await fullExceptionChain(t);
+  const verifier = await deploy('JournalFixture', [], 'PackedProposal.t');
+  const proposals = getContract({ client, abi: factoryAbi, address: await deploy('OptimisticProposalFactory',
+    [source, false, verifier, toHex(1, { size: 32 }), zeroAddress, 8n, 4n, 10n, 7n, sender]) });
+  const start = await client.getBlockNumber() + 1n, close = start + 4n;
+  const receipt = await mined(proposals.write.createProposalWithExceptions(
+    [source, graph, zeroHash, 8n, start, 4n, 1, policy], { account: sender }));
+  const address = parseEventLogs({ abi: factoryAbi, logs: receipt.logs })[0].args.instance;
+  const ballot = getContract({ client, abi: ballotAbi, address });
+  await mined(ballot.write.voteDirect([2], { account: sender }));
+  await mineTo(close);
+  const gas = 1_000_000n;
+  for (let i = 0; i < 4; ++i) await mined(ballot.write.cacheQuorumExceptions([8n], { account: helper, gas }));
+  const totals = [100n, 0n, 0n, 0n, 100n] as const;
+  await mined(ballot.write.assertTally([totals, 'snapshot', sender], { account: sender, value: 8n, gas }));
+
+  const supply = { account: address, address, gas, abi: tokenAbi, functionName: 'totalSupplyAt', args: [close] } as const;
+  assert.equal(await client.readContract(supply), 100n);
+  await assert.rejects(client.readContract({ ...supply, blockNumber: close }), /totalSupplyAt/);
+
+  const views = ['quorumExceptions()', 'totalSupplyAt(uint256)', 'balanceOfAt(address,uint256)'].map(view => toFunctionSelector(view));
+  const reader = createPublicClient({ cacheTime: 0, transport: custom({ request: ({ method, params }) => {
+    if (method === 'eth_call') {
+      const [call, block] = params;
+      if (views.includes(call.data.slice(0, 10))) {
+        assert.equal(call.from.toLowerCase(), address.toLowerCase());
+        assert.equal(block, toHex(close));
+      }
+      params = [{ ...call, gas: toHex(gas) }, block];
+    }
+    return client.transport.request({ method, params });
+  } }, { retryCount: 0 }) });
+  const { election, report } = await exportElection(reader, address);
+  assert.equal(election.token, address);
+  assert.deepEqual(election.holders, [sender.toLowerCase()]);
+  assert.equal(report.supply, 100n);
+  assert.equal(report.journalDigest, await ballot.read.journalDigest([totals]));
+  assert.equal((await checkOptimisticTally(reader, address)).matches, true);
 });

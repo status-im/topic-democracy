@@ -17,7 +17,7 @@ const inboxEvents = parseAbi([
   'event Voted(uint8 indexed vote,address voter)', 'event HolderEnrolled(address indexed holder)'
 ]);
 const weight = parseAbi([
-  'error InvalidQuorumSupply()',
+  'function quorumExceptions() view returns (address[])',
   'function asset() view returns (address)',
   'function balanceOfAt(address,uint256) view returns (uint256)', 'function totalSupplyAt(uint256) view returns (uint256)',
   'function creationBlock() view returns (uint256)', 'function parentToken() view returns (address)',
@@ -84,6 +84,24 @@ async function visit<T>(items: readonly T[], fn: (item: T) => Promise<void>) {
   for (let i = 0; i < items.length; i += 24) await Promise.all(items.slice(i, i + 24).map(fn));
 }
 
+async function closingSupply(client: PublicClient, track: Address, assetSource: Address, tallySource: Address, close: bigint) {
+  const source = { address: assetSource, abi: weight, account: track, blockNumber: close };
+  const supply = await client.readContract({ ...source, functionName: 'totalSupplyAt', args: [close] });
+  if (tallySource === assetSource) return supply;
+
+  // The track's cache is populated only after close. Reproduce its deductions with one
+  // historical call per owner so deep MiniMe ancestry cannot exhaust a single call's gas.
+  const owners = await client.readContract({ ...source, address: track, functionName: 'quorumExceptions' });
+  if (!owners.length || owners.length > 32 || owners.includes(zeroAddress) || new Set(owners.map(key)).size !== owners.length) {
+    throw Error('Invalid quorum exceptions on filtered track');
+  }
+  const balances = await Promise.all(owners.map(owner =>
+    client.readContract({ ...source, functionName: 'balanceOfAt', args: [owner, close] })));
+  const excluded = balances.reduce((sum, value) => sum + value, 0n);
+  if (excluded > supply) throw Error('Excluded balances exceed the reported supply at closing');
+  return supply - excluded;
+}
+
 export async function exportElection(client: PublicClient, track: Address, suggestions?: readonly Address[]) {
   const contract = { abi: rules, address: track };
   const close = await client.readContract({ ...contract, functionName: 'voteBlockEnd' });
@@ -142,7 +160,7 @@ export async function exportElection(client: PublicClient, track: Address, sugge
     });
     frontier = [...next].filter(node => !edges.has(node) && !replay.choices.has(node));
   }
-  const supply = !enrolled || quorum !== 2 ? await client.readContract({ ...snapshot, address: tallySource, functionName: 'totalSupplyAt', args: [close] }) : undefined;
+  const supply = !enrolled || quorum !== 2 ? await closingSupply(client, track, assetSource, tallySource, close) : undefined;
   const eligible = enrolled ? [...balances.values()].reduce((sum, v) => sum + v, 0n) : supply!;
   const totals = allocateWeight(balances, edges, replay.choices, eligible);
   const approved = quorum === 2 ? totals.approve > totals.reject : totals.approve > (quorum === 0 ? (3n * supply!) / 5n : supply! / 2n);
