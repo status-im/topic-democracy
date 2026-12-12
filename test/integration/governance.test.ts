@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
+import type { TestContext } from 'node:test';
 import {
   createTestClient, encodeFunctionData, getContract, hashTypedData, http, keccak256,
   parseAbi, parseEventLogs, publicActions, stringToHex, toFunctionSelector, walletActions, zeroHash
@@ -48,20 +49,40 @@ test('an odd-sized ballot batch produces a proof for every distinct leaf', () =>
   assert.deepEqual(ballotTree([leaves[0]]).proof(leaves[0]), []);
 });
 
-test('a signed child-topic proposal executes after an empty veto, and a passing veto blocks it', { timeout: 120_000 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'topic-democracy-integration-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const node = spawn('anvil', ['--host', '127.0.0.1', '--port', '0', '--hardfork', 'cancun', '--chain-id', '31337'],
+async function startAnvil(t: TestContext, accountIndex = 0) {
+  const node = spawn('anvil', ['--host', '127.0.0.1', '--port', '0', '--hardfork', 'cancun', '--chain-id', '31337',
+    '--derivation-path', `m/44'/60'/${accountIndex}'/0/`],
     { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
   const exited = once(node, 'close');
   t.after(async () => { node.kill(); await exited; });
   const lines = createInterface({ input: node.stdout });
-  let rpcUrl: string | undefined;
   for await (const line of lines) {
     const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(line)?.[1];
-    if (port) { rpcUrl = `http://127.0.0.1:${port}`; break; }
+    if (port) return `http://127.0.0.1:${port}`;
   }
-  assert.ok(rpcUrl, 'Anvil exited before its RPC endpoint was ready');
+  throw new Error('Anvil exited before its RPC endpoint was ready');
+}
+
+test('concurrent local deployments publish a complete manifest', { timeout: 120_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'topic-democracy-manifest-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'deployment.json');
+  const urls = await Promise.all([startAnvil(t), startAnvil(t, 1)]);
+  const runs = await Promise.allSettled(urls.map(url => deployLocal(url, path)));
+  const manifests = runs.map(run => {
+    if (run.status === 'rejected') throw run.reason;
+    return run.value;
+  });
+  assert.notEqual(manifests[0].addresses.Democracy, manifests[1].addresses.Democracy);
+  const published = JSON.parse(await readFile(path, 'utf8'));
+  assert.deepEqual(published, manifests.find(manifest => manifest.addresses.Democracy === published.addresses.Democracy));
+  assert.deepEqual(await readdir(dir), ['deployment.json']);
+});
+
+test('a signed child-topic proposal executes after an empty veto, and a passing veto blocks it', { timeout: 120_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'topic-democracy-integration-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const rpcUrl = await startAnvil(t);
   const path = join(dir, 'deployment.json');
   const manifest = await deployLocal(rpcUrl, path);
   assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), manifest);

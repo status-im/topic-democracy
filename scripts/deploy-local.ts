@@ -26,12 +26,21 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
   const [sender] = await createWalletClient({ chain: foundry, transport }).getAddresses();
   if (!sender) throw new Error('Anvil has no unlocked deployer');
 
-  // Use this run's receipts even if another local node has the same chain ID.
-  const broadcast = await mkdtemp(join(tmpdir(), 'topic-democracy-broadcast-'));
+  // Local nodes can share a chain ID. Keep each run's receipts and recovery files together.
+  const runDir = await mkdtemp(join(tmpdir(), 'topic-democracy-deploy-'));
+  const broadcast = join(runDir, 'broadcast');
   try {
     await run('forge', ['script', 'script/DeployLocal.s.sol:DeployLocal', '--rpc-url', rpcUrl,
       '--sender', sender, '--unlocked', '--broadcast', '--slow', '--non-interactive'],
-    { env: { ...process.env, FOUNDRY_BROADCAST: broadcast }, windowsHide: true });
+    {
+      env: {
+        ...process.env,
+        FOUNDRY_BROADCAST: broadcast,
+        FOUNDRY_CACHE_PATH: join(runDir, 'cache'),
+        FOUNDRY_OUT: join(runDir, 'out')
+      },
+      windowsHide: true
+    });
     const path = join(broadcast, 'DeployLocal.s.sol', String(chainId), 'run-latest.json');
     const { transactions } = JSON.parse(await readFile(path, 'utf8')) as {
       transactions: { transactionType: string; contractName: string; contractAddress: string }[]
@@ -57,7 +66,7 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
     }
     return manifest;
   } finally {
-    await rm(broadcast, { recursive: true, force: true });
+    await rm(runDir, { recursive: true, force: true });
   }
 }
 
