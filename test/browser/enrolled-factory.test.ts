@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test, { type TestContext } from 'node:test';
 import { expect } from '@playwright/test';
-import { createPublicClient, getAddress, http, keccak256, parseAbi, parseEventLogs, zeroHash, type Abi, type Address, type Hex } from 'viem';
+import { createPublicClient, getAddress, http, keccak256, parseAbi, parseEventLogs, toFunctionSelector, zeroHash, type Abi, type Address, type Hex } from 'viem';
 import { proveERC20Weight } from '../../app/actions-ui/erc20Proof.ts';
 import type { SubmitProof } from '../../app/actions-ui/proofSnapshot.ts';
 import { dashboardFixture } from './fixture.ts';
@@ -60,8 +60,33 @@ async function launch(t: TestContext, whole: boolean) {
     await page.getByLabel('Balances mapping slot').fill('1');
     await page.getByLabel('Total supply slot').fill('0');
     await page.getByLabel('Sample holder address').fill(holder);
+    // Retry the same deployed adapter without changing the inputs, even on a stationary chain.
+    const failed = new Set<string>();
+    let unavailable = toFunctionSelector('asset()');
+    await page.route(rpcUrl, route => {
+      const request = route.request().postDataJSON();
+      if (request.method === 'eth_call' && request.params[0].data.startsWith(unavailable)) {
+        failed.add(unavailable);
+        return route.fulfill({ status: 503, body: 'Temporary RPC outage' });
+      }
+      return route.continue();
+    });
+    const retry = page.getByRole('alert').filter({ hasText: /could not check the ERC-20 electorate/i });
+    await press('Find or deploy ERC-20 adapter');
+    await expect(retry).toBeVisible(wait);
+    await expect(processing.locator('option[value=whole]')).toHaveCount(0);
+    const nonce = await client.getTransactionCount({ address: deployer });
+    unavailable = toFunctionSelector('totalSupplyAt(uint256)');
+    await press('Find or deploy ERC-20 adapter');
+    await expect(retry).toBeVisible(wait);
+    await expect(processing.locator('option[value=whole]')).toHaveCount(0);
+    await expect.poll(() => failed.size, wait).toBe(2);
+    await expect(retry).toBeVisible(wait);
+    await page.unroute(rpcUrl);
     await press('Find or deploy ERC-20 adapter');
     await processing.selectOption('whole');
+    await expect(retry).toHaveCount(0);
+    assert.equal(await client.getTransactionCount({ address: deployer }), nonce);
     const button = page.getByRole('button', { name: 'Deploy complete-electorate factory' });
     await expect(button).toBeDisabled();
     await page.getByRole('checkbox', { name: /sum of all holder balances/ }).check();
