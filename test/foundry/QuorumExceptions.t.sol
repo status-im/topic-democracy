@@ -4,6 +4,7 @@ pragma solidity 0.9.0;
 import {DemocracyCore, DemocracyFixture, Proposal, IProposal, IDelegation} from "./Democracy.t.sol";
 import {OptimisticFixture, OptimisticProposal} from "./OptimisticProposal.t.sol";
 import {PackedProposal} from "../../contracts/democracy/proposal/PackedProposal.sol";
+import {QuorumExceptions} from "../../contracts/democracy/QuorumExceptions.sol";
 
 contract QuorumExceptionsTest is DemocracyFixture {
     function _one(address owner) private pure returns (address[] memory accounts) {
@@ -158,6 +159,18 @@ contract QuorumExceptionsTest is DemocracyFixture {
 }
 
 contract QuorumExceptionPackedTest is OptimisticFixture {
+    function testEmptyPolicyAlwaysUsesTheOriginalTallySource() public {
+        vm.expectRevert("Empty quorum policy");
+        new QuorumExceptions(new address[](0));
+
+        proposalFactory = _factory(address(0), false);
+        Proposal track = proposalFactory.createProposalWithExceptions(
+            token, delegation, bytes32(0), 10, block.number, 5, SIMPLE, QuorumExceptions(address(0))
+        );
+        assertEq(track.quorumExceptions().length, 0);
+        assertEq(PackedProposal(address(track)).tallySource(), address(token));
+    }
+
     function _withReserve(bool enrolled) private returns (OptimisticProposal track) {
         _mint(delegate, 900);
         proposalFactory = _factory(address(0), enrolled);

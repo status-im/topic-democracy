@@ -9,6 +9,8 @@ contract QuorumExceptions {
     mapping(address => bool) public contains;
 
     constructor(address[] memory owners) {
+        // The zero policy address is the sole empty set and keeps the original tally source.
+        require(owners.length != 0, "Empty quorum policy");
         require(owners.length <= MAX_ACCOUNTS, "Too many quorum exceptions");
         for (uint256 i; i < owners.length; ++i) {
             address account = owners[i];
