@@ -3,7 +3,7 @@ pragma solidity 0.9.0;
 
 import "../token/TokenController.sol";
 import "../common/Owned.sol";
-import "../token/ERC20Token.sol";
+import "../token/AssetRecovery.sol";
 import "../token/MiniMeToken.sol";
 /**
  * @title SNTController
@@ -44,8 +44,7 @@ contract SNTController is TokenController, Owned {
     }
 
     /**
-     * @notice This method can be used by the controller to extract mistakenly
-     *  sent tokens to this contract.
+     * @notice The owner can recover assets from this controller and the token it controls.
      * @param _token The address of the token contract that you want to recover
      *  set to 0 in case you want to extract ether.
      */
@@ -54,21 +53,8 @@ contract SNTController is TokenController, Owned {
         if (snt.controller() == address(this)) {
             snt.claimTokens(_token);
         }
-        if (_token == address(0)) {
-            uint256 amount = address(this).balance;
-            if (amount > 0) {
-                (bool success, ) = recipient.call{value: amount}("");
-                require(success, "Ether transfer failed");
-                emit ClaimedTokens(address(0), recipient, amount);
-            }
-            return;
-        }
-
-        ERC20Token token = ERC20Token(_token);
-        uint256 balance = token.balanceOf(address(this));
-        if (balance == 0) return;
-        require(token.transfer(recipient, balance), "Token recovery failed");
-        emit ClaimedTokens(_token, recipient, balance);
+        uint256 amount = AssetRecovery.transferBalance(_token, recipient);
+        if (amount != 0) emit ClaimedTokens(_token, recipient, amount);
     }
 
     /**

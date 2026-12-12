@@ -12,7 +12,7 @@ pragma solidity 0.9.0;
  */
 
 import "../common/Controlled.sol";
-import "./ERC20Token.sol";
+import "./AssetRecovery.sol";
 import "./TokenController.sol";
 import "./ApproveAndCallFallBack.sol";
 
@@ -589,21 +589,8 @@ contract MiniMeToken is Controlled {
      */
     function claimTokens(address _token) public onlyController {
         address payable recipient = controller;
-        if (_token == address(0)) {
-            uint256 amount = address(this).balance;
-            if (amount > 0) {
-                (bool success, ) = recipient.call{value: amount}("");
-                require(success, "Ether transfer failed");
-                emit ClaimedTokens(address(0), recipient, amount);
-            }
-            return;
-        }
-
-        ERC20Token token = ERC20Token(_token);
-        uint balance = token.balanceOf(address(this));
-        if (balance == 0) return;
-        require(token.transfer(recipient, balance), "Token recovery failed");
-        emit ClaimedTokens(_token, recipient, balance);
+        uint256 amount = AssetRecovery.transferBalance(_token, recipient);
+        if (amount != 0) emit ClaimedTokens(_token, recipient, amount);
     }
 
 ////////////////

@@ -3,6 +3,8 @@ pragma solidity 0.9.0;
 
 import {Test} from "forge-std/Test.sol";
 import {MiniMeToken, MiniMeTokenFactory} from "../../contracts/token/MiniMeToken.sol";
+import {TestToken} from "../../contracts/token/TestToken.sol";
+import {SNTController} from "../../contracts/status/SNTController.sol";
 import {TestStatusNetwork} from "../../contracts/status/TestStatusNetwork.sol";
 
 contract StatusTest is Test {
@@ -61,10 +63,31 @@ contract StatusTest is Test {
         vm.deal(address(token), 2 ether);
         vm.deal(address(network), 1 ether);
         uint256 balanceBefore = owner.balance;
+        vm.expectEmit(address(token));
+        emit MiniMeToken.ClaimedTokens(address(0), address(network), 2 ether);
+        vm.expectEmit(address(network));
+        emit SNTController.ClaimedTokens(address(0), owner, 3 ether);
         vm.prank(owner);
         network.claimTokens(address(0));
         assertEq(address(token).balance, 0);
         assertEq(address(network).balance, 0);
         assertEq(owner.balance, balanceBefore + 3 ether);
+    }
+
+    function testOwnerRecoversTokensFromBothContracts() public {
+        TestToken other = new TestToken();
+        other.mint(11);
+        assertTrue(other.transfer(address(token), 7));
+        assertTrue(other.transfer(address(network), 4));
+
+        vm.expectEmit(address(token));
+        emit MiniMeToken.ClaimedTokens(address(other), address(network), 7);
+        vm.expectEmit(address(network));
+        emit SNTController.ClaimedTokens(address(other), owner, 11);
+        vm.prank(owner);
+        network.claimTokens(address(other));
+        assertEq(other.balanceOf(address(token)), 0);
+        assertEq(other.balanceOf(address(network)), 0);
+        assertEq(other.balanceOf(owner), 11);
     }
 }
