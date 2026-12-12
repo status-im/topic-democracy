@@ -15,15 +15,18 @@ export function useDelegations(topics: TopicItem[], keepPrevious = false) {
   const contracts = [...new Set(topics.flatMap(topic => [topic.approveDelegation, topic.vetoDelegation]))].sort().join(',');
   const key = [chainRevision, account, contracts].join(':');
   const [result, setResult] = useState<Snapshot>();
+  const [unavailable, setUnavailable] = useState<Snapshot>();
   const request = useRef<(head: Head) => void>(() => {});
 
   useEffect(() => {
     setResult(undefined);
+    setUnavailable(undefined);
     if (!account || !contracts) return;
     const addresses = contracts.split(',') as Address[];
     let active = true;
     let queued: { head: Head; previous?: Choices } | undefined;
     let retry: number | undefined;
+    let failedHash: Hex | undefined;
     let busy = false;
     async function read(head: Head, owner: Address, previous?: Choices) {
       const choices: Choices = new Map(previous);
@@ -40,15 +43,22 @@ export function useDelegations(topics: TopicItem[], keepPrevious = false) {
       }
       await Promise.all(Array.from({ length: Math.min(addresses.length, 4) }, worker));
       if (!active) return;
-      // A retry by block number can land on another fork before the next directory poll.
-      if (previous) {
-        const block = await client.getBlock({ blockNumber: head.block }).catch(() => undefined);
-        if (!active || !block) return;
-        if (block.hash !== head.hash) {
-          setResult(undefined);
-          refresh();
-          return;
-        }
+      // Even the first batch can span a reorganization between two numbered reads.
+      const block = await client.getBlock({ blockNumber: head.block }).catch(() => undefined);
+      if (!active) return;
+      if (!block) {
+        // Keep any verified snapshot. Without one, show unavailable choices until the RPC recovers.
+        setUnavailable({ key, ...head, choices: new Map(addresses.map(address => [address, undefined])) });
+        if (!queued) retry = window.setTimeout(() => enqueue(head, previous), failedHash === head.hash ? 30_000 : 2000);
+        failedHash = head.hash;
+        return;
+      }
+      failedHash = undefined;
+      setUnavailable(undefined);
+      if (block.hash !== head.hash) {
+        setResult(undefined);
+        refresh();
+        return;
       }
       setResult({ key, choices, ...head });
       // Give missing choices one more chance on a stationary chain. New heads take priority.
@@ -78,9 +88,10 @@ export function useDelegations(topics: TopicItem[], keepPrevious = false) {
 
   const available = result?.key === key &&
     (result.hash === currentBlockHash || (keepPrevious && result.block < currentBlock));
+  const failed = unavailable?.key === key && unavailable.hash === currentBlockHash;
   return {
-    choices: available ? result.choices : new Map<Address, Address | undefined>(),
+    choices: available ? result.choices : failed ? unavailable.choices : new Map<Address, Address | undefined>(),
     block: available ? result.block : undefined,
-    loading: !!account && !!contracts && !available,
+    loading: !!account && !!contracts && !available && !failed,
   };
 }
