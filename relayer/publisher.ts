@@ -49,10 +49,29 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
   store.bind(chainId, account.address);
   store.failQueuedOutside(chainId, tracks);
 
+  async function queuedTrackExists(track: Address, block: { number: bigint; hash: Hex }) {
+    const missing = store.missingTrack(chainId, track);
+    if (missing?.hash === block.hash) return false;
+    const code = await client.getCode({ address: track, blockNumber: block.number });
+    if (code && code !== '0x') {
+      if (missing) store.clearMissingTrack(chainId, track);
+      return true;
+    }
+    // Never release a ballot on a single empty response. Observe absence at two
+    // distinct heights in the same chain, at least the configured depth apart.
+    const continued = missing && block.number > missing.number &&
+      (await client.getBlock({ blockNumber: missing.number })).hash === missing.hash;
+    if ((await client.getBlock({ blockNumber: block.number })).hash !== block.hash) return false;
+    if (!continued) {
+      store.noteMissingTrack(chainId, track, block);
+    } else if (block.number >= missing.number + finality) {
+      store.failMissingTrack(chainId, track, missing.hash);
+    }
+    return false;
+  }
+
   async function checkWindow(track: Address, head: bigint) {
     const query = { address: track, abi: packedAbi, blockNumber: head };
-    const code = await client.getCode({ address: track, blockNumber: head });
-    if (!code || code === '0x') throw new RelayTrackError('not_packed', 'Track has no deployed code.');
     let start, end, recordSize;
     try {
       [start, end, recordSize] = await Promise.all([
@@ -74,7 +93,10 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
   async function checkTrack(track: Address) {
     if (!tracks.includes(getAddress(track))) throw new RelayTrackError('not_allowed', 'Track is not sponsored by this relayer.');
     await checkChain();
-    await checkWindow(track, await client.getBlockNumber());
+    const head = await client.getBlockNumber();
+    const code = await client.getCode({ address: track, blockNumber: head });
+    if (!code || code === '0x') throw new RelayTrackError('not_packed', 'Track has no deployed code.');
+    await checkWindow(track, head);
   }
 
   async function broadcast(raw: Hex) {
@@ -231,10 +253,11 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
     if (pending) {
       try { await reconcile(pending, block.number); }
       finally {
-        // A stalled nonce must not consume admission capacity for ballots that already missed their window.
+        // Release expired or orphaned queued ballots even while a sponsor nonce is stalled.
         if (store.pending(chainId)) {
           for (const track of tracks) {
             if (!store.next(chainId, track, 1).length) continue;
+            if (!await queuedTrackExists(track, block).catch(() => false)) continue;
             const end = await client.readContract({ address: track, abi: packedAbi, functionName: 'voteBlockEnd',
               blockNumber: block.number }).catch(() => undefined);
             if (end !== undefined && block.number >= end + finality) store.expire(chainId, track);
@@ -251,6 +274,7 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
       let rows = store.next(chainId, track, batchSize);
       if (!rows.length) continue;
       try {
+        if (!await queuedTrackExists(track, block)) continue;
         await checkWindow(track, block.number);
         const base = block.baseFeePerGas;
         if (base == null) throw Error('The sponsor requires an EIP-1559 chain.');
