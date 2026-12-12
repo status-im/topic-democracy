@@ -104,7 +104,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     if (!account || r.account !== account) throw Error('Review again with the connected wallet.');
     const desired = r.allowance > 0n ? 0n : topic.stake;
     if ((await readBond(client, democracy.address)).bond !== r.bond) throw Error('The proposal bond asset changed. Review the proposal again.');
-    await transact({ address: r.bond, abi: tokenAbi, functionName: 'approve', args: [democracy.address, desired] });
+    await transact({ address: r.bond, abi: tokenAbi, functionName: 'approve', args: [democracy.address, desired], optionalApprovalReturn: true });
     const allowance = await client.readContract({ address: r.bond, abi: tokenAbi, functionName: 'allowance', args: [account, democracy.address] });
     if (allowance !== desired) throw Error('The bond token did not set the requested allowance. Review the proposal again.');
     setReview({ ...r, allowance, needsAllowance: allowance < topic.stake });

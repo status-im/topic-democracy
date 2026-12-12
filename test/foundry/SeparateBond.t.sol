@@ -25,6 +25,11 @@ contract NoReturnBondToken {
         allowance[holder][spender] = 100;
     }
 
+    function approve(address spender, uint256 amount) external {
+        require(amount == 0 || allowance[msg.sender][spender] == 0, "Clear existing allowance first");
+        allowance[msg.sender][spender] = amount;
+    }
+
     function setFee(uint256 amount) external {
         fee = amount;
     }
