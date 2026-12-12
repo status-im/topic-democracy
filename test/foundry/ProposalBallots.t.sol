@@ -2,6 +2,7 @@
 pragma solidity 0.9.0;
 
 import {GovernanceFixture, Proposal, ProposalBase, Delegation} from "./GovernanceFixture.sol";
+import {DelegationBase} from "../../contracts/democracy/delegation/DelegationBase.sol";
 
 contract ProposalBallotsTest is GovernanceFixture {
     function _digest(address proposal, uint256 chainId, Proposal.Vote choice) private pure returns (bytes32) {
@@ -30,6 +31,7 @@ contract ProposalBallotsTest is GovernanceFixture {
     function _commit(ProposalBase p, uint256 key, Proposal.Vote choice) private returns (bytes memory sig) {
         bytes32 digest = _digest(address(p), block.chainid, choice);
         assertEq(p.getVoteHash(choice), digest);
+        assertEq(p.getVotePrefixedHash(choice), digest);
         sig = _signature(key, digest);
         p.voteSigned(_leaf(digest, vm.addr(key), sig));
     }
@@ -221,6 +223,37 @@ contract ProposalBallotsTest is GovernanceFixture {
         p.tabulateDelegated(signer, false);
     }
 
+    function testClearingChildDefaultUsesParentAtVotingEndAndPreservesIndividualChoices() public {
+        DelegationBase parent = DelegationBase(address(delegation));
+        address holder = makeAddr("holder with explicit delegate");
+        address chosen = makeAddr("chosen delegate");
+        _delegate(holder, chosen);
+        delegation = delegationFactory.createDelegation(parent, address(this), delegate);
+        _mint(voter, 5);
+        _mint(holder, 2);
+
+        ProposalBase p = _openProposal();
+        _vote(p, defaultVoter, YES);
+        _vote(p, delegate, NO);
+        _vote(p, chosen, NO);
+        uint256 end = p.voteBlockEnd();
+        vm.roll(end);
+        DelegationBase(address(delegation)).setDefaultDelegate(address(0));
+        _tabulation(p);
+        parent.setDefaultDelegate(delegate);
+
+        assertEq(delegation.delegatedToAt(address(0), end - 1), delegate);
+        assertEq(delegation.delegatedToAt(address(0), end), defaultVoter);
+        assertEq(delegation.delegatedTo(address(0)), delegate);
+        p.precomputeDelegation(voter, true);
+        p.tabulateDelegated(voter, true);
+        p.tabulateDelegated(holder, false);
+        assertEq(p.tabulated(voter), defaultVoter);
+        assertEq(p.tabulated(holder), chosen);
+        assertEq(p.results(uint8(YES)), 5);
+        assertEq(p.results(uint8(NO)), 2);
+    }
+
     function testDelegatedBalancesCanBeCorrectedAfterTheLastSignedReveal() public {
         address nearer = vm.addr(1);
         _mint(voter, 8);
@@ -329,18 +362,22 @@ contract ProposalBallotsTest is GovernanceFixture {
         ProposalBase p = _openProposal();
         _vote(p, defaultVoter, YES);
         _tabulation(p);
-        // Warm the uncached path before measuring so cold reads cannot explain the saving.
+        p.cachedDelegateOf(voter); // Warm the entire chain before comparing lookups and first claims.
         assertEq(p.cachedDelegateOf(voter), defaultVoter);
-        uint256 before = gasleft();
-        address uncached = p.cachedDelegateOf(voter);
-        uint256 uncachedGas = before - gasleft();
-        p.precomputeDelegation(voter, true);
-        before = gasleft();
-        address cached = p.cachedDelegateOf(voter);
-        uint256 cachedGas = before - gasleft();
-        assertLt(cachedGas, uncachedGas);
-        assertEq(cached, uncached);
+        uint256 lookupGas = vm.lastFrameGas().gasTotalUsed;
+        uint256 snapshot = vm.snapshotState();
         p.tabulateDelegated(voter, true);
+        uint256 tabulationGas = vm.lastFrameGas().gasTotalUsed;
+        assertEq(p.tabulated(voter), defaultVoter);
+        assertEq(p.results(uint8(YES)), 5);
+
+        assertTrue(vm.revertToStateAndDelete(snapshot));
+        p.precomputeDelegation(voter, true);
+        assertEq(p.cachedDelegateOf(voter), defaultVoter);
+        assertLt(vm.lastFrameGas().gasTotalUsed, lookupGas);
+        p.tabulateDelegated(voter, true);
+        assertLt(vm.lastFrameGas().gasTotalUsed, tabulationGas);
+        assertEq(p.tabulated(voter), defaultVoter);
         assertEq(p.results(uint8(YES)), 5);
         _finalize(p);
         assertTrue(p.isApproved());

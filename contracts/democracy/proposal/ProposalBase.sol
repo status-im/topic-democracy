@@ -214,7 +214,7 @@ contract ProposalBase is ProposalAbstract, MessageSigned {
         return voteHash(_vote);
     }
 
-    /// @notice Returns the full EIP-712 digest, including the 0x1901 prefix.
+    /// @notice Alias of getVoteHash. Both return the full EIP-712 digest, including the 0x1901 prefix.
     function getVotePrefixedHash(Vote _vote) external view returns (bytes32) {
         return voteHash(_vote);
     }
