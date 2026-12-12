@@ -43,6 +43,11 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
   const [created, setCreated] = useState<Address>();
   const task = useAction();
   const children = topics.filter(t => t.democracy.toLowerCase() === democracy.address.toLowerCase());
+  async function checkedStart(start?: bigint) {
+    const earliest = await client.getBlockNumber({ cacheTime: 0 }) + topic.startDelay + 1n;
+    if (start !== undefined && start < earliest) throw Error('Choose a later voting start block.');
+    return start ?? earliest + 3n;
+  }
   async function prepare(form: FormData) {
     setReview(undefined); setCreated(undefined);
     let destination = democracy.address;
@@ -90,7 +95,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     const allowance = topic.stake && account ? await client.readContract({ abi: tokenAbi, address: bond, functionName: 'allowance', args: [account, democracy.address], blockNumber }) : 0n;
     const fixedStart = field(form, 'start');
     const start = fixedStart ? uint(fixedStart, 'voting start', 1n) : undefined;
-    if (start !== undefined && start < await client.getBlockNumber() + topic.startDelay + 1n) throw Error('Choose a later voting start block.');
+    if (start !== undefined) await checkedStart(start);
     setReview({ manifest: { version: 1, kind: 'proposal', chainId, title: field(form, 'title'), description: field(form, 'description'),
       context: { democracy: democracy.address }, action: { topic: topic.id, destination, data } },
       cid: field(form, 'cid'), topicManifest, topicCid, bond, guarded, destination, data, start, needsAllowance: allowance < topic.stake, allowance, account });
@@ -108,8 +113,8 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
   async function submit(r: Review) {
     if (r.topicManifest) await publishOrImport(storage, r.topicManifest, r.topicCid);
     const ref = await publishOrImport(storage, r.manifest, r.cid);
-    const start = r.start ?? await client.getBlockNumber({ cacheTime: 0 }) + topic.startDelay + 4n;
-    const call = { address: democracy.address, abi: governance };
+    const start = await checkedStart(r.start);
+    const call = { address: democracy.address, abi: governance, blockTag: 'pending' as const };
     const args = [topic.id, r.destination, r.data, start, ref.digest] as const;
     const receipt = r.guarded && topic.stake > 0n
       ? await transact({ ...call, functionName: 'newProposalWithBond', args: [...args, r.bond] })
