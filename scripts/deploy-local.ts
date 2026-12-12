@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { access, constants, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -11,7 +12,49 @@ const run = promisify(execFile);
 const names = ['MiniMeTokenFactory', 'MiniMeToken', 'TestStatusNetwork', 'DelegationBase',
   'DelegationInit', 'DelegationFactory', 'ProposalBase', 'ProposalInit', 'ProposalFactory', 'Democracy'] as const;
 
-export async function deployLocal(rpcUrl: string, manifestPath: string) {
+// The draft must share the destination filesystem for atomic publication.
+// Keep receipts separate, even when concurrent Anvil nodes use the same chain ID.
+export async function publishDeployment<T>(manifestPath: string, deploy: (runDir: string) => Promise<T>) {
+  const dir = dirname(manifestPath);
+  await mkdir(dir, { recursive: true });
+  const target = await lstat(manifestPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (target) {
+    if (!target.isFile()) throw new Error(`Expected a manifest file at ${manifestPath}`);
+    await access(manifestPath, constants.W_OK);
+  }
+
+  const draftDir = await mkdtemp(join(dir, '.deployment-'));
+  const draft = join(draftDir, 'manifest.json');
+  try {
+    await writeFile(draft, '', { flag: 'wx' });
+    const runDir = await mkdtemp(join(tmpdir(), 'topic-democracy-deploy-'));
+    let keepReceipts = false;
+    try {
+      const manifest = await deploy(runDir);
+      await writeFile(draft, JSON.stringify(manifest, null, 2) + '\n');
+      await rename(draft, manifestPath);
+      return manifest;
+    } catch (cause) {
+      const broadcast = join(runDir, 'broadcast');
+      keepReceipts = existsSync(broadcast);
+      if (keepReceipts) {
+        throw new Error(`Deployment failed. Check the receipts in ${broadcast} before retrying.`, { cause });
+      }
+      throw cause;
+    } finally {
+      if (!keepReceipts) {
+        await rm(runDir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    await rm(draftDir, { recursive: true, force: true });
+  }
+}
+
+export async function deployLocal(rpcUrl: string, manifestPath: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const url = new URL(rpcUrl);
   if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.protocol !== 'http:') {
     throw new Error('Use a local Anvil HTTP endpoint');
@@ -26,10 +69,9 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
   const [sender] = await createWalletClient({ chain: foundry, transport }).getAddresses();
   if (!sender) throw new Error('Anvil has no unlocked deployer');
 
-  // Local nodes can share a chain ID. Keep each run's receipts and recovery files together.
-  const runDir = await mkdtemp(join(tmpdir(), 'topic-democracy-deploy-'));
-  const broadcast = join(runDir, 'broadcast');
-  try {
+  return publishDeployment(manifestPath, async runDir => {
+    const broadcast = join(runDir, 'broadcast');
+    signal?.throwIfAborted();
     await run('forge', ['script', 'script/DeployLocal.s.sol:DeployLocal', '--rpc-url', rpcUrl,
       '--sender', sender, '--unlocked', '--broadcast', '--slow', '--non-interactive'],
     {
@@ -39,7 +81,7 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
         FOUNDRY_CACHE_PATH: join(runDir, 'cache'),
         FOUNDRY_OUT: join(runDir, 'out')
       },
-      windowsHide: true
+      signal, timeout: 90_000, killSignal: 'SIGKILL', windowsHide: true
     });
     const path = join(broadcast, 'DeployLocal.s.sol', String(chainId), 'run-latest.json');
     const { transactions } = JSON.parse(await readFile(path, 'utf8')) as {
@@ -54,20 +96,8 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
       if (!code || code === '0x') throw new Error(`No code for ${name} at ${address}`);
       addresses[name] = address;
     }
-    const manifest = { chainId, addresses };
-    await mkdir(dirname(manifestPath), { recursive: true });
-    const draftDir = await mkdtemp(join(dirname(manifestPath), '.deployment-'));
-    const draft = join(draftDir, 'manifest.json');
-    try {
-      await writeFile(draft, JSON.stringify(manifest, null, 2) + '\n');
-      await rename(draft, manifestPath);
-    } finally {
-      await rm(draftDir, { recursive: true, force: true });
-    }
-    return manifest;
-  } finally {
-    await rm(runDir, { recursive: true, force: true });
-  }
+    return { chainId, addresses };
+  });
 }
 
 if (import.meta.main) {

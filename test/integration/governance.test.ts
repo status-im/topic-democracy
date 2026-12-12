@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -13,7 +13,7 @@ import {
 } from 'viem';
 import type { Address, Hash, Hex } from 'viem';
 import { foundry } from 'viem/chains';
-import { deployLocal } from '../../scripts/deploy-local.ts';
+import { deployLocal, publishDeployment } from '../../scripts/deploy-local.ts';
 import { ballot, ballotTree, hashPair, voteLeaf } from '../../utils/signedVote.ts';
 
 const democracyAbi = parseAbi([
@@ -75,21 +75,66 @@ async function startAnvil(t: TestContext, accountIndex = 0) {
     '--derivation-path', `m/44'/60'/${accountIndex}'/0/`],
     { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
   const exited = once(node, 'close');
-  t.after(async () => { node.kill(); await exited; });
+  const stop = () => node.kill('SIGKILL');
+  t.signal.addEventListener('abort', stop, { once: true });
+  t.after(async () => {
+    t.signal.removeEventListener('abort', stop);
+    stop();
+    await exited;
+  });
   const lines = createInterface({ input: node.stdout });
   for await (const line of lines) {
     const port = /Listening on 127\.0\.0\.1:(\d+)/.exec(line)?.[1];
-    if (port) return `http://127.0.0.1:${port}`;
+    if (port) {
+      lines.close();
+      node.stdout.resume();
+      return `http://127.0.0.1:${port}`;
+    }
   }
   throw new Error('Anvil exited before its RPC endpoint was ready');
 }
+
+test('invalid manifest destinations stop deployment before broadcasting', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'topic-democracy-invalid-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'deployments');
+  await writeFile(file, 'unchanged');
+  let runs = 0;
+  const deploy = async () => ++runs;
+  await assert.rejects(publishDeployment(join(file, '31337.json'), deploy));
+  await assert.rejects(publishDeployment(dir, deploy), /Expected a manifest file/);
+  assert.equal(runs, 0);
+  assert.equal(await readFile(file, 'utf8'), 'unchanged');
+});
+
+test('a failed publication preserves receipts and reports their location', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'topic-democracy-publish-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'deployment.json');
+  let receipts = '';
+  await assert.rejects(publishDeployment(path, async runDir => {
+    t.after(() => rm(runDir, { recursive: true, force: true }));
+    receipts = join(runDir, 'broadcast');
+    await mkdir(receipts);
+    await writeFile(join(receipts, 'run-latest.json'), '{}');
+    // The destination becomes unavailable after the run has already finished.
+    await mkdir(path);
+    return { chainId: 31337 };
+  }), (error: Error) => error.message.includes(receipts) && error.cause instanceof Error);
+  assert.equal(await readFile(join(receipts, 'run-latest.json'), 'utf8'), '{}');
+  assert.deepEqual(await readdir(dir), ['deployment.json']);
+});
+
+test('a cancelled deployment never starts Forge', async () => {
+  await assert.rejects(deployLocal('http://127.0.0.1:0', 'unused.json', AbortSignal.abort()), { name: 'AbortError' });
+});
 
 test('concurrent local deployments publish a complete manifest', { timeout: 120_000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'topic-democracy-manifest-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const path = join(dir, 'deployment.json');
   const urls = await Promise.all([startAnvil(t), startAnvil(t, 1)]);
-  const runs = await Promise.allSettled(urls.map(url => deployLocal(url, path)));
+  const runs = await Promise.allSettled(urls.map(url => deployLocal(url, path, t.signal)));
   const manifests = runs.map(run => {
     if (run.status === 'rejected') throw run.reason;
     return run.value;
@@ -105,7 +150,7 @@ test('a signed child-topic proposal executes after an empty veto, and a passing 
   t.after(() => rm(dir, { recursive: true, force: true }));
   const rpcUrl = await startAnvil(t);
   const path = join(dir, 'deployment.json');
-  const manifest = await deployLocal(rpcUrl, path);
+  const manifest = await deployLocal(rpcUrl, path, t.signal);
   assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), manifest);
   const { addresses } = manifest;
   const client = createTestClient({ mode: 'anvil', chain: foundry, transport: http(rpcUrl), cacheTime: 0 })
