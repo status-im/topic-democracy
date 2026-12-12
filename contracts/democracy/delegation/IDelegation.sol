@@ -23,3 +23,16 @@ interface IDefaultChain {
     /// @notice Whether a topic on this path named the account as its default at the snapshot.
     function isDefaultAt(address who, uint256 atBlock) external view returns (bool);
 }
+
+/// @notice Optional local reads for resolving a hierarchy in one pass.
+interface IDelegationLevels {
+    /// @notice Number of ancestors on this path that support local reads.
+    function parentLevels() external view returns (uint64);
+
+    /// @notice Read this level's personal choice or, if unset, its default.
+    /// @dev If the parent lacks local reads, source identifies the next source of default metadata.
+    function localChoicesAt(address who, uint256 atBlock)
+        external
+        view
+        returns (address personal, address localDefault, IDelegation parent, IDefaultChain source);
+}

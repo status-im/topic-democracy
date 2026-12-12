@@ -1,9 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity 0.9.0;
 
-import {GovernanceFixture, IProposal, Proposal, ProposalFactory} from "./GovernanceFixture.sol";
+import {GovernanceFixture, IDelegation, IProposal, Proposal, ProposalFactory} from "./GovernanceFixture.sol";
 import {Delegation} from "../../contracts/democracy/delegation/Delegation.sol";
 import {PackedProposal} from "../../contracts/democracy/proposal/PackedProposal.sol";
+
+// The previous implementation forwarded unset account and default reads without ERC-165.
+contract LegacyTopic {
+    IDelegation public immutable parentDelegation;
+    address private immutable localDefault;
+
+    constructor(IDelegation parent, address nominee) {
+        parentDelegation = parent;
+        localDefault = nominee;
+    }
+
+    function delegatedToAt(address who, uint256 atBlock) external view returns (address) {
+        if (who == address(0) && localDefault != address(0)) return localDefault;
+        return parentDelegation.delegatedToAt(who, atBlock);
+    }
+}
 
 contract DefaultDelegatePriorityTest is GovernanceFixture {
     address private ceo;
@@ -151,6 +167,81 @@ contract DefaultDelegatePriorityTest is GovernanceFixture {
 
     function testNobodyVotes() public {
         _checkBoth(address(0), IProposal.Vote.Null);
+    }
+
+    function _legacyChild(IDelegation parent, address nominee) private returns (IDelegation) {
+        return IDelegation(address(new LegacyTopic(parent, nominee)));
+    }
+
+    function testLegacyTopicForwardingTwoDefaultsDoesNotHideTheChild() public {
+        IDelegation middle = Delegation(address(delegation)).parentDelegation();
+        delegation = delegationFactory.createDelegation(_legacyChild(middle, address(0)), address(this), curator);
+        _openPair();
+        _voteBoth(curator, YES);
+        assertEq(delegation.delegatedTo(address(0)), ceo);
+        assertEq(delegation.delegatedTo(ceo), swarm);
+        assertEq(delegation.delegatedTo(swarm), curator);
+        _checkBoth(curator, YES);
+    }
+
+    function testLegacyOverrideStartsPartwayAlongTheInheritedChain() public {
+        delegation = delegationFactory.createDelegation(_legacyChild(delegation, swarm), address(this), delegate);
+        _openPair();
+        _voteBoth(ceo, NO);
+        _voteBoth(delegate, YES);
+        assertEq(delegation.delegatedTo(address(0)), swarm);
+        assertEq(delegation.delegatedTo(swarm), curator);
+        assertEq(delegation.delegatedTo(curator), delegate);
+        _checkBoth(delegate, YES);
+    }
+
+    function testAlternatingLegacyAndNewTopicsDoNotExpandRecursively() public {
+        delegation = root;
+        for (uint256 i; i < 11; ++i) {
+            delegation = delegationFactory.createDelegation(_legacyChild(delegation, address(0)), address(this), ceo);
+        }
+        delegation = delegationFactory.createDelegation(delegation, address(this), curator);
+        assertEq(delegation.delegatedTo{gas: 16_777_216}(address(0)), ceo);
+        assertEq(delegation.delegatedTo{gas: 16_777_216}(voter), address(0));
+        assertEq(delegation.delegatedTo{gas: 16_777_216}(ceo), curator);
+    }
+
+    function testRepeatedDefaultsAcrossALegacyTopicReuseAncestorReads() public {
+        delegation = IDelegation(address(0));
+        for (uint256 i; i < 400; ++i) {
+            if (i == 200) delegation = _legacyChild(delegation, address(0));
+            address nominee = i == 399 ? curator : address(uint160(1000 + i % 200));
+            delegation = delegationFactory.createDelegation(delegation, address(this), nominee);
+        }
+        assertEq(delegation.delegatedTo{gas: 16_777_216}(address(1199)), curator);
+    }
+
+    function testRepeatedDefaultsStayCountableAfterDeepHistoryChanges() public {
+        Delegation[] memory topics = new Delegation[](120);
+        delegation = IDelegation(address(0));
+        // After 60 distinct defaults, skip 59 repeats to find the only voter.
+        for (uint256 i; i < topics.length; ++i) {
+            address nominee = i == 119 ? curator : address(uint160(1000 + i % 60));
+            topics[i] = delegationFactory.createDelegation(delegation, address(this), nominee);
+            delegation = topics[i];
+        }
+        _delegate(voter, address(1059));
+        _openPair();
+        _voteBoth(curator, YES);
+        _tabulation(individual);
+        address[] memory holders = new address[](1);
+        holders[0] = voter;
+        packed.countHoldersWithLimit(holders, 1);
+        assertFalse(packed.counted(voter));
+        for (uint256 i; i < topics.length; ++i) {
+            topics[i].setDefaultDelegate(address(0));
+        }
+        packed.countHoldersWithLimit{gas: 16_777_216}(holders, 1);
+        individual.tabulateDelegated{gas: 16_777_216}(voter, false);
+        assertEq(packed.tabulated(voter), curator);
+        assertEq(individual.tabulated(voter), curator);
+        assertEq(packed.results(uint8(YES)), 100);
+        assertEq(individual.results(uint8(YES)), 100);
     }
 
     function testPackedWalkResumesAcrossDefaultsAndCountsOnce() public {

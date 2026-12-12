@@ -2,7 +2,7 @@
 pragma solidity 0.9.0;
 
 import {Test} from "forge-std/Test.sol";
-import {IDelegation, IDefaultChain} from "../../contracts/democracy/delegation/IDelegation.sol";
+import {IDelegation, IDefaultChain, IDelegationLevels} from "../../contracts/democracy/delegation/IDelegation.sol";
 import {Delegation} from "../../contracts/democracy/delegation/Delegation.sol";
 import {DelegationFactory} from "../../contracts/democracy/delegation/DelegationFactory.sol";
 import {GovernanceProxy} from "../../contracts/deploy/GovernanceInstance.sol";
@@ -116,10 +116,37 @@ contract DelegationTest is Test {
         assertEq(child.delegatedTo(bob), address(0));
     }
 
+    function testPermissiveFallbackCannotAdvertiseChainSupport() public {
+        Delegation parent = childOf(IDelegation(address(0)), alice);
+        vm.mockCall(address(parent), abi.encodeWithSelector(Delegation.supportsInterface.selector), abi.encode(true));
+        vm.mockCallRevert(address(parent), abi.encodeWithSelector(IDefaultChain.delegationStepAt.selector), "");
+        vm.mockCallRevert(address(parent), abi.encodeWithSelector(IDelegationLevels.localChoicesAt.selector), "");
+        Delegation child = childOf(parent, bob);
+        assertEq(child.parentLevels(), 0);
+        assertEq(child.delegatedTo(address(0)), alice);
+        assertEq(child.delegatedTo(alice), bob);
+    }
+
+    function testResetPreviewForZeroMatchesClearingTheLocalDefault() public {
+        Delegation first = childOf(IDelegation(address(0)), alice);
+        Delegation second = childOf(first, bob);
+        assertTrue(first.supportsInterface(Delegation.delegatedToAfterReset.selector));
+        address preview = second.delegatedToAfterReset(address(0));
+        second.setDefaultDelegate(address(0));
+        assertEq(preview, second.delegatedTo(address(0)));
+        assertEq(preview, alice);
+        preview = first.delegatedToAfterReset(address(0));
+        first.setDefaultDelegate(address(0));
+        assertEq(preview, first.delegatedTo(address(0)));
+        assertEq(preview, address(0));
+    }
+
     function testHistoricalReadFailureCannotSilentlyDropAncestorDefaults() public {
         Delegation parent = childOf(root, alice);
         Delegation child = childOf(parent, bob);
-        vm.mockCallRevert(address(parent), abi.encodeCall(IDefaultChain.delegationStepAt, (alice, 100)), "unavailable");
+        vm.mockCallRevert(
+            address(parent), abi.encodeCall(IDelegationLevels.localChoicesAt, (alice, 100)), "unavailable"
+        );
         vm.expectRevert(bytes("unavailable"));
         child.delegatedToAt(alice, 100);
     }
