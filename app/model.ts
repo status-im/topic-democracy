@@ -30,6 +30,7 @@ export interface TopicItem extends RecordMetadata {
 }
 export interface ProposalItem extends RecordMetadata {
   democracy: Address;
+  creationBlockHash: Hex;
   topic: Hex;
   approval: Address;
   veto: Address;

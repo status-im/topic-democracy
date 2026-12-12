@@ -142,7 +142,8 @@ export class GovernanceIndex {
       const key = (log.address + '/' + approval).toLowerCase();
       if (log.eventName === 'ProposalCreated') {
         const { topic, veto, manifestHash: digest } = log.args;
-        byApproval.set(key, { democracy: log.address, topic, approval, veto, digest, title: 'Proposal ' + shorten(approval), verified: false });
+        byApproval.set(key, { democracy: log.address, creationBlockHash: log.blockHash, topic, approval, veto, digest,
+          title: 'Proposal ' + shorten(approval), verified: false });
         continue;
       }
       const item = byApproval.get(key);

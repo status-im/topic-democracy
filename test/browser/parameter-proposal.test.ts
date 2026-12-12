@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { expect } from '@playwright/test';
-import { concatHex, getAbiItem, getAddress, parseAbi, toFunctionSelector, toHex } from 'viem';
+import { concatHex, getAbiItem, getAddress, parseAbi, parseEventLogs, toFunctionSelector, toHex, zeroHash } from 'viem';
 import { governance, track } from '../../app/actions-ui/contracts.ts';
+import { createManifestStore } from '../../storage/manifest.ts';
 import { dashboardFixture } from './fixture.ts';
 
 test('voters review the possible calls and settle only the winning parameter', { timeout: 120_000 }, async t => {
@@ -74,4 +75,53 @@ test('voters review the possible calls and settle only the winning parameter', {
   await page.reload();
   await expect(page.locator('dt').filter({ hasText: 'Executed value' }).locator('+ dd')).toHaveText(values[1], wait);
   assert.equal(await client.readContract({ address: addresses.MiniMeToken, abi, functionName: 'balanceOf', args: [democracy] }), 42n);
+});
+
+test('a replacement proposal at the same addresses resets the selected option and ballot batch', { timeout: 120_000 }, async t => {
+  const { url, browser, client, deployment, installWallet } = await dashboardFixture(t);
+  const [account] = await client.getAddresses();
+  const { Democracy: democracy, TestStatusNetwork: destination, MiniMeToken: bond } = deployment.addresses;
+  const data = toFunctionSelector('mint(uint256)');
+  const store = createManifestStore(deployment);
+  const start = await client.getBlockNumber() + 6n;
+  const prepare = async (title: string, amounts: number[]) => {
+    const values = amounts.map(n => toHex(n, { size: 32 }));
+    const { digest } = await store.publish({ version: 1, kind: 'proposal', chainId: 31337, title, description: '',
+      context: { democracy }, action: { topic: zeroHash, destination, data, values } });
+    return async () => {
+      const hash = await client.writeContract({ account, address: democracy, abi: governance, functionName: 'newParameterProposal',
+        args: [zeroHash, destination, data, values, start, digest, bond], gas: 4_000_000n });
+      const receipt = await client.waitForTransactionReceipt({ hash });
+      assert.equal(receipt.status, 'success');
+      const { approval } = parseEventLogs({ abi: governance, eventName: 'ProposalCreated', logs: receipt.logs })[0].args;
+      const [, options] = await client.readContract({ address: democracy, abi: governance, functionName: 'parameterChoices', args: [approval] });
+      return { approval, options };
+    };
+  };
+  const original = await prepare('Original grant', [17, 42]);
+  const replacement = await prepare('Replacement grant', [42, 17]);
+  const snapshot = await client.snapshot();
+  const tracks = await original();
+  await client.mine({ blocks: 5 });
+  const context = await browser.newContext();
+  await installWallet(context);
+  const page = await context.newPage();
+  page.setDefaultTimeout(15_000);
+  await page.goto(url + '/#/democracy/' + democracy + '/proposal/' + tracks.approval);
+  await page.getByRole('button', { name: 'Connect wallet', exact: true }).first().click();
+  const select = page.getByLabel('Ballot track');
+  await select.selectOption('option-0');
+  await page.getByText('Portable signed ballots', { exact: true }).click();
+  await page.getByRole('button', { name: 'Sign ballot file' }).click();
+  await expect(page.getByText('1 distinct ballots')).toBeVisible({ timeout: 15_000 });
+
+  await client.revert({ id: snapshot });
+  assert.deepEqual(await replacement(), tracks);
+  await client.mine({ blocks: 6 });
+  await expect(page.getByRole('heading', { name: 'Replacement grant' })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('1 distinct ballots')).toHaveCount(0);
+  await expect(select).toHaveValue('approval');
+  await select.selectOption('option-0');
+  await expect(page.locator('.ballot-exchange')).toBeVisible();
+  await expect(page.getByText('1 distinct ballots')).toHaveCount(0);
 });

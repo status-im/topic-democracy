@@ -16,7 +16,7 @@ test('consecutive scans match choices and results by democracy and approval', as
     { address: root, approval: shared }, { address: child, approval: shared }, { address: root, approval: other },
   ].map((p, i) => ({ ...p, values: [zeroHash, toHex(i + 1, { size: 32 })], tracks: [address(10 + i), address(20 + i)] }));
   const created = proposals.flatMap(({ address, approval, values, tracks }) => [
-    { address, eventName: 'ProposalCreated', args: { approval, veto: zeroAddress, topic: zeroHash, manifestHash: zeroHash } },
+    { address, blockHash: toHex(1, { size: 32 }), eventName: 'ProposalCreated', args: { approval, veto: zeroAddress, topic: zeroHash, manifestHash: zeroHash } },
     { address, eventName: 'ParameterChoices', args: { approval, destination: root, selector: '0x12345678', values, tracks } },
   ]);
   const results = [
@@ -45,6 +45,7 @@ test('consecutive scans match choices and results by democracy and approval', as
   head++;
   const next = await index.scan();
   assert.equal(next.continued, true);
+  assert.ok(next.directory.proposals.every(p => p.creationBlockHash === toHex(1, { size: 32 })));
   assert.deepEqual(next.directory.proposals.map(p => [p.democracy, p.approval, p.parameter?.values, p.parameter?.tracks]),
     proposals.map(p => [p.address, p.approval, p.values, p.tracks]));
   assert.deepEqual(next.directory.proposals.map(p => [p.parameter?.selected, p.settled]),

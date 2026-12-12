@@ -113,7 +113,10 @@ function ProposalDetail({ d, p }: {d: DemocracyItem; p: ProposalItem}) {
       {parameter?.selected && <><dt>{p.settled === 0 ? 'Executed value' : 'Selected value'}</dt><dd><code>{parameter.selected}</code></dd></>}
     </dl> : <p>Action details unavailable.</p>}
       {!p.verified && <p role="status">Signing is disabled until the manifest and all on-chain action hashes are verified.</p>}<ManifestInfo item={p}/></section>
-    <Suspense fallback={<Blank>Loading voting controls…</Blank>}><ProposalActions key={p.approval} democracy={d} proposal={p} verified={p.verified}/></Suspense>
+    <Suspense fallback={<Blank>Loading voting controls…</Blank>}>
+      {/* A replacement block can reuse every track address for different values. Discard loaded ballots in that case. */}
+      <ProposalActions key={p.approval + ':' + p.creationBlockHash} democracy={d} proposal={p} verified={p.verified}/>
+    </Suspense>
   </>;
 }
 export function Community({ parts }: {parts: string[]}) {
