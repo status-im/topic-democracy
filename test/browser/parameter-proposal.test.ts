@@ -117,6 +117,10 @@ test('a replacement proposal resets the ballot batch and cannot reuse signatures
   await page.getByRole('button', { name: 'Sign ballot file' }).click();
   const signed = await (await download).path();
   await expect(page.getByText('1 distinct ballots')).toBeVisible({ timeout: 15_000 });
+  await select.selectOption('option-1');
+  await expect(page.getByText('1 distinct ballots')).toHaveCount(0);
+  await select.selectOption('option-0');
+  await expect(page.getByText('1 distinct ballots')).toBeVisible();
 
   await client.revert({ id: snapshot });
   const second = await client.snapshot();

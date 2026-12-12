@@ -25,16 +25,24 @@ function RelayStatus({ url, proposal, id }: { url: string; proposal: Address; id
     {task.notice}</div>;
 }
 
-export function BallotExchange({ proposal, voting, tabulating, verified, mode, canCount }: {
-  proposal: Address; voting: boolean; tabulating: boolean; verified: boolean;
-  mode?: { enrollmentRequired: boolean; proofEnabled: boolean }; canCount: boolean
-}) {
-  const { account, chainId, client, sign, transact, relayerUrl } = useGovernance();
+export function useBallotBatch() {
+  const { account } = useGovernance();
+  const [open, setOpen] = useState(false);
   const [votes, setVotes] = useState<SignedBallot[]>([]);
   const [choice, setChoice] = useState<1 | 2>(2);
   const [position, setPosition] = useState('');
   const [selected, setSelected] = useState(0);
   const task = useAction(account);
+  return { open, setOpen, votes, setVotes, choice, setChoice, position, setPosition, selected, setSelected, task };
+}
+
+export function BallotExchange({ batch, proposal, voting, tabulating, verified, mode, canCount }: {
+  batch: ReturnType<typeof useBallotBatch>;
+  proposal: Address; voting: boolean; tabulating: boolean; verified: boolean;
+  mode?: { enrollmentRequired: boolean; proofEnabled: boolean }; canCount: boolean
+}) {
+  const { account, chainId, client, sign, transact, relayerUrl } = useGovernance();
+  const { open, setOpen, votes, setVotes, choice, setChoice, position, setPosition, selected, setSelected, task } = batch;
   const tree = votes.length ? treeFor(chainId, proposal, votes) : undefined;
   const prefix = 'ballots-' + chainId + '-' + proposal;
   const locked = !verified || !account || task.busy;
@@ -104,7 +112,8 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
     await transact({ address: proposal, abi: track, functionName: 'tabulateSigned', args: [vote.choice, pos, tree.proof(leafFor(chainId, proposal, vote)), vote.signature], blockTag: 'pending' });
     return 'Signed ballot revealed and tabulated.';
   }
-  return <details className="ballot-exchange"><summary>Portable signed ballots</summary>
+  return <details className="ballot-exchange" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Portable signed ballots</summary>
     <fieldset disabled={task.busy}><legend>Sign a ballot</legend>
       <label>Ballot choice<select value={choice} onChange={e => setChoice(e.target.value === '2' ? 2 : 1)}><option value="2">Approve</option><option value="1">Reject</option></select></label>
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => signVote())}>Sign ballot file</button>

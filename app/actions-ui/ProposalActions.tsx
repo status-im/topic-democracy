@@ -5,7 +5,7 @@ import { shorten } from '../model.ts';
 import type { DemocracyItem, ProposalItem } from '../model.ts';
 import { address, useAction, WalletPrompt } from './common.tsx';
 import { governance, track, unsupportedRead } from './contracts.ts';
-import { BallotExchange } from './BallotExchange.tsx';
+import { BallotExchange, useBallotBatch } from './BallotExchange.tsx';
 import { acceptsVoteAt, canFinalizeAt, completeRecount, needsSupply, TrackSummary, useTrackState } from './TrackSummary.tsx';
 import type { TrackState } from './TrackSummary.tsx';
 import { proveNativeBalance } from './nativeEthProof.ts';
@@ -102,11 +102,7 @@ export function ProposalActions(props: ActionProps) {
       {tracks.map(t => <option key={t.address} value={t.id}>{t.label}</option>)}
     </select></label>
     {selected.id === 'veto' && <p>An approval on this track supports vetoing the proposal.</p>}
-    {'value' in selected ?
-      <OptionTrack key={selected.address} {...props} selected={selected.address} value={selected.value} /> :
-      <div hidden={!selected.state}>
-        <TrackActions key={selected.address} {...props} selected={selected.address} window={selected.state} />
-      </div>}
+    {tracks.map(t => <TrackControls key={t.address} {...props} track={t} active={t === selected} />)}
     <button type="button" disabled={!props.verified || !account || settlement.busy || !canSettle}
       onClick={() => void settlement.run(settle)}>Settle proposal</button>
     {settled === undefined && (approval.state?.result === 0 || veto.state?.result === 0 || accepted && options.results?.some(o => o.result === 0)) &&
@@ -115,7 +111,20 @@ export function ProposalActions(props: ActionProps) {
   </section>;
 }
 
-type SelectedTrack = ActionProps & { selected: Address };
+type SelectedTrack = ActionProps & { selected: Address; task: ReturnType<typeof useAction>; batch: ReturnType<typeof useBallotBatch> };
+type BallotTrack = { address: Address } & ({ value: Hex } | { state?: TrackState });
+
+// Keep each request and batch with its track, without polling inactive options.
+function TrackControls({ track, active, ...props }: ActionProps & { track: BallotTrack; active: boolean }) {
+  const { account } = useGovernance();
+  const task = useAction(account);
+  const batch = useBallotBatch();
+  if (!active) return null;
+  const shared = { ...props, selected: track.address, task, batch };
+  if ('value' in track) return <OptionTrack {...shared} value={track.value} />;
+  return <div hidden={!track.state}><TrackActions {...shared} window={track.state} /></div>;
+}
+
 function OptionTrack({ value, ...props }: SelectedTrack & { value: Hex }) {
   const option = useTrackState(props.selected);
   return <>
@@ -144,11 +153,10 @@ function UnfinishedRecovery({ democracy, proposal, verified, task }: ActionProps
     })}>Cancel unfinished proposal</button>
   </fieldset>;
 }
-function TrackActions({ proposal, verified, selected, window }: SelectedTrack & { window?: TrackState }) {
+function TrackActions({ proposal, verified, selected, window, task, batch }: SelectedTrack & { window?: TrackState }) {
   const { account, addresses, client, currentBlock, transact } = useGovernance();
   const [holder, setHolder] = useState('');
   const packed = window?.enrollment === undefined ? undefined : { enrollmentRequired: window.enrollment, proofEnabled: !!window.proofEnabled };
-  const task = useAction(account);
   const nextBlock = currentBlock + 1n;
   const pending = proposal.settled === undefined;
   // Veto or rejection can close the action before an option's separate dispute bonds are decided.
@@ -183,7 +191,7 @@ function TrackActions({ proposal, verified, selected, window }: SelectedTrack & 
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [1], 'Rejection vote recorded.'))}>Vote reject</button>
     </div>
     {!pending && liveClaim && <p>The proposal has settled. This option still has a bonded tally to resolve.</p>}
-    <BallotExchange proposal={selected} voting={voting} tabulating={revealing} verified={verified && canTally}
+    <BallotExchange batch={batch} proposal={selected} voting={voting} tabulating={revealing} verified={verified && canTally}
       mode={packed} canCount={!!window && currentBlock > window.end && window.result === 0 && !window.progress?.proven &&
         (!window.optimistic || isTallyOpen(window.optimistic.phase))} />
     {window?.optimistic && window.optimisticPolicy && <OptimisticTally track={selected} state={window.optimistic} policy={window.optimisticPolicy}

@@ -216,3 +216,26 @@ it('hides a vote receipt that arrives after the wallet changes', async () => {
   expect(screen.queryByText('Approval vote recorded.')).toBeNull();
   expect(screen.getByRole('button', { name: 'Vote approve' }).disabled).toBe(false);
 });
+
+it('keeps a vote pending on its own option across track switches', async () => {
+  const { show, transact } = setup();
+  const pending = Promise.withResolvers();
+  transact.mockReturnValue(pending.promise);
+  await act(async () => { render(show(10n, alice)); });
+  const choose = value => fireEvent.change(screen.getByLabelText('Ballot track'), { target: { value } });
+  const vote = () => screen.getByRole('button', { name: 'Vote approve' });
+  choose('option-0');
+  fireEvent.click(vote());
+  expect(vote().disabled).toBe(true);
+  choose('option-1');
+  expect(vote().disabled).toBe(false);
+  choose('option-0');
+  fireEvent.click(vote());
+  expect(transact).toHaveBeenCalledTimes(1);
+  choose('approval');
+  await act(async () => pending.reject(Error('Wallet declined option 1')));
+  expect(screen.queryByRole('alert')).toBeNull();
+  choose('option-0');
+  expect(screen.getByRole('alert').textContent).toContain('Wallet declined option 1');
+  expect(vote().disabled).toBe(false);
+});
