@@ -49,7 +49,8 @@ contract ProposalInit is ProposalAbstract {
         blockStart = _blockStart;
         voteBlockEnd = blockStart + _blockEndDelay;
         // Even a zero delay leaves one block in which to count votes.
-        tabulationBlockEnd = voteBlockEnd + (_tabulationBlockDelay == 0 ? 1 : _tabulationBlockDelay);
+        signedRevealBlockEnd = voteBlockEnd + (_tabulationBlockDelay == 0 ? 1 : _tabulationBlockDelay);
+        tabulationBlockEnd = signedRevealBlockEnd;
         quorum = _quorum;
         controller = _controller;
     }

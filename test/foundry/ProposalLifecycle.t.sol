@@ -94,6 +94,24 @@ contract ProposalLifecycleTest is GovernanceFixture {
         assertEq(uint8(p.result()), uint8(NO));
     }
 
+    function testZeroDelayWithSignedRootsReservesOneCorrectionBlock() public {
+        ProposalBase p = _newProposal(SIMPLE, vm.getBlockNumber(), 0);
+        uint256 revealEnd = p.voteBlockEnd() + 1;
+        assertEq(p.signedRevealBlockEnd(), revealEnd);
+        p.voteSigned(keccak256("batch one"));
+        p.voteSigned(keccak256("batch two"));
+        assertEq(p.signedRevealBlockEnd(), revealEnd);
+        assertEq(p.tabulationBlockEnd(), revealEnd + 1);
+        vm.roll(revealEnd + 1);
+        vm.expectRevert("Signed reveals ended");
+        p.tabulateSigned(YES, 0, new bytes32[](0), "");
+        vm.expectRevert("Tabulation not ended");
+        p.finalize();
+        vm.roll(revealEnd + 2);
+        p.finalize();
+        assertFalse(p.isApproved());
+    }
+
     function testFuzzQuorumsUseTheVotingEndSnapshot(uint64 approvals, uint64 rejects, uint64 abstentions) public {
         _mint(voter, approvals);
         _mint(delegate, rejects);

@@ -57,7 +57,7 @@ Sub democracies can implement their own rules and become governed by the same tr
 
 Sign the EIP-712 message `Ballot(uint8 choice)` with choice 1 for Reject or 2 for Approve. The domain has name `Topic Democracy`, version `1`, the voting chain ID, and the proposal instance as `verifyingContract`. Pass the result of `ballot(chainId, proposal, choice)` to viem's `signTypedData`. [Ballot helpers](utils/signedVote.ts)
 
-Each Merkle leaf is `keccak256(0x00 || voteDigest || voter || signature)`, with the 32-byte digest from `getVoteHash(choice)`, the 20-byte voter address, and a canonical 65-byte signature. Use `voteLeaf` for each ballot and `ballotTree` to produce the root and inclusion proofs. Each internal node hashes its two children in ascending byte order. A direct vote takes precedence. If both signed choices from one voter are proven before tabulation closes, their own and delegated weight goes into the neutral `Conflict` tally.
+Each Merkle leaf is `keccak256(0x00 || voteDigest || voter || signature)`, with the 32-byte digest from `getVoteHash(choice)`, the 20-byte voter address, and a canonical 65-byte signature. Use `voteLeaf` for each ballot and `ballotTree` to produce the root and inclusion proofs. Each internal node hashes its two children in ascending byte order. A direct vote takes precedence. If both signed choices from one voter are proven by `signedRevealBlockEnd`, their own and delegated weight goes into the neutral `Conflict` tally.
 
 Absolutely free to vote, outsourcing the cost to the execution of proposal.
 
@@ -70,7 +70,9 @@ Anyone can be a volunteer to include merkle root of voters signatures in the pro
 - Volunteering voters could include their signed vote along other user’s vote.
 - Voters should wait for volunteer merkle proof response and verify vote inclusion.
 Gas intense operations are done in tabulation, using signatures and merkle proofs provided by volunteers or collected from whisper channels. 
-Tabulation opens in the block after voting ends and closes at the proposal's fixed `tabulationBlockEnd`, inclusive. The topic's tabulation delay sets the number of blocks available, with a minimum of one. Anyone can finalize in the following block. A proposal with no counted votes is rejected, so an unused veto can expire.
+Counting starts in the block after voting ends. The topic's tabulation delay sets the length of the counting period, with a minimum of one block. If a voter or relayer submitted a signed ballot root, anyone can reveal ballots through `signedRevealBlockEnd`. The proposal then allows one more period of the same length to count direct votes and update delegated balances. If a reveal changes the nearest delegate who voted, call `tabulateDelegated` for each affected holder.
+
+Without a signed root, counting ends after the first period. In both cases, `tabulationBlockEnd` is the last block in which votes can be counted. The deadline is fixed when voting closes. Anyone can finalize in the next block. A proposal with no counted votes is rejected, so an unused veto can expire.
 
 #### Delegations
 

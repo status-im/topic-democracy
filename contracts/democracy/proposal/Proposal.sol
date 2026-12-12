@@ -43,6 +43,8 @@ interface Proposal {
     function isApproved() external view returns (bool);
     function isFinalized() external view returns (bool);
     function getVoteHash(Vote _vote) external view returns (bytes32);
+    /// @notice Last block in which a committed signed ballot can be proven.
+    function signedRevealBlockEnd() external view returns (uint256);
 
 
 }

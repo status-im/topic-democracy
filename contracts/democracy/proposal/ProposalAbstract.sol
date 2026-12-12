@@ -36,6 +36,7 @@ abstract contract ProposalAbstract is InstanceAbstract, DelegationReader, Propos
     mapping(address => uint256) internal claimedWeight;
 
     uint256 public tabulationBlockEnd;
+    uint256 public override signedRevealBlockEnd;
 
     modifier votingPeriod {
         require(block.number >= blockStart, "Voting not started");

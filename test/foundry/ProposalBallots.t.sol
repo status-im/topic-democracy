@@ -221,6 +221,49 @@ contract ProposalBallotsTest is GovernanceFixture {
         p.tabulateDelegated(signer, false);
     }
 
+    function testDelegatedBalancesCanBeCorrectedAfterTheLastSignedReveal() public {
+        address nearer = vm.addr(1);
+        _mint(voter, 8);
+        _mint(defaultVoter, 2);
+        _delegate(voter, nearer);
+        ProposalBase p = _newProposal(SIMPLE, vm.getBlockNumber(), 3);
+        _vote(p, defaultVoter, NO);
+        uint256 revealEnd = p.voteBlockEnd() + 3;
+        assertEq(p.signedRevealBlockEnd(), revealEnd);
+        assertEq(p.tabulationBlockEnd(), revealEnd);
+        bytes memory yes = _commit(p, 1, YES);
+        assertEq(p.tabulationBlockEnd(), revealEnd + 3);
+        vm.roll(p.voteBlockEnd());
+        bytes memory other = _commit(p, 2, NO);
+        assertEq(p.signedRevealBlockEnd(), revealEnd);
+        assertEq(p.tabulationBlockEnd(), revealEnd + 3);
+
+        _tabulation(p);
+        p.tabulateDirect(defaultVoter);
+        p.tabulateDelegated(voter, false);
+        assertEq(p.tabulated(voter), defaultVoter);
+        vm.roll(revealEnd);
+        _reveal(p, YES, 0, yes);
+
+        vm.roll(revealEnd + 1);
+        vm.expectRevert("Signed reveals ended");
+        _reveal(p, NO, 1, other);
+        p.precomputeDelegation(voter, true);
+        vm.roll(p.tabulationBlockEnd());
+        p.tabulateDelegated(voter, true);
+        assertEq(p.tabulated(voter), nearer);
+        assertEq(p.results(uint8(YES)), 8);
+        assertEq(p.results(uint8(NO)), 2);
+        vm.expectRevert("Tabulation not ended");
+        p.finalize();
+
+        vm.roll(p.tabulationBlockEnd() + 1);
+        vm.expectRevert("Tabulation ended");
+        p.tabulateDelegated(voter, false);
+        p.finalize();
+        assertTrue(p.isApproved());
+    }
+
     function testEmptyDefaultSelfAndTailWithoutVotersTerminate() public {
         delegation = delegationFactory.createDelegation(Delegation(address(0)));
         _delegate(voter, delegate);

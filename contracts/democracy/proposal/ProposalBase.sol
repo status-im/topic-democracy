@@ -23,6 +23,7 @@ contract ProposalBase is ProposalAbstract, MessageSigned {
         blockStart = type(uint256).max;
         voteBlockEnd = type(uint256).max;
         tabulationBlockEnd = type(uint256).max;
+        signedRevealBlockEnd = type(uint256).max;
     }
 
     /** 
@@ -36,6 +37,10 @@ contract ProposalBase is ProposalAbstract, MessageSigned {
         external
         votingPeriod
     {
+        if (signatures.length == 0) {
+            // Leave a full period to update delegated balances after the last reveal.
+            tabulationBlockEnd += signedRevealBlockEnd - voteBlockEnd;
+        }
         emit VoteSignatures(
             signatures.length, 
             _signatures
@@ -88,6 +93,7 @@ contract ProposalBase is ProposalAbstract, MessageSigned {
         external
         tabulationPeriod
     {
+        require(block.number <= signedRevealBlockEnd, "Signed reveals ended");
         address voter = checkSignedVote(_vote, _position, _proof, _signature);
         require(!votedDirectly[voter], "Already voted directly");
         Vote previous = voteMap[voter];

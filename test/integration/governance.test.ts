@@ -108,7 +108,8 @@ test('a signed child-topic proposal executes after an empty veto, and a passing 
       await advanceTo(await veto.read.voteBlockEnd() + 1n);
       await mined(veto.write.tabulateDirect([account], { account }));
     }
-    await advanceTo(await veto.read.tabulationBlockEnd() + 1n);
+    const [approvalEnd, vetoEnd] = await Promise.all([approval.read.tabulationBlockEnd(), veto.read.tabulationBlockEnd()]);
+    await advanceTo((approvalEnd > vetoEnd ? approvalEnd : vetoEnd) + 1n);
     await mined(approval.write.finalize({ account }));
     await mined(veto.write.finalize({ account }));
     assert.equal(await approval.read.isApproved(), true);
