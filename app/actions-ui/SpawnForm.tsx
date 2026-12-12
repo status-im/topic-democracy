@@ -7,7 +7,7 @@ import { delegation, factory, tokenAbi, unsupportedRead } from './contracts.ts';
 import { ERC20WeightSetup, type PreparedAdapter } from './ERC20WeightSetup.tsx';
 import { useERC20Weight } from './useERC20Weight.ts';
 import { checkClaimWindow } from './proofSnapshot.ts';
-import { SpawnPolicyFields, checkReceiptFactory, readSpawnPolicy } from './SpawnPolicyFields.tsx';
+import { SpawnPolicyFields, checkReceiptFactory, readDisputePolicy, readSpawnPolicy } from './SpawnPolicyFields.tsx';
 import { address, field, MetadataFields, PeriodFields, publishOrImport, readPolicy, useAction, useVotingToken, WalletPrompt } from './common.tsx';
 import type { TopicProps } from './common.tsx';
 
@@ -48,7 +48,7 @@ function readTrust(data: FormData, role: string) {
   };
 }
 type Launch = { approval: ReturnType<typeof readTrust>; veto: ReturnType<typeof readTrust>; policy: ReturnType<typeof readPolicy>; token: Address; instance: ReturnType<typeof readSpawnPolicy>; title: string; description: string; cid: string;
-  receiptFactory?: { base: Address; controller: Address; verifier: Address; imageId: Hex; enrolled: boolean } };
+  receiptFactory?: { base: Address; controller: Address; verifier: Address; imageId: Hex; enrolled: boolean; dispute?: ReturnType<typeof readDisputePolicy> } };
 const controllerAbi = parseAbi(['function controller() view returns (address)']);
 async function readControllers(client: PublicClient, launch: Launch, blockNumber?: bigint) {
   const reused = [launch.approval, launch.veto].filter(role => !role.specialize).map(role => role.source);
@@ -93,12 +93,13 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
     const selectedFactory = launch.instance.proposalFactory === zeroAddress ? addresses.ProposalFactory : launch.instance.proposalFactory;
     await checkClaimWindow(client, launch.token, selectedFactory, launch.policy.tabulationDelay, at);
     const factoryMode = field(data, 'tallyFactory');
-    if (factoryMode === 'receipt' || factoryMode === 'whole') {
-      const enrolled = factoryMode === 'receipt';
-      if (!enrolled && !allowComplete) throw Error('Select a reviewed ERC-20 adapter with snapshot supply.');
+    if (factoryMode === 'receipt' || factoryMode === 'whole' || factoryMode === 'optimistic') {
+      const dispute = factoryMode === 'optimistic' ? readDisputePolicy(data) : undefined;
+      const enrolled = factoryMode === 'receipt' || (factoryMode === 'optimistic' && field(data, 'optimisticElectorate') === 'enrolled');
+      if (!enrolled && !allowComplete && !(dispute && launch.token.toLowerCase() === addresses.MiniMeToken.toLowerCase())) throw Error('Select a reviewed conserving voting source with snapshot supply.');
       const hasVerifier = addresses.TallyVerifier && tallyImageId;
       if (enrolled && !hasVerifier) throw Error('The deployment manifest has no enrolled tally verifier or program.');
-      const settings = { source: launch.token, enrolled, verifier: hasVerifier ? addresses.TallyVerifier! : zeroAddress, imageId: hasVerifier ? tallyImageId : zeroHash };
+      const settings = { source: launch.token, enrolled, verifier: hasVerifier ? addresses.TallyVerifier! : zeroAddress, imageId: hasVerifier ? tallyImageId : zeroHash, dispute };
       const model = address(field(data, 'receiptModel'), 'proposal implementation');
       const checked = await checkReceiptFactory(client, launch.instance.proposalFactory, settings, model, at);
       launch.receiptFactory = { ...checked, ...settings };
@@ -116,7 +117,7 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
     ]);
     const [controllers] = await Promise.all([readControllers(client, launch, at), ...trustReads,
       client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'balanceOfAt', args: [account ?? zeroAddress, at], blockNumber: at }),
-      (launch.policy.quorum !== 2 || factoryMode === 'whole') && client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'totalSupplyAt', args: [at], blockNumber: at }),
+      (launch.policy.quorum !== 2 || launch.receiptFactory?.enrolled === false) && client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'totalSupplyAt', args: [at], blockNumber: at }),
       launch.policy.stake !== '0' && client.readContract({ address: launch.instance.bondAsset === zeroAddress ? launch.token : launch.instance.bondAsset, abi: tokenAbi, functionName: 'allowance', args: [account ?? zeroAddress, democracy.address], blockNumber: at })
     ]);
     setReview({ ...launch, controllers });
@@ -173,6 +174,10 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
         <dt>Factory controller</dt><dd>{review.receiptFactory.controller}</dd>
         {review.receiptFactory.verifier !== zeroAddress ? <><dt>Tally verifier</dt><dd>{review.receiptFactory.verifier}</dd><dt>Tally program</dt><dd>{review.receiptFactory.imageId}</dd></> :
           <><dt>Tally method</dt><dd>On-chain recount</dd></>}</>}
+      {review.receiptFactory?.dispute && <><dt>Dispute collateral</dt><dd>{review.receiptFactory.dispute.collateral === zeroAddress ? 'Native currency' : review.receiptFactory.dispute.collateral}</dd>
+        <dt>Assertion / challenge bonds (base units)</dt><dd>{String(review.receiptFactory.dispute.assertionBond)} / {String(review.receiptFactory.dispute.challengeBond)}</dd>
+        <dt>Challenge / response windows (blocks)</dt><dd>{String(review.receiptFactory.dispute.reviewBlocks)} / {String(review.receiptFactory.dispute.responseBlocks)}</dd>
+        <dt>Dispute treasury</dt><dd>{review.receiptFactory.dispute.treasury}</dd></>}
     </dl><WalletPrompt /><button type="button" disabled={task.busy || !account} onClick={() => void task.run(() => submit(review))}>Create sub-democracy</button></div>}
     {task.notice}{created && <a href={'#/democracy/' + created}>Open sub-democracy</a>}
   </section>;
