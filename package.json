@@ -10,15 +10,31 @@
     "node": ">=24.2.0"
   },
   "scripts": {
-    "build": "forge build",
+    "dev": "forge build && vite",
+    "build": "forge build && npm run build:ui",
+    "build:ui": "vite build",
+    "preview": "vite preview",
     "deploy:local": "node scripts/deploy-local.ts",
-    "test": "forge test && npm run typecheck && npm run test:integration",
+    "test": "forge test && npm run typecheck && npm run test:integration && npm run test:ui",
+    "test:ui": "forge build && vitest run",
     "typecheck": "tsc --noEmit",
     "test:integration": "node --test test/integration/governance.test.ts"
   },
   "devDependencies": {
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.15",
     "@types/node": "24.19.5",
+    "jsdom": "26.1.0",
     "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "redux": "5.0.1",
+    "redux-thunk": "3.1.0",
     "viem": "2.58.10"
   }
 }

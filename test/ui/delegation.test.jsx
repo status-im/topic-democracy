@@ -1,0 +1,195 @@
+import { EventEmitter } from 'node:events';
+import React from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import {
+  decodeFunctionData, encodeAbiParameters, toEventSelector, toFunctionSelector, zeroAddress,
+} from 'viem';
+import TopicDemocracy from '../../app/TopicDemocracy.jsx';
+import { abi } from '../../out/DelegationBase.sol/DelegationBase.json';
+import { abi as factoryAbi } from '../../out/DelegationFactory.sol/DelegationFactory.json';
+
+const [alice, bob, dana, parent, child, factory] = '123456'.split('').map(c => '0x' + c.repeat(40));
+const hash = '0x' + 'a'.repeat(64);
+const word = address => encodeAbiParameters([{ type: 'address' }], [address]);
+const change = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const chain = async name => Array.from((await screen.findByRole('list', { name })).querySelectorAll('code'),
+  code => code.textContent);
+
+function wallet() {
+  const provider = Object.assign(new EventEmitter(), {
+    accounts: [alice],
+    network: '0x7a69',
+    estimate: vi.fn(() => '0x10000'),
+    send: vi.fn(() => hash),
+    read: vi.fn((to, method, who) => who),
+    receipt: vi.fn(() => ({
+      status: '0x1', transactionHash: hash, logs: [{
+        address: factory, topics: [toEventSelector('InstanceCreated(address)')], data: word(child),
+      }],
+    })),
+  });
+  provider.request = vi.fn(async ({ method, params }) => {
+    const tx = params?.[0];
+    switch (method) {
+      case 'eth_accounts': return provider.accounts;
+      case 'eth_requestAccounts': return provider.accounts = [alice];
+      case 'eth_chainId': return provider.network;
+      case 'eth_getCode': return tx === factory || provider.ens ? '0x6000' : '0x';
+      case 'eth_estimateGas': return provider.estimate(tx);
+      case 'eth_sendTransaction': return provider.send(tx);
+      case 'eth_getTransactionReceipt': return provider.receipt();
+      case 'eth_call': {
+        if (provider.ens && tx.to !== child && tx.to !== parent) {
+          if (tx.data.startsWith(toFunctionSelector('resolveWithGateways(bytes,bytes,string[])'))) {
+            return encodeAbiParameters([{ type: 'bytes' }, { type: 'address' }], [word(await provider.ens), bob]);
+          }
+          return encodeAbiParameters([{ type: 'string' }, { type: 'address' }, { type: 'address' }], ['', bob, bob]);
+        }
+        const call = decodeFunctionData({ abi, data: tx.data });
+        return word(await provider.read(tx.to, call.functionName, call.args?.[0]));
+      }
+      default: throw new Error('Unexpected RPC ' + method);
+    }
+  });
+  vi.stubGlobal('ethereum', provider);
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ chainId: 31337, addresses: { DelegationFactory: factory } })));
+  return provider;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  window.history.replaceState(null, '', '/');
+});
+
+it('builds one transaction with the resolved inputs and opens the emitted instance', async () => {
+  const provider = wallet();
+  const lookup = Promise.withResolvers();
+  const gas = Promise.withResolvers();
+  provider.ens = lookup.promise;
+  provider.estimate.mockReturnValueOnce(gas.promise);
+  render(<TopicDemocracy />);
+  const deploy = await screen.findByText('Deploy delegation');
+  expect(fetch).toHaveBeenCalledWith('./31337.json', expect.anything());
+  change('Parent delegation', '0x123');
+  expect(deploy.disabled).toBe(true);
+  change('Parent delegation', '  ' + parent + '  ');
+  change('Default delegate', 'bob.eth');
+  expect(deploy.disabled).toBe(true);
+  await act(async () => lookup.resolve(bob));
+  await waitFor(() => expect(deploy.disabled).toBe(false));
+  fireEvent.click(deploy);
+  fireEvent.click(deploy);
+  expect(deploy.disabled).toBe(true);
+  await waitFor(() => expect(provider.estimate).toHaveBeenCalledTimes(1));
+  expect(provider.send).not.toHaveBeenCalled();
+  await act(async () => gas.resolve('0x30000'));
+  expect(await chain('Delegate chain')).toEqual([alice]);
+  expect(window.location.hash).toBe('#/' + child);
+  expect(provider.send).toHaveBeenCalledTimes(1);
+  const [tx] = provider.send.mock.lastCall;
+  expect(tx).toMatchObject({ from: alice, to: factory, gas: '0x30000' });
+  expect(decodeFunctionData({ abi: factoryAbi, data: tx.data })).toEqual({
+    functionName: 'createDelegation', args: [parent, alice, bob],
+  });
+});
+
+it('previews inheritance and self-delegation, then refreshes after a confirmed delegate call', async () => {
+  const provider = wallet();
+  let choice = dana;
+  provider.read.mockImplementation((to, method, who) => {
+    if (method === 'parentDelegation') return parent;
+    if (to === parent && who === alice) return bob;
+    return who === alice || who === zeroAddress ? choice : who;
+  });
+  const mined = Promise.withResolvers();
+  provider.receipt.mockReturnValueOnce(mined.promise);
+  window.history.replaceState(null, '', '#' + child);
+  render(<TopicDemocracy />);
+  expect(await chain('Delegate chain')).toEqual([alice, dana]);
+  provider.read.mockClear();
+  change('Delegate', '0x123');
+  expect(screen.getByLabelText('Delegate').value).toBe('0x123');
+  expect(provider.read).not.toHaveBeenCalled();
+  expect(screen.getByText('Set delegate').disabled).toBe(true);
+  change('Delegate', zeroAddress);
+  expect(await chain('Preview')).toEqual([alice, bob]);
+  expect(provider.read).toHaveBeenCalledWith(parent, 'delegatedTo', alice);
+  change('Delegate', alice);
+  expect(await chain('Preview')).toEqual([alice]);
+  change('Delegate', bob);
+  expect(await chain('Preview')).toEqual([alice, bob]);
+  fireEvent.click(screen.getByText('Set delegate'));
+  await waitFor(() => expect(provider.receipt).toHaveBeenCalled());
+  expect(await chain('Delegate chain')).toEqual([alice, dana]);
+  const [tx] = provider.send.mock.lastCall;
+  expect(tx).toMatchObject({ from: alice, to: child });
+  expect(decodeFunctionData({ abi, data: tx.data })).toEqual({ functionName: 'delegate', args: [bob] });
+  choice = bob;
+  await act(async () => mined.resolve({ status: '0x1', transactionHash: hash, logs: [] }));
+  expect(await chain('Delegate chain')).toEqual([alice, bob]);
+});
+
+it('discards old route reads, shows failures and reloads the selected account', async () => {
+  const provider = wallet();
+  const stale = Promise.withResolvers();
+  provider.read.mockReturnValueOnce(stale.promise);
+  window.history.replaceState(null, '', '#/' + parent);
+  render(<TopicDemocracy />);
+  await waitFor(() => expect(provider.read).toHaveBeenCalledWith(parent, 'delegatedTo', alice));
+  window.location.hash = '/' + child;
+  expect(await chain('Delegate chain')).toEqual([alice]);
+  await act(async () => stale.resolve(bob));
+  expect(await chain('Delegate chain')).toEqual([alice]);
+  provider.read.mockRejectedValueOnce(new Error('Read failed'));
+  provider.accounts = [dana];
+  act(() => provider.emit('accountsChanged', provider.accounts));
+  await screen.findByRole('alert');
+  fireEvent.click(screen.getByText('Retry'));
+  expect(await chain('Delegate chain')).toEqual([dana]);
+});
+
+it('allows connection and retry, follows account changes and retains manual overrides across networks', async () => {
+  const provider = wallet();
+  provider.accounts = [];
+  const { unmount } = render(<TopicDemocracy />);
+  fireEvent.click(await screen.findByText('Connect wallet'));
+  expect((await screen.findByLabelText('Controller')).value).toBe(alice);
+  window.location.hash = '/' + child;
+  expect(await chain('Delegate chain')).toEqual([alice]);
+  window.location.hash = '/';
+  await screen.findByLabelText('Controller');
+  provider.accounts = [bob];
+  act(() => provider.emit('accountsChanged', provider.accounts));
+  expect((await screen.findByLabelText('Controller')).value).toBe(bob);
+  change('Controller', dana);
+  provider.network = '0x1';
+  act(() => provider.emit('chainChanged', provider.network));
+  expect((await screen.findByRole('alert')).textContent).toMatch(/31337/);
+  provider.network = '0x7a69';
+  fireEvent.click(screen.getByText('Retry'));
+  expect((await screen.findByLabelText('Controller')).value).toBe(dana);
+  expect(provider.request.mock.calls.filter(([call]) => call.method === 'eth_requestAccounts')).toHaveLength(1);
+  unmount();
+  expect(provider.listenerCount('accountsChanged')).toBe(0);
+  expect(provider.listenerCount('chainChanged')).toBe(0);
+});
+
+it('blocks creation without a valid local manifest and during a wallet change', async () => {
+  const provider = wallet();
+  fetch.mockResolvedValueOnce(new Response('<html>fallback</html>'));
+  render(<TopicDemocracy />);
+  expect((await screen.findByRole('alert')).textContent).toContain('31337.json');
+  fireEvent.click(screen.getByText('Retry'));
+  const gas = Promise.withResolvers();
+  provider.estimate.mockReturnValueOnce(gas.promise);
+  const deploy = await screen.findByText('Deploy delegation');
+  await waitFor(() => expect(deploy.disabled).toBe(false));
+  fireEvent.click(deploy);
+  await waitFor(() => expect(provider.estimate).toHaveBeenCalled());
+  provider.accounts = [bob];
+  act(() => provider.emit('accountsChanged', provider.accounts));
+  await act(async () => gas.resolve('0x30000'));
+  expect((await screen.findByLabelText('Controller')).value).toBe(bob);
+  expect(provider.send).not.toHaveBeenCalled();
+});

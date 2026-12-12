@@ -1,57 +1,61 @@
+* { box-sizing: border-box; }
 
-div {
-  margin: 15px;
+body {
+  margin: 0;
+  background: #f2f5fa;
+  color: #1b2b46;
+  font: 1rem/1.5 system-ui, sans-serif;
 }
 
-.logs {
-  background-color: black;
-  font-size: 14px;
+main {
+  max-width: 44rem;
+  margin: auto;
+  padding: clamp(1rem, 4vw, 2rem);
+}
+
+header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+header a {
+  color: #1749a0;
+  font-weight: 750;
+  font-size: 1.25rem;
+  text-decoration: none;
+}
+
+section {
+  border: 1px solid #d7dfec;
+  border-radius: .75rem;
+  background: white;
+  padding: clamp(1rem, 4vw, 2rem);
+  margin-top: 1.5rem;
+}
+
+h1 { font-size: 1.6rem; margin: 0; }
+h2 { font-size: 1.1rem; margin: 1.5rem 0 .25rem; }
+p { margin: .5rem 0 1.25rem; color: #455675; }
+ol { padding-left: 1.75rem; }
+code, p { overflow-wrap: anywhere; }
+code { font-size: .9rem; }
+.sender code { display: block; font-size: clamp(.7rem, 3.45vw, .9rem); }
+
+button {
+  background: #194ba8;
   color: white;
-  font-weight: bold;
-  padding: 10px;
-  border-radius: 8px;
+  border: none;
+  border-radius: .4rem;
+  padding: .65rem 1rem;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
 }
 
-.tab-content {
-  border-left: 1px solid #ddd;
-  border-right: 1px solid #ddd;
-  border-bottom: 1px solid #ddd;
-  padding: 10px;
-  margin: 0px;
-}
-
-.nav-tabs {
-  margin-bottom: 0;
-}
-
-.status-offline {
-  vertical-align: middle;
-  margin-left: 5px;
-  margin-top: 4px;
-  width: 12px;
-  height: 12px;
-  background: red;
-  -moz-border-radius: 10px;
-  -webkit-border-radius: 10px;
-  border-radius: 10px;
-}
-
-.status-online {
-  vertical-align: middle;
-  margin-left: 5px;
-  margin-top: 4px;
-  width: 12px;
-  height: 12px;
-  background: mediumseagreen;
-  -moz-border-radius: 10px;
-  -webkit-border-radius: 10px;
-  border-radius: 10px;
-}
-
-input.form-control {
-  margin-right: 5px;
-}
-
-.alert-result {
-  margin-left: 0;
-}
+button:hover { background: #103777; }
+button:disabled { cursor: default; background: #d8e0f0; color: #445574; }
+:focus-visible { outline: 3px solid #1377d8; outline-offset: 2px; }
+[role="alert"], .eth-address:has([aria-invalid="true"]) small { color: #ab2635; }
