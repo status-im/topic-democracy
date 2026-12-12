@@ -113,7 +113,13 @@ async function launch(t: TestContext, whole: boolean) {
   assert.equal(await client.readContract({ ...read, functionName: 'verifier' }), verifier);
   assert.equal(await client.readContract({ ...read, functionName: 'imageId' }), imageId);
   assert.equal(await client.readContract({ ...read, functionName: 'enrollmentRequired' }), !whole);
-  if (!whole) {
+  if (whole) {
+    // Checking the same inputs again must preserve the factory the wallet already paid for.
+    await press('Find or deploy ERC-20 adapter');
+    await expect(page.getByRole('button', { name: 'Find or deploy ERC-20 adapter' })).toBeEnabled(wait);
+    await expect(processing).toHaveValue('whole');
+    await expect(ready).toHaveValue(deployedAddress);
+  } else {
     await asset.selectOption('parent');
     await expect(ready).toHaveValue('');
     await asset.selectOption('native');
