@@ -5,6 +5,8 @@ import {ERC20Token} from "../token/ERC20Token.sol";
 import "../token/MiniMeToken.sol";
 import "./delegation/DelegationFactory.sol";
 import "./proposal/ProposalFactory.sol";
+import {InstanceAbstract} from "../deploy/InstanceAbstract.sol";
+import {ProposalAbstract} from "./proposal/ProposalAbstract.sol";
 import {StakeEscrow} from "./StakeEscrow.sol";
 
 /**
@@ -60,6 +62,8 @@ contract Democracy {
         uint256 votingBlockDelay,
         uint256 tabulationBlockDelay
     ) {
+        validateToken(_token);
+        validateProposalFactory(_proposalFactory);
         token = _token;
         delegationFactory = _delegationFactory;
 
@@ -211,6 +215,7 @@ contract Democracy {
     ) private {
         require(address(topics[topicId].approveDelegation) == address(0), "Duplicated topicId");
         require(votingBlockDelay > 0, "Bad parameter votingBlockDelay");
+        validateProposalFactory(_proposalFactory);
         Topic memory parentTopic = topics[_parentTopic];
         require(address(parentTopic.approveDelegation) != address(0), "Invalid parent topic");
 
@@ -260,13 +265,29 @@ contract Democracy {
     }
 
     function setProposalFactory(bytes32 topicId, ProposalFactory _proposalFactory) external selfOnly {
-        require(address(_proposalFactory) != address(0), "Bad call");
+        require(address(topics[topicId].approveDelegation) != address(0), "Invalid topic");
+        validateProposalFactory(_proposalFactory);
         topics[topicId].proposalFactory = _proposalFactory;
     }
 
     function setToken(MiniMeToken _token) external selfOnly {
-        require(address(_token) != address(0), "Bad call");
+        validateToken(_token);
         token = _token;
+    }
+
+    // Check the snapshot reads needed to count votes before accepting a new token.
+    function validateToken(MiniMeToken candidate) private view {
+        require(address(candidate).code.length > 0, "Invalid token");
+        candidate.balanceOfAt(address(this), block.number);
+        candidate.totalSupplyAt(block.number);
+    }
+
+    function validateProposalFactory(ProposalFactory candidate) private view {
+        require(address(candidate).code.length > 0, "Invalid proposal factory");
+        InstanceAbstract base = candidate.base();
+        require(address(candidate.getInit(base)).code.length > 0, "Missing proposal initializer");
+        // Delegation factories share the registry API, but have no voting period.
+        ProposalAbstract(address(base)).voteBlockEnd();
     }
 
     function isTopicAllowed(
