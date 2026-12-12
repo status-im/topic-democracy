@@ -8,12 +8,8 @@ import { readFactory } from '../../app/actions-ui/spawnFactory.ts';
 import { checkOptimisticTally } from '../../scripts/check-optimistic-tally.ts';
 import { exportElection } from '../../scripts/export-election.ts';
 import { startProofChain } from './proofChain.ts';
+import { factoryAbi } from './proposalFactoryAbi.ts';
 
-const factoryAbi = parseAbi([
-  'function createProposal(address,address,bytes32,uint256,uint256,uint256,uint8) returns(address)',
-  'function createProposalWithExceptions(address,address,bytes32,uint256,uint256,uint256,uint8,address) returns(address)',
-  'event InstanceCreated(address instance)'
-]);
 const vote = parseAbi(['function voteDirect(uint8)']);
 const verifierAbi = parseAbi(['function IMAGE() view returns(bytes32)']);
 

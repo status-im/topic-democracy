@@ -17,6 +17,8 @@ Use `token()` for asset discovery and adapter proofs. Use `tallySource()` for th
 
 Complete coverage requires the adjusted supply. Enrolled coverage still accounts for every enrolled owner, including listed owners with zero weight. The supply denominator for an absolute or qualified quorum also excludes listed balances held outside enrollment. If an adapter requires historical proofs, prove every excluded balance, even a zero balance, whenever the contract needs the supply. Check that the posting window allows these extra transactions before expanding the list on a whole-supply optimistic topic. Use `npm run tally:check` during review to compare the assertion with the filtered tally. [Cross-checks](../test/integration/quorum-exceptions.test.ts)
 
+For unusually expensive historical reads, [process the exclusions in batches](../README.md#quorum-exceptions) before submitting a tally, resolving a recount or finalizing. Budget for those transactions when selecting the posting window. Each batch reads the same closing snapshot as a single call. The guest and exporter use the state at close, before any cache writes, so their journal stays unchanged.
+
 ## Running the ballot relayer
 
 The relayer pays the transaction fee to publish signed ballots to the packed proposal inbox. It works with either electorate and any supported voting asset. The voter signs the existing EIP-712 ballot. Holder enrollment, delegation, balance proofs and tally settlement follow the election workflow above. [Service](../relayer/server.ts) · [Publication worker](../relayer/publisher.ts)

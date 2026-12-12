@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createPublicClient, getContract, http, keccak256, parseAbi, parseEventLogs, zeroAddress, zeroHash } from 'viem';
+import { createPublicClient, getContract, http, keccak256, parseAbi, parseEventLogs, toHex, zeroAddress, zeroHash } from 'viem';
 import { factory, governance, track } from '../../app/actions-ui/contracts.ts';
 import { optimisticAbi } from '../../app/actions-ui/optimistic.ts';
 import { checkOptimisticTally } from '../../scripts/check-optimistic-tally.ts';
 import { exportElection } from '../../scripts/export-election.ts';
 import { startProofChain } from './proofChain.ts';
+import { factoryAbi } from './proposalFactoryAbi.ts';
 
 const ballotAbi = [...track, ...optimisticAbi, ...parseAbi([
   'function enroll(address[])', 'function countHolders(address[])', 'function journalDigest(uint256[5]) view returns(bytes32)'
@@ -59,5 +60,41 @@ for (const enrolled of [false, true]) test(`quorum exceptions agree across ${enr
   await mined(ballot.write.finalize({ account: sender }));
   assert.equal(await ballot.read.results([2]), 61n);
   assert.equal(await ballot.read.results([1]), totals[1]);
+  assert.equal(await ballot.read.result(), 2);
+});
+
+test('a full exception list can be processed under a fixed per-transaction gas budget', async t => {
+  const { client, deploy, mined, mineTo } = await startProofChain(t);
+  const [sender, reserve, helper] = await client.getAddresses();
+  const root = getContract({ client, address: await deploy('MiniMeToken', [zeroAddress, zeroAddress, 0n, 'Votes', 0, 'V', true]),
+    abi: parseAbi(['function generateTokens(address,uint256)']) });
+  await mined(root.write.generateTokens([sender, 100n], { account: sender }));
+  await mined(root.write.generateTokens([reserve, 900n], { account: sender, gas: 250_000n }));
+  // Scale down both the inheritance depth and the gas budget to keep the fixture small.
+  let source = root.address;
+  for (let i = 0; i < 12; ++i) {
+    source = await deploy('MiniMeToken', [zeroAddress, source, await client.getBlockNumber(), 'Clone', 0, 'C', true]);
+  }
+  const owners = [reserve, ...Array.from({ length: 31 }, (_, i) => toHex(i + 1, { size: 20 }))];
+  const policy = await deploy('QuorumExceptions', [owners]);
+  const graph = await deploy('Delegation');
+  const proposals = getContract({ client, abi: factoryAbi, address: await deploy('PackedProposalFactory', [source, zeroAddress, zeroHash]) });
+  const start = await client.getBlockNumber() + 1n;
+  const receipt = await mined(proposals.write.createProposalWithExceptions(
+    [source, graph, zeroHash, 4n, start, 3n, 1, policy], { account: sender }));
+  const address = parseEventLogs({ abi: factoryAbi, logs: receipt.logs })[0].args.instance;
+  const ballot = getContract({ client, abi: ballotAbi, address });
+  await mined(ballot.write.voteDirect([2], { account: sender }));
+  await mineTo(start + 4n);
+  await mined(ballot.write.countHolders([[sender]], { account: sender }));
+  await mineTo(start + 8n);
+  const budget = { account: helper, gas: 1_000_000n };
+  assert.equal((await client.waitForTransactionReceipt({ hash: await ballot.write.finalize(budget) })).status, 'reverted');
+  for (let i = 1n; i <= 4n; ++i) {
+    await mined(ballot.write.cacheQuorumExceptions([8n], budget));
+    assert.equal(await ballot.read.cachedExceptionCount(), 8n * i);
+    assert.equal(await ballot.read.quorumSupply(), 100n);
+  }
+  await mined(ballot.write.finalize(budget));
   assert.equal(await ballot.read.result(), 2);
 });

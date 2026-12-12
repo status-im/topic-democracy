@@ -17,6 +17,7 @@ const inboxEvents = parseAbi([
   'event Voted(uint8 indexed vote,address voter)', 'event HolderEnrolled(address indexed holder)'
 ]);
 const weight = parseAbi([
+  'error InvalidQuorumSupply()',
   'function asset() view returns (address)',
   'function balanceOfAt(address,uint256) view returns (uint256)', 'function totalSupplyAt(uint256) view returns (uint256)',
   'function creationBlock() view returns (uint256)', 'function parentToken() view returns (address)',

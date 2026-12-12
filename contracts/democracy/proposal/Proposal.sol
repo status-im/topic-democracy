@@ -41,6 +41,11 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
     mapping(address => address) public tabulated;
     mapping(uint8 => uint256) public results;
     mapping(address => uint256) private claimedWeight;
+    uint256 public cachedExceptionCount;
+    uint256 private cachedExceptionWeight;
+
+    error InvalidExceptionBatch();
+    error InvalidQuorumSupply();
 
     modifier votingPeriod() {
         require(block.number >= blockStart, "Voting not started");
@@ -241,8 +246,27 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         supply = token.totalSupplyAt(voteBlockEnd);
         if (address(exceptions) == address(0)) return supply;
         address[] memory accounts = exceptions.accounts();
-        for (uint256 i; i < accounts.length; ++i) {
-            supply -= token.balanceOfAt(accounts[i], voteBlockEnd);
+        uint256 excluded = _exceptionWeight(accounts, accounts.length);
+        if (excluded > supply) revert InvalidQuorumSupply();
+        return supply - excluded;
+    }
+
+    /// @notice Optionally split expensive historical reads across transactions after this track closes.
+    /// The caller chooses only the batch size. The policy fixes the order and the token supplies every value.
+    function cacheQuorumExceptions(uint256 maxAccounts) external {
+        if (block.number <= voteBlockEnd || result != Vote.Null || maxAccounts == 0) revert InvalidExceptionBatch();
+        address[] memory accounts = quorumExceptions();
+        uint256 start = cachedExceptionCount;
+        if (start == accounts.length) revert InvalidExceptionBatch();
+        uint256 end = maxAccounts < accounts.length - start ? start + maxAccounts : accounts.length;
+        cachedExceptionWeight = _exceptionWeight(accounts, end);
+        cachedExceptionCount = end;
+    }
+
+    function _exceptionWeight(address[] memory accounts, uint256 end) private view returns (uint256 weight) {
+        weight = cachedExceptionWeight;
+        for (uint256 i = cachedExceptionCount; i < end; ++i) {
+            weight += token.balanceOfAt(accounts[i], voteBlockEnd);
         }
     }
 

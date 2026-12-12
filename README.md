@@ -96,6 +96,10 @@ Each democracy starts with its own list, empty by default. The standalone `Democ
 
 Both tracks keep the list in force when the proposal was created. Each track reads its own closing balances. A listed owner's balance has zero voting weight, including through signatures and delegation. That owner can still represent other holders. With 1,000 units outstanding and 900 excluded, 51 approvals pass absolute majority and 61 pass qualified majority. Simple majority compares eligible approvals and rejections. [Policy and SNT examples](doc/Topic%20Democracy.md#quorum-exceptions) · [Contract tests](test/foundry/QuorumExceptions.t.sol)
 
+For supply-based voting, use a source whose excluded balances can be subtracted from its reported supply at every close. The dashboard checks the current snapshot during review. The track rejects a closing deduction larger than the supply with `InvalidQuorumSupply()`. For tokens with incompatible units or rounding, choose a compatible adapter or use simple majority with enrollment.
+
+If a long chain of MiniMe ancestors makes settlement too expensive, open **Process excluded balances in batches** after voting closes. Anyone can call `cacheQuorumExceptions(maxAccounts)` on the track to save the next closing balances. Check `cachedExceptionCount()` for progress and use a smaller batch if needed. A partial batch leaves the remaining reads to the usual supply calculation. Approval and veto have independent caches.
+
 #### Gasless voting
 
 Sign the EIP-712 message `Ballot(uint8 choice)` with choice 1 for Reject or 2 for Approve. The domain has name `Topic Democracy`, version `1`, the voting chain ID, and the proposal instance as `verifyingContract`. Pass the result of `ballot(chainId, proposal, choice)` to viem's `signTypedData`. [Ballot helpers](utils/signedVote.ts)

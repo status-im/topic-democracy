@@ -156,6 +156,60 @@ contract QuorumExceptionsTest is DemocracyFixture {
         assertEq(p.results(uint8(YES)), 100);
         assertEq(p.tabulated(voter), signer);
     }
+
+    function testAnyoneCanCacheClosingDeductionsWithoutChangingEitherTrack() public {
+        _mint(delegate, 900);
+        _mint(defaultVoter, 50);
+        address[] memory accounts = new address[](3);
+        accounts[0] = delegate;
+        accounts[1] = delegate;
+        accounts[2] = defaultVoter;
+        democracy = _standalone(token, 0, IProposal.QuorumType.Absolute, accounts);
+        (Proposal approval, Proposal veto) = _propose(0, voter, "");
+        vm.roll(approval.voteBlockEnd());
+        _vote(approval, voter, YES);
+        vm.expectRevert(Proposal.InvalidExceptionBatch.selector);
+        approval.cacheQuorumExceptions(1);
+        _tabulation(approval);
+        approval.tabulateDirect(voter);
+        vm.prank(delegate);
+        token.transfer(voter, 10);
+        assertEq(approval.quorumSupply(), 100);
+        vm.expectRevert(Proposal.InvalidExceptionBatch.selector);
+        approval.cacheQuorumExceptions(0);
+        vm.prank(defaultVoter);
+        approval.cacheQuorumExceptions(1);
+        assertEq(approval.cachedExceptionCount(), 1);
+        assertEq(veto.cachedExceptionCount(), 0);
+        // The first balance should never be read again for this track, even during finalization.
+        vm.mockCallRevert(address(token), abi.encodeCall(token.balanceOfAt, (delegate, approval.voteBlockEnd())), "cached");
+        assertEq(approval.quorumSupply(), 100);
+        approval.cacheQuorumExceptions(type(uint256).max);
+        assertEq(approval.cachedExceptionCount(), 2);
+        vm.expectRevert(Proposal.InvalidExceptionBatch.selector);
+        approval.cacheQuorumExceptions(1);
+        _finalize(approval);
+        assertTrue(approval.isApproved());
+        assertEq(veto.quorumSupply(), 110);
+    }
+
+    function testInconsistentSupplyCannotTurnAnInvalidDenominatorIntoApproval() public {
+        _mint(delegate, 105);
+        democracy = _standalone(token, 0, IProposal.QuorumType.Absolute, _one(delegate));
+        (Proposal approval,) = _propose(0, voter, "");
+        vm.roll(approval.blockStart());
+        _vote(approval, voter, YES);
+        _tabulation(approval);
+        approval.tabulateDirect(voter);
+        vm.mockCall(address(token), abi.encodeCall(token.totalSupplyAt, (approval.voteBlockEnd())), abi.encode(uint256(104)));
+        vm.expectRevert(Proposal.InvalidQuorumSupply.selector);
+        approval.quorumSupply();
+        approval.cacheQuorumExceptions(1);
+        vm.roll(approval.tabulationBlockEnd() + 1);
+        vm.expectRevert(Proposal.InvalidQuorumSupply.selector);
+        approval.finalize();
+        assertFalse(approval.isFinalized());
+    }
 }
 
 contract QuorumExceptionPackedTest is OptimisticFixture {
@@ -187,6 +241,8 @@ contract QuorumExceptionPackedTest is OptimisticFixture {
         _close(track);
         assertEq(track.tallySource(), address(track));
         assertEq(track.balanceOfAt(delegate, track.voteBlockEnd()), 0);
+        assertEq(track.totalSupplyAt(track.voteBlockEnd()), 100);
+        track.cacheQuorumExceptions(1);
         assertEq(track.totalSupplyAt(track.voteBlockEnd()), 100);
         vm.prank(claimant);
         vm.expectRevert(PackedProposal.TallyNotReady.selector);

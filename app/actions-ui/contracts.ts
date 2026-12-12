@@ -57,6 +57,8 @@ export const track = parseAbi([
   'function token() view returns (address)', 'function delegation() view returns (address)',
   'function quorum() view returns (uint8)', 'function results(uint8) view returns (uint256)',
   'function quorumExceptions() view returns (address[])', 'function quorumSupply() view returns (uint256)',
+  'function cachedExceptionCount() view returns (uint256)', 'function cacheQuorumExceptions(uint256 maxAccounts)',
+  'error InvalidQuorumSupply()',
   'error MissingWeight()',
   'event VoteSignatures(uint256 position,bytes32 merkleTree)'
 ]);
