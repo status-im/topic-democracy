@@ -1,7 +1,7 @@
 import {
   BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, TransactionNotFoundError,
   TransactionReceiptNotFoundError, createPublicClient, decodeFunctionData, encodeFunctionData, getAddress, http,
-  isAddressEqual, keccak256, parseAbi, parseEventLogs, parseTransaction, size,
+  isAddressEqual, isHex, keccak256, parseAbi, parseEventLogs, parseTransaction, size, toHex,
 } from 'viem';
 import type { Address, Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -50,16 +50,22 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
   store.failQueuedOutside(chainId, tracks);
 
   async function queuedTrackExists(track: Address, block: { number: bigint; hash: Hex }) {
+    // A lagging replica can return several valid blocks from before the track existed.
+    const seen = store.trackHeight(chainId, track);
+    if (seen !== undefined && block.number < seen) return false;
     const missing = store.missingTrack(chainId, track);
     if (missing?.hash === block.hash) return false;
-    const code = await client.getCode({ address: track, blockNumber: block.number });
-    if (code && code !== '0x') {
+    // viem's getCode maps an empty result to undefined. Only an explicit 0x proves absence.
+    const code = await client.request({ method: 'eth_getCode', params: [track, toHex(block.number)] });
+    if (!isHex(code)) throw Error('RPC returned invalid track code.');
+    if (code !== '0x') {
+      if (seen === undefined || missing) store.noteTrackHeight(chainId, track, block.number);
       if (missing) store.clearMissingTrack(chainId, track);
       return true;
     }
     // Never release a ballot on a single empty response. Observe absence at two
     // distinct heights in the same chain, at least the configured depth apart.
-    const continued = missing && block.number > missing.number &&
+    const continued = missing && (seen === undefined || missing.number >= seen) && block.number > missing.number &&
       (await client.getBlock({ blockNumber: missing.number })).hash === missing.hash;
     if ((await client.getBlock({ blockNumber: block.number })).hash !== block.hash) return false;
     if (!continued) {
@@ -97,6 +103,7 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
     const code = await client.getCode({ address: track, blockNumber: head });
     if (!code || code === '0x') throw new RelayTrackError('not_packed', 'Track has no deployed code.');
     await checkWindow(track, head);
+    store.noteTrackHeight(chainId, track, head);
   }
 
   async function broadcast(raw: Hex) {

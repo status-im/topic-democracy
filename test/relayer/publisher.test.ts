@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { encodeFunctionData, getContract, keccak256, parseAbi, parseEventLogs, parseTransaction, zeroHash, type Address, type Hash } from 'viem';
+import { encodeFunctionData, getContract, keccak256, parseAbi, parseEventLogs, parseTransaction, toHex, zeroHash, type Address, type Hash } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { packedAbi, packBallots } from '../../app/actions-ui/packedInbox.ts';
 import { createPublisher, RelayTrackError } from '../../relayer/publisher.ts';
@@ -320,6 +320,46 @@ test('an orphaned track releases queued capacity after confirmation across a res
   assert.equal(store.status(next)?.state, 'submitted');
 });
 
+test('a lagging RPC cannot discard a valid queue after a restart', async t => {
+  const { client, create, signed, settings, chainId, alice, publishedReceipt } = await setup(t);
+  const { track } = await create();
+  const admittedAt = await client.getBlockNumber();
+  const config = { ...settings, tracks: [track], confirmations: 3 };
+  const dir = await mkdtemp(join(tmpdir(), 'democracy-queue-lag-'));
+  const file = join(dir, 'queue.sqlite');
+  let store = new RelayStore(file);
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  const publisher = await createPublisher(config, store);
+  await publisher.checkTrack(track);
+  const [id] = store.enqueue(chainId, track, [await signed(track, alice, 2)], 1).ids;
+  store.close();
+  store = new RelayStore(file);
+  const restarted = await createPublisher(config, store);
+
+  // A replica is catching up on the same chain. All three heads precede deployment.
+  const fetchRpc = globalThis.fetch;
+  let head = admittedAt - 3n;
+  const rpc = t.mock.method(globalThis, 'fetch', (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    if (typeof init?.body === 'string') {
+      const request = JSON.parse(init.body);
+      if (request.method === 'eth_getBlockByNumber' && request.params[0] === 'latest') {
+        request.params[0] = toHex(head);
+        return fetchRpc(url, { ...init, body: JSON.stringify(request) });
+      }
+    }
+    return fetchRpc(url, init);
+  });
+  for (; head < admittedAt; ++head) await restarted.tick();
+  rpc.mock.restore();
+  assert.equal(store.status(id)?.state, 'queued');
+  assert.equal(store.missingTrack(chainId, track), undefined);
+  await restarted.tick();
+  await publishedReceipt(store.pending(chainId)!.hash);
+  await client.mine({ blocks: 2 });
+  await restarted.tick();
+  assert.equal(store.status(id)?.state, 'confirmed');
+});
+
 test('a temporary RPC failure and a short reorg preserve ballots until the track returns', async t => {
   const { client, create, signed, settings, chainId, alice, publishedReceipt } = await setup(t);
   const beforeCreation = await client.snapshot();
@@ -330,13 +370,17 @@ test('a temporary RPC failure and a short reorg preserve ballots until the track
   await publisher.checkTrack(track);
   const [id] = store.enqueue(chainId, track, [await signed(track, alice, 2)], 1).ids;
   const fetchRpc = globalThis.fetch;
+  let malformed = false;
   const rpc = t.mock.method(globalThis, 'fetch', (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
     if (typeof init?.body === 'string' && JSON.parse(init.body).method === 'eth_getCode') {
+      if (malformed) return Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: null });
       return new Response('Temporary RPC outage', { status: 503 });
     }
     return fetchRpc(url, init);
   });
   await assert.rejects(publisher.tick(), /HTTP request failed/);
+  malformed = true;
+  await assert.rejects(publisher.tick(), /invalid track code/);
   rpc.mock.restore();
   assert.equal(store.status(id)?.state, 'queued');
   assert.equal(store.missingTrack(chainId, track), undefined);
