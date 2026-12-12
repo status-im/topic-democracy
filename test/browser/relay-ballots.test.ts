@@ -153,10 +153,11 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   const direct = await browser.newContext();
   await installWallet(direct);
   page = await direct.newPage();
-  const now = Date.now();
-  await page.clock.install({ time: now });
-  await page.clock.pauseAt(now + 5_000);
+  await page.clock.install();
   await openTrack(page);
+  // Let startup finish, then advance past the four-second directory scan.
+  // The next scan must fall outside the 3.5 seconds of veto checks below.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 5_000);
   await page.getByRole('button', { name: 'Connect wallet', exact: true }).first().click();
   await page.getByLabel('Ballot track').selectOption('veto');
   await expect(page.getByText(veto, { exact: true }).first()).toBeVisible(wait);
