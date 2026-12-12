@@ -100,7 +100,12 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
     await proposalLink.click();
     const approval = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Approval', exact: true }) });
     await expect(approval.getByRole('status')).toContainText(/HTTP request failed/i, wait);
+    await expect(page.getByRole('button', { name: 'Vote approve' })).toHaveCount(0);
+    const height = await client.getBlockNumber();
     unavailable = false;
+    await approval.getByRole('button', { name: 'Retry track lookup' }).click();
+    await expect(approval.getByText('Complete token electorate')).toBeVisible(wait);
+    assert.equal(await client.getBlockNumber(), height);
   } else {
     const selector = toFunctionSelector('unfinishedCancellationBlock(address)');
     let unavailable = true;

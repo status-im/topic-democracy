@@ -66,6 +66,7 @@ export function useTrackState(address: Address) {
   const anchor = useRef<{ client: PublicClient; address: Address; height: bigint; hash: Hex; rules: Rules } | undefined>(undefined);
   const [state, setState] = useState<TrackState>();
   const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => { setState(undefined); setError(''); }, [address, client, account]);
   useEffect(() => {
     if (currentBlockHash === zeroHash) return;
@@ -102,12 +103,14 @@ export function useTrackState(address: Address) {
     }
     void load().catch(e => { if (active) { setError(explain(e)); setState(undefined); } });
     return () => { active = false; };
-  }, [address, account, addresses.NativeETHWeight, client, currentBlock, currentBlockHash]);
-  return { state, error };
+  }, [address, account, addresses.NativeETHWeight, client, currentBlock, currentBlockHash, attempt]);
+  return { state, error, retry: () => { setError(''); setAttempt(n => n + 1); } };
 }
-export function TrackSummary({ name, address, state, error }: { name: string; address: Address; state?: TrackState; error: string }) {
+export function TrackSummary({ name, address, state, error, retry }: { name: string; address: Address } & ReturnType<typeof useTrackState>) {
   const { currentBlock } = useGovernance();
-  if (!state) return <article className="panel"><h3>{name}</h3><p role="status">{error || 'Loading track…'}</p></article>;
+  if (!state) return <article className="panel"><h3>{name}</h3><p role="status">{error || 'Loading track…'}</p>
+    {error && <button type="button" onClick={retry}>Retry track lookup</button>}
+  </article>;
   const p = state.progress;
   const phase = state.result ? (state.result === 2 ? 'Approved' : 'Rejected') : currentBlock < state.start ? 'Scheduled' : currentBlock <= state.end ? 'Voting' : currentBlock <= state.last ? 'Tabulation' : completeTally(state) ? 'Ready to finalize' : 'Tally pending';
   const amount = (n: bigint) => formatUnits(n, state.decimals) + ' ' + state.unit;
