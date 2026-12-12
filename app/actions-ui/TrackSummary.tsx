@@ -67,13 +67,14 @@ async function readRules(client: PublicClient, address: Address, blockNumber: bi
   if (privateImage && enrollment === undefined) throw Error(t('Unable to read the private electorate policy.', 'Não foi possível consultar as regras do eleitorado privado.'));
   return { address, privateImage, start, end, last, delegation, token, proofEnabled: imageId !== zeroHash, asset: layout?.asset, view: layout && 'verifier' in layout ? layout : undefined,
     weth: !!layout && 'totalSupplySlot' in layout && layout.totalSupplySlot === undefined, enrollment, quorum, decimals: hasDecimals ? decimals.value : 0,
-    unit: hasDecimals ? (symbol.status === 'fulfilled' ? symbol.value : 'tokens') : t('base units', 'unidades mínimas') };
+    unit: hasDecimals ? (symbol.status === 'fulfilled' ? symbol.value : 'tokens') : '' };
 }
 export function useTrackState(address: Address) {
   const { account, addresses, client, currentBlock, currentBlockHash } = useGovernance();
   const anchor = useRef<{ client: PublicClient; address: Address; height: bigint; hash: Hex; rules: Rules } | undefined>(undefined);
   const [state, setState] = useState<TrackState>();
   const [error, setError] = useState('');
+  const [attempt, retry] = useState(0);
   useEffect(() => { setState(undefined); setError(''); }, [address, client]);
   useEffect(() => {
     if (currentBlockHash === zeroHash) return;
@@ -97,7 +98,7 @@ export function useTrackState(address: Address) {
           const choice = await client.readContract({ ...query, functionName: 'voteMap', args: [account] });
           if (choice) return account;
           try { return await client.readContract({ ...query, functionName: 'delegateOf', args: [account] }); }
-          catch (e) { return String(e).includes('No delegate voted') ? t('No delegate has voted', 'Nenhum representante votou') : t('Lookup unavailable', 'Consulta indisponível'); }
+          catch (e) { return String(e).includes('No delegate voted') ? 'none' : 'unavailable'; }
         })() : undefined,
         progressRead, r.privateImage ? readPrivateTrack(client, address, currentBlock) : undefined
       ]);
@@ -107,21 +108,32 @@ export function useTrackState(address: Address) {
         setState({ ...r, account, result, approves, rejects, conflicts, total, effective, progress, privateTrack }); setError('');
       }
     }
-    void load().catch(e => { if (active) { setError(explain(e)); setState(undefined); } });
-    return () => { active = false; };
-  }, [address, account, addresses.NativeETHWeight, client, currentBlock, currentBlockHash]);
-  const current = state?.address === address && anchor.current?.client === client ? state : undefined;
-  return { state: current && current.account !== account ? { ...current, effective: undefined } : current, error };
+    let timer: number | undefined;
+    void load().catch(e => {
+      if (!active) return;
+      setError(explain(e));
+      timer = window.setTimeout(() => retry(n => n + 1), 4000);
+    });
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [address, account, addresses.NativeETHWeight, client, currentBlock, currentBlockHash, attempt]);
+  // Keep the cached reads language independent, including fallbacks.
+  const current = state?.address === address && anchor.current?.client === client ? {
+    ...state, unit: state.unit || t('base units', 'unidades mínimas'),
+    effective: state.account !== account ? undefined :
+      state.effective === 'none' ? t('No delegate has voted', 'Nenhum representante votou') :
+      state.effective === 'unavailable' ? t('Lookup unavailable', 'Consulta indisponível') : state.effective,
+  } : undefined;
+  return { state: error ? undefined : current, previous: error ? current : undefined, error };
 }
-function phaseLabel(state: TrackState, block: bigint) {
-  if (state.result) return state.result === 2 ? t('Approved', 'Aprovada') : t('Rejected', 'Rejeitada');
-  if (block < state.start) return acceptsVoteAt(state, block + 1n)
+function trackPhase(state: TrackState, block: bigint) {
+  if (state.result) return state.result === 2 ? ['approved', t('Approved', 'Aprovada')] : ['rejected', t('Rejected', 'Rejeitada')];
+  if (block < state.start) return ['pending', acceptsVoteAt(state, block + 1n)
     ? t('Scheduled · Submit now for the opening block', 'Agendada · Envie agora para o bloco de abertura')
-    : t('Scheduled', 'Agendada');
-  if (block === state.end) return t('Voting · Voting submissions closed', 'Votação · Envios encerrados');
-  if (block < state.end) return t('Voting', 'Em andamento');
-  if (block <= state.last) return t('Tabulation', 'Em apuração');
-  return completeTally(state) ? t('Ready to finalize', 'Pronta para finalizar') : t('Tally pending', 'Apuração pendente');
+    : t('Scheduled', 'Agendada')];
+  if (block === state.end) return ['active', t('Voting · Voting submissions closed', 'Votação · Envios encerrados')];
+  if (block < state.end) return ['active', t('Voting', 'Em andamento')];
+  if (block <= state.last) return ['counting', t('Tabulation', 'Em apuração')];
+  return completeTally(state) ? ['ready', t('Ready to finalize', 'Pronta para finalizar')] : ['pending', t('Tally pending', 'Apuração pendente')];
 }
 
 function VoteDistribution({ state }: { state: TrackState }) {
@@ -157,31 +169,28 @@ export function TrackSummary({ name, address, state, error, selected, onSelect, 
   const p = state.progress;
   const privateTrack = state.privateTrack;
   const amount = (n: bigint) => formatUnits(n, state.decimals) + ' ' + state.unit;
-  const voting = currentBlock >= state.start && currentBlock <= state.end;
-  const counting = !state.result && currentBlock > state.end && currentBlock <= state.last;
-  const phase = state.result ? (state.result === 2 ? 'approved' : 'rejected')
-    : voting ? 'active' : currentBlock > state.end ? 'counting' : 'pending';
+  const [phase, label] = trackPhase(state, currentBlock);
   const enrolled = privateTrack?.enrolled ?? p?.enrolled ?? 0n;
   return <article className="panel track" data-selected={selected}>
     <div className="track-head">
       <h3>{name}</h3>
       <button type="button" className="track-pick" aria-pressed={selected} onClick={onSelect}
         aria-label={t('Select ', 'Selecionar ') + name}>
-        {selected && <Check size={15} aria-hidden="true"/>}{selected ? t('Selected', 'Selecionada') : t('Select', 'Selecionar')}
+        {selected && <Check size={15} aria-hidden="true"/>}{t('Select', 'Selecionar')}
       </button>
     </div>
-    <span className={'phase ' + phase}>{phaseLabel(state, currentBlock)}</span>
+    <span className={'phase ' + phase}>{label}</span>
     <div className="track-schedule">
       <p><CalendarDays size={15}/>{t('Voting blocks', 'Blocos de votação')} {number(state.start)} – {number(state.end)}</p>
       <p>{p || privateTrack
         ? t(`Earliest finalization · Block ${state.last + 1n}, once the tally is complete`, `Finalização a partir do bloco ${state.last + 1n}, após a apuração`)
         : t(`Tabulation blocks ${state.end + 1n} – ${state.last}`, `Blocos de apuração ${state.end + 1n} – ${state.last}`)}</p>
-      {counting && <div className="voting-clock">
+      {phase === 'counting' && <div className="voting-clock">
         <progress aria-label={t('Tabulation period elapsed', 'Período de apuração transcorrido')} max="10000"
           value={Number((currentBlock - state.end) * 10000n / (state.last - state.end))}/>
         <small>{number(currentBlock - state.end)} / {number(state.last - state.end)} {t('blocks', 'blocos')}</small>
       </div>}
-      {voting && <div className="voting-clock">
+      {phase === 'active' && <div className="voting-clock">
         <progress aria-label={t('Voting period elapsed', 'Período de votação transcorrido')} max="10000"
           value={Number((currentBlock - state.start + 1n) * 10000n / (state.end - state.start + 1n))}/>
         <small>{t(`${state.end - currentBlock} blocks left`, `Blocos restantes · ${state.end - currentBlock}`)}</small>

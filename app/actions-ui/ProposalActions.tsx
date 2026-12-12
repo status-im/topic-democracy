@@ -1,7 +1,7 @@
 import { t } from '../locale.ts';
 import { Check, CheckCircle2, Info, X } from 'lucide-react';
 import './voting.css';
-import { useEffect, useState } from 'react';
+import { Activity, useEffect, useState } from 'react';
 import type { Address } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import { same } from '../model.ts';
@@ -59,7 +59,11 @@ export function ProposalActions(props: ActionProps) {
       </label>
     </div>
     {role === 'veto' && settled === undefined && <p className="veto-hint"><Info size={16}/>{t('An approval on this track supports vetoing the proposal.', 'Votar a favor nesta etapa significa vetar a proposta.')}</p>}
-    {!selected.error && <TrackActions key={props.proposal[role]} {...props} selected={props.proposal[role]} window={selected.state} otherResult={other.state?.result} />}
+    {/* Hide stale controls without losing a pending action or an imported ballot. */}
+    <Activity mode={selected.error ? 'hidden' : 'visible'}>
+      <TrackActions key={props.proposal[role]} {...props} selected={props.proposal[role]}
+        window={selected.state ?? selected.previous} otherResult={other.state?.result} />
+    </Activity>
     {props.proposal.settled === undefined && (approval.state?.result === 0 || veto.state?.result === 0) &&
       <UnfinishedRecovery key={'recovery-' + props.proposal.approval} {...props} />}
   </section>;

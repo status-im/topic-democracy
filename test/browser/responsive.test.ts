@@ -119,10 +119,19 @@ test('Portuguese navigation, read-only search and connected voting at desktop an
   // A wallet can still expose the address after a local disconnect. Hold
   // estimation until the user disconnects and verify that the vote never sends.
   let estimating = false
+  let interruptResult = false
+  const resultSelector = toFunctionSelector('result()')
   let release!: () => void
   const resume = new Promise<void>(resolve => { release = resolve })
   const nonce = await client.getTransactionCount({ address: account })
   await page.route(deployment.rpcUrl + '*', async route => {
+    if (interruptResult && route.request().method() === 'POST') {
+      const { method, params, id } = route.request().postDataJSON()
+      if (method === 'eth_call' && params[0].data === resultSelector) {
+        await route.fulfill({ json: { jsonrpc: '2.0', id, result: '0x' } })
+        return
+      }
+    }
     if (route.request().method() === 'POST' && route.request().postDataJSON().method === 'eth_estimateGas') {
       estimating = true
       await resume
@@ -132,6 +141,15 @@ test('Portuguese navigation, read-only search and connected voting at desktop an
   await page.getByRole('button', { name: 'Votar a favor', exact: true }).click()
   try {
     await expect.poll(() => estimating, wait).toBe(true)
+    // A failed background read must not unlock a second vote during confirmation.
+    const approve = page.getByRole('button', { name: 'Votar a favor', exact: true })
+    interruptResult = true
+    await client.mine({ blocks: 1 })
+    await expect(approve).toBeHidden(wait)
+    interruptResult = false
+    await client.mine({ blocks: 1 })
+    await expect(approve).toBeVisible(wait)
+    await expect(approve).toBeDisabled()
     await page.locator('.top-controls .connected').click()
     await page.getByRole('button', { name: 'Desconectar carteira' }).click()
   } finally {
