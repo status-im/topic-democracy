@@ -69,8 +69,12 @@ async function prepareERC20Proposal(t: TestContext, mode: 'whole' | 'enrolled' |
     await page.getByLabel('Ballot processing').selectOption(addresses.EnrolledProposalFactory);
   } else {
     await page.getByLabel('Start delay (blocks)').fill('8');
+    await page.getByLabel('Tabulation period (blocks)').fill('3');
+    await press('Review sub-democracy');
+    await expect(page.getByRole('alert')).toContainText('at least 4 blocks', wait);
+    await expect(page.getByRole('button', { name: 'Create sub-democracy' })).toHaveCount(0);
   }
-  await page.getByLabel('Tabulation period (blocks)').fill(mode === 'claims' ? '4' : '40');
+  await page.getByLabel('Tabulation period (blocks)').fill(mode === 'claims' ? '4' : '1');
   await press('Review sub-democracy');
   await press('Create sub-democracy');
   const childLink = page.getByRole('link', { name: 'Open sub-democracy' });

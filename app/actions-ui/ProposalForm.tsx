@@ -9,6 +9,7 @@ import type { TopicProps } from './common.tsx';
 import { governance, tokenAbi } from './contracts.ts';
 import { simulateAction } from './actionSimulation.ts';
 import { useERC20Weight } from './useERC20Weight.ts';
+import { checkClaimWindow } from './proofSnapshot.ts';
 
 type Review = { manifest: Manifest; cid: string; topicManifest?: Manifest; topicCid: string; bond: Address; guarded: boolean;
   destination: Address; data: Hex; start?: bigint; needsAllowance: boolean; allowance: bigint; account?: Address };
@@ -48,6 +49,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     let data: Hex;
     let topicManifest: Manifest | undefined;
     const topicCid = field(form, 'topicCid');
+    const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
     if (mode === 'advanced') {
       destination = address(field(form, 'destination'), 'destination');
       data = hex(field(form, 'calldata'), 'calldata');
@@ -64,6 +66,8 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
       const id = keccak256(encodePacked(['bytes32','string'], [parent, label]));
       const policy = readPolicy(form);
       const proposalFactory = address(field(form, 'proposalFactory') || topic.proposalFactory, 'proposal factory');
+      const source = await client.readContract({ address: democracy.address, abi: governance, functionName: 'token', blockNumber });
+      await checkClaimWindow(client, source, proposalFactory, policy.tabulationDelay, blockNumber);
       const dests: Address[] = [], sigs: Hex[] = [];
       if (field(form, 'destination') || field(form, 'selector')) {
         dests.push(address(field(form, 'destination'), 'permission destination', true));
@@ -77,7 +81,6 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
         [BigInt(policy.startDelay), BigInt(policy.votingDelay), BigInt(policy.tabulationDelay)], dests, sigs, digest
       ] });
     }
-    const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
     const [allowed, { bond, guarded }] = await Promise.all([
       client.readContract({ abi: governance, address: democracy.address, functionName: 'isTopicAllowed', args: [topic.id, destination, data], blockNumber }),
       readBond(client, democracy.address, blockNumber)

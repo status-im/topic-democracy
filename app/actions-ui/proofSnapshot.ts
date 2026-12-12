@@ -1,6 +1,7 @@
 import { BaseError, ContractFunctionRevertedError, keccak256, parseAbi, toHex, toRlp, zeroHash } from 'viem';
 import type { Address, Hex, PublicClient, RpcBlock } from 'viem';
 import type { useGovernance } from '../governance.tsx';
+import { unsupportedRead } from './contracts.ts';
 
 export type SubmitProof = ReturnType<typeof useGovernance>['transact'];
 
@@ -21,6 +22,20 @@ export async function closedHead(client: PublicClient, close: bigint) {
 }
 
 const anchorAbi = parseAbi(['function blockHashes(uint256) view returns (bytes32)', 'function pinBlock(uint256) returns (bytes32)']);
+const tallyPolicy = parseAbi(['function base() view returns (address)', 'function enrollmentRequired() view returns (bool)']);
+
+// After observing close + 1, a fresh claim needs a header, a balance proof and a tabulation.
+// Packed tracks can finish counting past their nominal tabulation deadline.
+export async function checkClaimWindow(client: PublicClient, source: Address, factory: Address, delay: string, blockNumber: bigint) {
+  if (BigInt(delay) >= 4n) return;
+  const anchor = await client.readContract({ address: source, abi: anchorAbi, functionName: 'blockHashes', args: [0n], blockNumber }).catch(unsupportedRead);
+  if (anchor === undefined) return;
+  const base = await client.readContract({ address: factory, abi: tallyPolicy, functionName: 'base', blockNumber }).catch(unsupportedRead);
+  const enrollment = base && await client.readContract({ address: base, abi: tallyPolicy, functionName: 'enrollmentRequired', blockNumber }).catch(unsupportedRead);
+  if (enrollment === undefined) {
+    throw Error('Set the tabulation period to at least 4 blocks for balance proofs and vote counting on each track. Allow more time for additional voters and confirmation delays.');
+  }
+}
 
 export async function pinWeightBlock(client: PublicClient, transact: SubmitProof, adapter: Address, close: bigint) {
   const contract = { address: adapter, abi: anchorAbi };
