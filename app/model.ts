@@ -47,7 +47,7 @@ export function shorten(value: string) {
   return value.slice(0, 6) + '…' + value.slice(-4);
 }
 export function same(a: string, b: string) { return a.toLowerCase() === b.toLowerCase(); }
-export const outcomes = ['Executed', 'Rejected', 'Vetoed', 'Permission revoked', 'Cancelled with unfinished tally'];
+export const outcomes = ['Executed', 'Rejected', 'Vetoed', 'Permission revoked', 'Cancelled before finalization'];
 
 export interface VotingPeriod { start: bigint; end: bigint; last: bigint }
 

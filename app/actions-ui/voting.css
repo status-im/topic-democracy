@@ -96,6 +96,7 @@
 .vote-distribution .favor, .voting .direct-vote .vote-yes { background: #087655; }
 .vote-distribution .against, .voting .direct-vote .vote-no { background: #b02637; }
 .vote-distribution .conflict { background: #995207; }
+.vote-distribution .unrepresented { background: #52627a; }
 .vote-distribution ul { display: flex; gap: 6px 14px; flex-wrap: wrap; margin: 8px 0; padding: 0; list-style: none; font-size: .8rem; }
 .vote-distribution li i { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; }
 .voting .vote-info, .voting .vote-success, .voting .veto-hint {

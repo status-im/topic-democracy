@@ -137,14 +137,17 @@ function trackPhase(state: TrackState, block: bigint) {
 }
 
 function VoteDistribution({ state }: { state: TrackState }) {
-  const total = state.approves + state.rejects + state.conflicts;
   if (state.privateTrack && !state.privateTrack.proven) return null;
-  if (!total) return <p className="empty-weights">{t('No voting weight counted.', 'Nenhum peso de voto contabilizado.')}</p>;
-  const groups = [
+  const weights = [
     { label: t('In favor', 'A favor'), weight: state.approves, className: 'favor' },
     { label: t('Against', 'Contra'), weight: state.rejects, className: 'against' },
     { label: t('Conflicting ballots', 'Em conflito'), weight: state.conflicts, className: 'conflict' },
-  ].map(group => ({ ...group, percentage: Number(10000n * group.weight / total) / 100 }));
+  ];
+  const unrepresented = state.privateTrack?.unrepresented ?? state.progress?.unrepresented;
+  if (unrepresented !== undefined) weights.push({ label: t('Unrepresented', 'Sem representação'), weight: unrepresented, className: 'unrepresented' });
+  const total = weights.reduce((sum, group) => sum + group.weight, 0n);
+  if (!total) return <p className="empty-weights">{t('No voting weight counted.', 'Nenhum peso de voto contabilizado.')}</p>;
+  const groups = weights.map(group => ({ ...group, percentage: Number(10000n * group.weight / total) / 100 }));
   return <div className="vote-distribution">
     <p>{state.result ? t('Final counted weights', 'Pesos finais apurados') : t('Weights counted so far', 'Pesos apurados até agora')}</p>
     <div className="vote-bar" aria-hidden="true">
@@ -160,10 +163,10 @@ function VoteDistribution({ state }: { state: TrackState }) {
 
 type TrackProps = {
   name: string; address: Address; state?: TrackState; error: string;
-  selected: boolean; disabled: boolean; onSelect: () => void; veto?: boolean; choices: Map<Address, Address | undefined>;
+  selected: boolean; disabled: boolean; onSelect: () => void; showVetoHint?: boolean; choices: Map<Address, Address | undefined>;
 };
 
-export function TrackSummary({ name, address, state, error, selected, disabled, onSelect, veto, choices }: TrackProps) {
+export function TrackSummary({ name, address, state, error, selected, disabled, onSelect, showVetoHint, choices }: TrackProps) {
   const { account, currentBlock } = useGovernance();
   if (!state) return <article className="panel track"><h3>{name}</h3><p role="status">{error || t('Loading track…', 'Carregando votação…')}</p></article>;
   const p = state.progress;
@@ -206,7 +209,7 @@ export function TrackSummary({ name, address, state, error, selected, disabled, 
       {t('Current delegation', 'Delegação atual')} · <Representative address={choices.get(state.delegation)} owner={account}/>
     </p>}
     {(currentBlock >= state.end || state.result !== 0) && <VoteDistribution state={state}/>}
-    {veto && !state.result && <p className="veto-hint"><TriangleAlert size={15}/>{t('Approving the veto prevents execution.', 'Aprovar o veto impede a execução da proposta.')}</p>}
+    {showVetoHint && !state.result && <p className="veto-hint"><TriangleAlert size={15}/>{t('Approving the veto prevents execution.', 'Aprovar o veto impede a execução da proposta.')}</p>}
     <dl className="track-data">
       {privateTrack && <>
         <dt>{t('Private tally', 'Apuração privada')}</dt><dd>{privateTrack.proven ? t('Validity proof accepted', 'Prova aceita') : t('Awaiting private tally proof', 'Aguardando prova de apuração privada')}</dd>

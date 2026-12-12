@@ -112,7 +112,7 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
       return route.continue();
     });
     await proposalLink.click();
-    await expect(page.getByText('The cancellation deadline could not be read.')).toBeVisible(wait);
+    await expect(page.getByText('The first cancellation block could not be read.')).toBeVisible(wait);
     unavailable = false;
     await press('Retry cancellation lookup');
     await expect(page.getByRole('button', { name: 'Cancel unfinished proposal' })).toBeVisible(wait);
@@ -178,9 +178,19 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
   await supplyProof.click();
   await expect(page.getByRole('status').filter({ hasText: /supply proven.*100 base units/ })).toBeVisible(wait);
   assert.equal(await client.readContract({ address: adapter, abi: storageWeightAbi, functionName: 'totalSupplyAt', args: [close] }), 100n);
+  const vetoPanel = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Veto', exact: true }) });
   if (whole) {
     await press('Finalize track');
-    await expect(page.locator('article').filter({ has: page.getByRole('heading', { name: 'Approval', exact: true }) }).getByText('Approved', { exact: true })).toBeVisible(wait);
+    await expect(approvalPanel.getByText('Approved', { exact: true })).toBeVisible(wait);
+    await press('Select Veto');
+    await page.getByText('Portable signed ballots', { exact: true }).click();
+    await page.getByLabel('Voter or token holder').fill(holder);
+    await press('Prove ERC-20 balance');
+    await expect(page.getByRole('status').filter({ hasText: /balance for.*\(5 base units\)/ })).toBeVisible(wait);
+    await page.getByLabel('Holder address', { exact: true }).fill(holder);
+    await press('Count closing weight');
+    await expect(vetoPanel.getByText('Unrepresented · 5 base units (100%)', { exact: true })).toBeVisible(wait);
+    await expect(vetoPanel.locator('.vote-bar .unrepresented')).toHaveText('100%');
     return;
   }
   const recovery = parseAbi(['function unfinishedCancellationBlock(address) view returns (uint256)',
@@ -190,8 +200,13 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
   await expect(cancel).toBeDisabled(wait);
   await advance(earliest);
   await expect(cancel).toBeEnabled(wait);
+  await expect(page.getByText(/at least one track has not been finalized, even if counting is complete/)).toBeVisible(wait);
+  const vetoHint = vetoPanel.getByText('Approving the veto prevents execution.');
+  await expect(vetoHint).toBeVisible(wait);
   await cancel.click();
-  await expect(page.getByText('Cancelled with unfinished tally', { exact: true })).toBeVisible(wait);
+  await expect(page.getByText('Cancelled before finalization', { exact: true })).toBeVisible(wait);
+  await expect(page.getByText('The proposal was cancelled because at least one track had not been finalized.')).toBeVisible(wait);
+  await expect(vetoHint).toHaveCount(0);
   assert.equal(await client.readContract({ address: token, abi: recovery, functionName: 'allowance', args: [child, relayer] }), 0n);
   assert.equal(await client.readContract({ address: child, abi: recovery, functionName: 'unfinishedCancellationBlock', args: [proposal] }), 0n);
 }

@@ -46,7 +46,7 @@ export function ProposalActions(props: ActionProps) {
     <div className="tracks track-comparison">
       <TrackSummary choices={choices} name={approvalLabel} address={props.proposal.approval} {...approval}
         disabled={pending > 0} selected={role === 'approval'} onSelect={() => setRole('approval')}/>
-      <TrackSummary choices={choices} name="Veto" address={props.proposal.veto} {...veto} veto
+      <TrackSummary choices={choices} name="Veto" address={props.proposal.veto} {...veto} showVetoHint={settled === undefined}
         disabled={pending > 0} selected={role === 'veto'} onSelect={() => setRole('veto')}/>
     </div>
     <div className="voting-header" id="ballot-actions" tabIndex={-1}>
@@ -78,7 +78,7 @@ function Settlement({ outcome }: { outcome: number }) {
     t('Approval failed. The proposed action was not executed.', 'A proposta foi rejeitada. A ação não foi executada.'),
     t('The veto passed and blocked execution.', 'O veto foi aprovado e impediu a execução.'),
     t('Permission was revoked before execution.', 'A permissão foi revogada antes da execução.'),
-    t('The proposal was cancelled before counting finished.', 'A proposta foi cancelada antes do fim da apuração.'),
+    t('The proposal was cancelled because at least one track had not been finalized.', 'A proposta foi cancelada porque faltava finalizar pelo menos uma votação.'),
   ];
   const Icon = outcome === 0 ? CheckCircle2 : Info;
   return <div className={outcome === 0 ? 'vote-success' : 'vote-info'}><Icon size={19}/>{descriptions[outcome]}</div>;
@@ -96,17 +96,17 @@ function UnfinishedRecovery({ democracy, proposal, verified }: ActionProps) {
       .then(value => { if (active) setEarliest(value ?? 0n); }, () => { if (active) setEarliest('unavailable'); });
     return () => { active = false; };
   }, [client, democracy.address, proposal.approval, currentBlock, currentBlockHash, attempt]);
-  if (earliest === 'unavailable') return <fieldset className="recovery"><legend>{t('Unfinished tally', 'Cancelamento por atraso')}</legend>
-    <p role="status">{t('The cancellation deadline could not be read.', 'Não foi possível consultar o prazo de cancelamento.')}</p>
+  if (earliest === 'unavailable') return <fieldset className="recovery"><legend>{t('Pending finalization', 'Finalização pendente')}</legend>
+    <p role="status">{t('The first cancellation block could not be read.', 'Não foi possível consultar o primeiro bloco em que o cancelamento é permitido.')}</p>
     <button type="button" onClick={() => retry(n => n + 1)}>{t('Retry cancellation lookup', 'Consultar prazo novamente')}</button>
   </fieldset>;
   if (!earliest) return null;
-  return <fieldset className="recovery"><legend>{t('Unfinished tally', 'Cancelamento por atraso')}</legend>
-    <p>{t(`From block ${earliest}, anyone can cancel the proposal if either track is unfinished. Cancellation refunds the original bond to the proposer.`, `A partir do bloco ${earliest}, qualquer pessoa pode cancelar a proposta se uma das apurações estiver incompleta. O cancelamento devolve a garantia ao proponente.`)}</p>
+  return <fieldset className="recovery"><legend>{t('Pending finalization', 'Finalização pendente')}</legend>
+    <p>{t(`From block ${earliest}, anyone can cancel the proposal if at least one track has not been finalized, even if counting is complete. Cancellation refunds the original bond to the proposer.`, `A partir do bloco ${earliest}, qualquer pessoa pode cancelar a proposta se ainda faltar finalizar pelo menos uma votação, mesmo com a apuração completa. O cancelamento devolve a garantia ao proponente.`)}</p>
     <button type="button" disabled={!verified || !account || task.busy || currentBlock + 1n < earliest} onClick={() => void task.run(async () => {
       await transact({ address: democracy.address, abi: governance, functionName: 'cancelUnfinishedProposal', args: [proposal.approval], blockTag: 'pending' });
       return t('Proposal cancelled.', 'Proposta cancelada.');
-    })}>{t('Cancel unfinished proposal', 'Cancelar proposta com apuração pendente')}</button>{task.notice}
+    })}>{t('Cancel unfinished proposal', 'Cancelar proposta não finalizada')}</button>{task.notice}
   </fieldset>;
 }
 function TrackActions({ democracy, proposal, verified, selected, window, otherResult }: ActionProps & { selected: Address; window?: TrackState; otherResult?: number }) {
