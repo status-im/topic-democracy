@@ -131,6 +131,55 @@ contract ParameterProposalTest is OptimisticFixture {
         democracy.executeProposal(approval);
     }
 
+    function testReorderedChoicesChangeEverySignedBallotDigest() public {
+        uint256 beforeCreation = vm.snapshotState();
+        _open(0);
+        bytes32 parentDigest = approval.getVoteHash(YES);
+        bytes32 vetoDigest = veto.getVoteHash(YES);
+        bytes32 firstDigest = choices[0].getVoteHash(YES);
+        bytes32 lastDigest = choices[2].getVoteHash(YES);
+
+        assertTrue(vm.revertToStateAndDelete(beforeCreation));
+        bytes32[] memory reordered = _values();
+        (reordered[0], reordered[1]) = (reordered[1], reordered[0]);
+        _openAt(0, address(this), this.setLimit.selector, reordered);
+        assertNotEq(approval.getVoteHash(YES), parentDigest);
+        assertNotEq(veto.getVoteHash(YES), vetoDigest);
+        assertNotEq(choices[0].getVoteHash(YES), firstDigest);
+        // Even the unchanged last value belongs to a different ballot list.
+        assertNotEq(choices[2].getVoteHash(YES), lastDigest);
+    }
+
+    function testAlreadyDeployedInstanceCannotBeAdoptedAsTheApprovalTrack() public {
+        bytes32 hash = keccak256(
+            abi.encode(
+                keccak256("TopicDemocracy.ParameterProposal.v1"),
+                bytes32(0),
+                address(this),
+                this.setLimit.selector,
+                _values()
+            )
+        );
+        bytes memory init = abi.encodeCall(
+            Proposal.initialize,
+            (
+                token,
+                democracy.topicInfo(0).approveDelegation,
+                hash,
+                TABULATION_DELAY,
+                vm.getBlockNumber() + START_DELAY,
+                VOTING_DELAY,
+                SIMPLE,
+                payable(address(democracy))
+            )
+        );
+        address occupied = proposalFactory.newInstance(proposalFactory.base(), init, 0);
+        _open(0);
+        assertNotEq(address(approval), occupied);
+        assertEq(address(approval), proposalFactory.predictInstanceAddress(proposalFactory.base(), init, 1));
+        assertEq(approval.controller(), address(democracy));
+    }
+
     function testElectionUsesTheLastAddressInAMaximumSizeList() public {
         bytes32[] memory candidates = new bytes32[](democracy.MAX_PARAMETER_CHOICES());
         for (uint256 i; i < candidates.length; ++i) candidates[i] = bytes32(uint256(uint160(vm.addr(i + 1))));

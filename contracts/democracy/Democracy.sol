@@ -11,6 +11,7 @@ import {WeightRequirements} from "./WeightRequirements.sol";
 import {StakeEscrow} from "./StakeEscrow.sol";
 import {ProposalBond} from "./ProposalBond.sol";
 import {ERC20Token} from "../token/ERC20Token.sol";
+import {IInstance} from "../deploy/IInstance.sol";
 
 interface IPackedRecovery {
     function packedTabulationEnd() external view returns (uint256);
@@ -84,6 +85,7 @@ abstract contract DemocracyCore {
 
     // Each clone creates its own escrow during initialization, outside the shared implementation.
     StakeEscrow public stakeEscrow;
+    uint256 private nextParameterSalt;
 
     function _initializeAssets(MiniMeToken source) internal {
         _checkToken(source);
@@ -264,26 +266,50 @@ abstract contract DemocracyCore {
     function _createTracks(ProposalData memory action, Topic memory topic, MiniMeToken source, uint256 start)
         private returns (Proposal approval)
     {
-        bytes32 hash = action.values.length == 0
-            ? keccak256(abi.encodePacked(action.topic, action.destination, action.data))
-            : keccak256(abi.encode(PARAMETER_DOMAIN, action.topic, action.destination, bytes4(action.data), action.values));
-        approval = _approvalTrack(topic, source, start, hash);
-        action.vetoProposal = topic.proposalFactory.createProposal(
-            source, topic.vetoDelegation, hash, topic.tabulationBlockDelay,
-            start + topic.votingBlockDelay, topic.startBlockDelay, topic.quorum
+        if (action.values.length == 0) {
+            bytes32 fixedHash = keccak256(abi.encodePacked(action.topic, action.destination, action.data));
+            approval = topic.proposalFactory.createProposal(
+                source, topic.approveDelegation, fixedHash, topic.tabulationBlockDelay, start, topic.votingBlockDelay, topic.quorum
+            );
+            action.vetoProposal = topic.proposalFactory.createProposal(
+                source, topic.vetoDelegation, fixedHash, topic.tabulationBlockDelay,
+                start + topic.votingBlockDelay, topic.startBlockDelay, topic.quorum
+            );
+            return approval;
+        }
+        bytes32 hash = keccak256(
+            abi.encode(PARAMETER_DOMAIN, action.topic, action.destination, bytes4(action.data), action.values)
         );
+        approval = _parameterTrack(topic, source, start, hash, false);
+        action.vetoProposal = _parameterTrack(topic, source, start, hash, true);
         action.choices = new Proposal[](action.values.length);
         for (uint256 i; i < action.values.length; ++i) {
-            action.choices[i] = _approvalTrack(topic, source, start, keccak256(abi.encode(hash, action.values[i])));
+            bytes32 choiceHash = keccak256(abi.encode(hash, action.values[i]));
+            action.choices[i] = _parameterTrack(topic, source, start, choiceHash, false);
         }
     }
 
-    function _approvalTrack(Topic memory topic, MiniMeToken source, uint256 start, bytes32 hash)
-        private returns (Proposal)
-    {
-        return topic.proposalFactory.createProposal(
-            source, topic.approveDelegation, hash, topic.tabulationBlockDelay, start, topic.votingBlockDelay, topic.quorum
+    function _parameterTrack(
+        Topic memory topic, MiniMeToken source, uint256 start, bytes32 hash, bool veto
+    ) private returns (Proposal) {
+        IDelegation delegation = veto ? topic.vetoDelegation : topic.approveDelegation;
+        uint256 duration = veto ? topic.startBlockDelay : topic.votingBlockDelay;
+        if (veto) start += topic.votingBlockDelay;
+
+        // Ballots sign the track address. CREATE2 includes the action hash in the address,
+        // so a replacement block cannot assign the same signatures to different choices.
+        bytes memory init = abi.encodeCall(
+            Proposal.initialize,
+            (source, delegation, hash, topic.tabulationBlockDelay, start, duration, topic.quorum, payable(address(this)))
         );
+        ProposalFactory factory = topic.proposalFactory;
+        IInstance implementation = factory.base();
+        // The factory also accepts public deployments, so skip any occupied address.
+        uint256 salt = nextParameterSalt++;
+        while (factory.predictInstanceAddress(implementation, init, salt).code.length != 0) {
+            salt = nextParameterSalt++;
+        }
+        return Proposal(factory.newInstance(implementation, init, salt));
     }
 
     /// @dev Only quorum-passing choices compete. A later, higher total breaks an earlier tie.
