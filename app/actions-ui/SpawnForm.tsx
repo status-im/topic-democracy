@@ -6,6 +6,7 @@ import type { TopicItem } from '../model.ts';
 import { delegation, factory, tokenAbi, unsupportedRead } from './contracts.ts';
 import { ERC20WeightSetup, type PreparedAdapter } from './ERC20WeightSetup.tsx';
 import { useERC20Weight } from './useERC20Weight.ts';
+import { checkClaimWindow } from './proofSnapshot.ts';
 import { SpawnPolicyFields, checkReceiptFactory, readSpawnPolicy } from './SpawnPolicyFields.tsx';
 import { address, field, MetadataFields, PeriodFields, publishOrImport, readPolicy, useAction, useVotingToken, WalletPrompt } from './common.tsx';
 import type { TopicProps } from './common.tsx';
@@ -89,6 +90,8 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
     const launch: Launch = { approval: readTrust(data, 'approval'), veto: readTrust(data, 'veto'), policy: readPolicy(data),
       token: address(weightSource ?? '', 'voting weight source'), instance: readSpawnPolicy(data), title: field(data, 'title'), description: field(data, 'description'), cid: field(data, 'cid') };
     const at = await client.getBlockNumber({ cacheTime: 0 });
+    const selectedFactory = launch.instance.proposalFactory === zeroAddress ? addresses.ProposalFactory : launch.instance.proposalFactory;
+    await checkClaimWindow(client, launch.token, selectedFactory, launch.policy.tabulationDelay, at);
     const factoryMode = field(data, 'tallyFactory');
     if (factoryMode === 'receipt' || factoryMode === 'whole') {
       const enrolled = factoryMode === 'receipt';
