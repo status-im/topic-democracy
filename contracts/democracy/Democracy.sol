@@ -283,10 +283,15 @@ contract Democracy {
     }
 
     function validateProposalFactory(ProposalFactory candidate) private view {
-        require(address(candidate).code.length > 0, "Invalid proposal factory");
+        // A generic factory can share the same base and initializer but cannot supply the controller.
+        require(
+            address(candidate).code.length > 0
+                && candidate.supportsInterface{gas: 30_000}(type(ProposalCreator).interfaceId),
+            "Invalid proposal factory"
+        );
         InstanceAbstract base = candidate.base();
         require(address(candidate.getInit(base)).code.length > 0, "Missing proposal initializer");
-        // Delegation factories share the registry API, but have no voting period.
+        // Check the configured implementation independently of the factory interface.
         ProposalAbstract(address(base)).voteBlockEnd();
     }
 

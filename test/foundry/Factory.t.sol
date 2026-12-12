@@ -3,12 +3,36 @@ pragma solidity 0.9.0;
 
 import {DemocracyFixture} from "./Democracy.t.sol";
 import {ProposalBase, ProposalFactory} from "./GovernanceFixture.sol";
+import {ProposalCreator} from "../../contracts/democracy/proposal/ProposalFactory.sol";
 import {Instance} from "../../contracts/deploy/Instance.sol";
 import {InstanceAbstract} from "../../contracts/deploy/InstanceAbstract.sol";
 import {InstanceFactory} from "../../contracts/deploy/InstanceFactory.sol";
 
 contract FactoryTest is DemocracyFixture {
     InstanceAbstract private constant NONE = InstanceAbstract(address(0));
+
+    function testProposalCreationInterfaceMatchesTheControllerAssigningOverload() public view {
+        bytes4 selector = ProposalCreator.createProposal.selector;
+        assertTrue(proposalFactory.supportsInterface(selector));
+        assertFalse(delegationFactory.supportsInterface(selector));
+        assertTrue(proposalFactory.supportsInterface(InstanceFactory.supportsInterface.selector));
+        assertFalse(proposalFactory.supportsInterface(0xffffffff));
+    }
+
+    function testGenericFactoryCannotReplaceRootProposalFactory() public {
+        InstanceAbstract implementation = proposalFactory.base();
+        InstanceFactory generic = new InstanceFactory(implementation, proposalFactory.getInit(implementation), NONE);
+        ProposalFactory candidate = ProposalFactory(address(generic));
+        (ProposalBase approval, ProposalBase veto) =
+            _propose(0, address(democracy), abi.encodeCall(democracy.setProposalFactory, (bytes32(0), candidate)));
+        _decide(approval, veto, false);
+        vm.expectRevert("Invalid proposal factory");
+        democracy.executeProposal(approval);
+
+        // The original factory must still create the next approval and veto pair.
+        _pass(0, address(token), abi.encodeCall(token.approve, (delegate, 1)));
+        assertEq(token.allowance(address(democracy), delegate), 1);
+    }
 
     function testActivePrototypesCannotBeDeletedOrOverwrittenWithoutInitialization() public {
         InstanceAbstract implementation = proposalFactory.base();

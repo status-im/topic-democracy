@@ -149,7 +149,9 @@ The form creates standalone delegations. Democracy creates its own approval and 
 
 ### Factories and snapshots
 
-A typed factory needs a deployed implementation and initializer. Switch the active implementation before removing its prototype. Existing upgrade and extension approvals remain until explicitly revoked. Normal `ProposalFactory.createProposal` calls can omit the controller. For deterministic creation with `newInstance`, encode the eight-argument initializer with an explicit controller.
+A typed factory needs a deployed implementation and initializer. Switch the active implementation before removing its prototype. Existing upgrade and extension approvals remain until explicitly revoked.
+
+Democracy requires a factory that advertises the seven-argument `ProposalCreator` interface through ERC-165. `ProposalFactory` supplies the caller as controller. A generic `InstanceFactory` forwards the arguments unchanged, even when configured with the same proposal implementation and initializer. For deterministic creation with `newInstance`, encode the eight-argument initializer with an explicit controller.
 
 A token clone inherits the closing state of the selected block. Wait until the next block before transferring, minting or burning in the clone.
 

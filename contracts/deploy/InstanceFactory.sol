@@ -20,6 +20,11 @@ contract InstanceFactory is PrototypeRegistry {
         newPrototype(_base, _init, _emergency);
     }
 
+    /// @dev Handle ERC-165 probes without invoking the instance-creating fallback.
+    function supportsInterface(bytes4 interfaceId) public pure virtual returns (bool) {
+        return interfaceId == this.supportsInterface.selector;
+    }
+
     /** 
      * @notice creates instance, passing msg.data to Instance constructor that delegatecalls to init 
      * @dev should be the same method signature of `init` function 

@@ -5,16 +5,33 @@ import "../../deploy/InstanceFactory.sol";
 import "../../deploy/Instance.sol";
 import "./ProposalAbstract.sol";
 
+/// @notice The creation method used by Democracy assigns the caller as controller.
+interface ProposalCreator {
+    function createProposal(
+        MiniMeToken token,
+        Delegation delegation,
+        bytes32 dataHash,
+        uint256 tabulationBlockDelay,
+        uint256 blockStart,
+        uint256 blockEndDelay,
+        Proposal.QuorumType quorum
+    ) external returns (ProposalAbstract);
+}
+
 /**
  * @title ProposalFactory
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
  * @dev Creates Proposal instances. 
  */
-contract ProposalFactory is InitializedInstanceFactory {
+contract ProposalFactory is InitializedInstanceFactory, ProposalCreator {
 
     constructor(InstanceAbstract _base, InstanceAbstract _init, InstanceAbstract _emergency) 
         InstanceFactory(_base, _init, _emergency)
     { }
+
+    function supportsInterface(bytes4 interfaceId) public pure override returns (bool) {
+        return interfaceId == type(ProposalCreator).interfaceId || super.supportsInterface(interfaceId);
+    }
 
     function createProposal(
         MiniMeToken _token,
@@ -26,6 +43,7 @@ contract ProposalFactory is InitializedInstanceFactory {
         Proposal.QuorumType _quorum
     ) 
         external
+        override
         returns (ProposalAbstract instance)
     {
         instance = this.createProposal(
