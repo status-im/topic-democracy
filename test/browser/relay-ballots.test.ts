@@ -31,7 +31,7 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   await page.getByRole('button', { name: 'Connect wallet', exact: true }).first().click();
   await page.getByRole('link', { name: 'Spawn sub-democracy' }).first().click();
   await page.getByLabel('Democracy name').fill('Sponsored voters');
-  await page.getByLabel('Ballot processing').selectOption(addresses.PackedProposalFactory);
+  await page.getByLabel('Ballot processing').selectOption(addresses.EnrolledProposalFactory);
   await page.getByLabel('Start delay (blocks)').fill('0');
   await press(page, 'Review sub-democracy');
   await press(page, 'Create sub-democracy');
@@ -179,10 +179,20 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   await page.clock.fastForward(1_000);
   await expect(rejectVeto).toBeEnabled(wait);
   await page.clock.resume();
+  const lastChance = await client.snapshot();
   await press(page, 'Vote reject');
   await status(page, /Rejection vote recorded/);
   assert.equal(await client.getBlockNumber(), end);
   assert.equal(await client.readContract({ address: veto, abi: parseAbi(['function voteMap(address) view returns (uint8)']),
     functionName: 'voteMap', args: [voter] }), 1);
   await expect(page.getByRole('button', { name: 'Vote reject', exact: true })).toBeDisabled(wait);
+  const enrolled = () => client.readContract({ ...vetoQuery, functionName: 'enrolled', args: [voter] });
+  assert.equal(await enrolled(), false); // A delegate can still vote without enrolling.
+  await client.revert({ id: lastChance });
+  await press(page, 'Enroll and vote blank');
+  await status(page, /Wallet enrolled and blank vote recorded/);
+  assert.equal(await client.getBlockNumber(), end);
+  assert.equal(await enrolled(), true);
+  assert.equal(await client.readContract({ address: veto, abi: parseAbi(['function voteMap(address) view returns (uint8)']),
+    functionName: 'voteMap', args: [voter] }), 4);
 });

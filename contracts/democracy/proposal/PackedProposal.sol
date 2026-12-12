@@ -114,13 +114,21 @@ contract PackedProposal is Proposal {
     /// @notice Anyone may sponsor a holder's admission before the deadline. Delegates need no enrollment to vote.
     function enroll(address[] calldata holders) external votingPeriod {
         if (!enrollmentRequired) revert UnsupportedEntry();
-        for (uint256 i; i < holders.length; ++i) {
-            address holder = holders[i];
-            if (enrolled[holder]) continue;
-            enrolled[holder] = true;
-            ++enrolledCount;
-            emit HolderEnrolled(holder);
-        }
+        for (uint256 i; i < holders.length; ++i) _enroll(holders[i]);
+    }
+
+    /// @notice Count the caller's own balance even when only one voting block is available.
+    function enrollAndVote(Vote choice) external {
+        if (!enrollmentRequired) revert UnsupportedEntry();
+        voteDirect(choice);
+        _enroll(msg.sender);
+    }
+
+    function _enroll(address holder) private {
+        if (enrolled[holder]) return;
+        enrolled[holder] = true;
+        ++enrolledCount;
+        emit HolderEnrolled(holder);
     }
 
     function pinSnapshot() public returns (bytes32 hash) {

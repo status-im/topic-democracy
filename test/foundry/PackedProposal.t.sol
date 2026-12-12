@@ -191,6 +191,26 @@ contract PackedProposalTest is GovernanceFixture {
         assertFalse(p.isApproved());
     }
 
+    function testEnrollAndVoteBlankInOneBlock() public {
+        _mint(voter, 3);
+        _delegate(voter, delegate);
+        PackedProposal p = PackedProposal(
+            address(electorate.createProposal(token, delegation, bytes32(0), 4, block.number, 0, IProposal.QuorumType.Simple))
+        );
+        _vote(p, delegate, YES);
+        vm.prank(voter);
+        p.enrollAndVote(BLANK);
+        assertEq(p.enrolledCount(), 1);
+        assertEq(p.inboxCount(), 2);
+        _tabulation(p);
+        vm.expectRevert("Voting ended");
+        p.enrollAndVote(BLANK);
+        assertEq(p.enrolledCount(), 1);
+        p.countHolders(_one(voter));
+        assertEq(p.results(uint8(BLANK)), 3);
+        assertEq(p.results(uint8(YES)), 0);
+    }
+
     function testEnrolledSetUsesDistinctHoldersAndAllowsAnUnenrolledDelegate() public {
         _mint(voter, 3);
         _mint(defaultVoter, 97);

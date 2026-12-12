@@ -126,6 +126,11 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
           await transact({ address: selected, abi: packedAbi, functionName: 'enroll', args: [[account]], blockTag: 'pending' });
           return 'Wallet enrolled.';
         })}>Enroll my wallet</button>}
+      {window.blankEnabled && window.enrolled === false && account && currentBlock < window.end &&
+        <button type="button" disabled={locked || !voting} onClick={() => void task.run(async () => {
+          await transact({ address: selected, abi: packedAbi, functionName: 'enrollAndVote', args: [Blank], blockTag: 'pending' });
+          return 'Wallet enrolled and blank vote recorded.';
+        })}>Enroll and vote blank</button>}
     </div>}
     {window?.blankEnabled && <p>Vote blank to abstain on this track only. Your delegate cannot use your weight.
       Any eligible weight you represent also counts as blank.

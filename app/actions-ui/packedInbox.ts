@@ -4,7 +4,7 @@ import type { SignedBallot } from './ballotFiles.ts';
 
 export const packedAbi = parseAbi([
   'function enrollmentRequired() view returns (bool)', 'function enrolled(address) view returns (bool)',
-  'function enroll(address[])', 'function submitBallots(bytes)', 'function countHolders(address[])',
+  'function enroll(address[])', 'function enrollAndVote(uint8)', 'function submitBallots(bytes)', 'function countHolders(address[])',
   'function processBatchRange(uint256,bytes,uint256)', 'function batchHash(uint256) view returns (bytes32)',
   'function pinSnapshot()', 'function inboxCount() view returns (uint256)', 'function batchCount() view returns (uint256)',
   'function blockStart() view returns (uint256)', 'function voteBlockEnd() view returns (uint256)',
