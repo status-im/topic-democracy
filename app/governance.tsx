@@ -23,7 +23,7 @@ interface Governance extends Directory {
   storage: ReturnType<typeof createManifestStore>; relayerUrl?: string; account?: Address;
   privateFormRevision: number; assertSession: () => void;
   connect: (id?: string) => Promise<void>; disconnect: () => void; providers: ProviderOption[]; walletError: string;
-  transact: (call: Write) => Promise<TransactionReceipt>; sign: (data: TypedBallot) => Promise<Hex>;
+  transact: (call: Write, beforeSign?: () => Promise<void>) => Promise<TransactionReceipt>; sign: (data: TypedBallot) => Promise<Hex>;
   deploy: (contract: CreateContract) => Promise<TransactionReceipt>;
   refresh: () => void; loading: boolean; error: string;
 }
@@ -179,11 +179,12 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
     if (alive.current) refresh();
     return receipt;
   };
-  const transact = async ({ blockTag, ...call }: Write) => {
+  const transact = async ({ blockTag, ...call }: Write, beforeSign?: () => Promise<void>) => {
     const { account } = await checkedWallet();
     const { request } = await client.simulateContract({ ...call, account, blockTag });
     const gas = blockTag ? await client.estimateContractGas({ ...call, account, blockTag }) : undefined;
     const { wallet } = await checkedWallet();
+    if (beforeSign) await beforeSign();
     return confirm(await wallet.writeContract({ ...request, account, chain, gas }));
   };
   const deploy = async (contract: CreateContract) => {
