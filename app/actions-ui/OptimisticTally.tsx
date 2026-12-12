@@ -26,7 +26,8 @@ export function OptimisticTally({ track, policy, state, end, verified, settled, 
 
   async function approve(amount: bigint) {
     const target = allowance ? 0n : amount;
-    await transact({ address: policy.collateral, abi: tokenAbi, functionName: 'approve', args: [track, target], blockTag: 'pending' });
+    await transact({ address: policy.collateral, abi: tokenAbi, functionName: 'approve', args: [track, target],
+      blockTag: 'pending', optionalApprovalReturn: true });
     const actual = await client.readContract({ address: policy.collateral, abi: tokenAbi, functionName: 'allowance', args: [account!, track] });
     if (actual !== target) throw Error('The token allowance differs from the requested amount. Check the token and try again.');
     return target ? 'Dispute bond allowance approved.' : 'Previous dispute bond allowance cleared.';

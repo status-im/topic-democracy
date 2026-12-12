@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test, { type TestContext } from 'node:test';
 import { expect } from '@playwright/test';
-import { encodeFunctionData, getAddress, parseAbi, type Abi, type Hex } from 'viem';
+import { encodeFunctionData, getAddress, parseAbi, zeroAddress, zeroHash, type Abi, type Hex } from 'viem';
 import { governance, tokenAbi, track } from '../../app/actions-ui/contracts.ts';
 import { optimisticAbi, Phase } from '../../app/actions-ui/optimistic.ts';
 import { packedAbi } from '../../app/actions-ui/packedInbox.ts';
@@ -11,13 +11,13 @@ import { dashboardFixture } from './fixture.ts';
 test('a democracy accepts an uncontested approval, corrects a challenged veto and withdraws its ERC-20 bond credits', { timeout: 120_000 }, t => election(t, false));
 test('a native-collateral dispute expires, refunds both bonds and settles by recount', { timeout: 120_000 }, t => election(t, true));
 
-async function election(t: TestContext, native: boolean) {
+async function openElection(t: TestContext, asset: 'native' | 'token' | 'no-return') {
   const { browser, url, client, deployment, installWallet } = await dashboardFixture(t);
   const { addresses } = deployment;
   const [voter, asserter, holder] = await client.getAddresses();
-  async function deploy(name: string) {
+  async function deploy(name: string, args: readonly unknown[] = []) {
     const artifact = JSON.parse(await readFile('out/' + name + '.json', 'utf8')) as { abi: Abi; bytecode: { object: Hex } };
-    const hash = await client.deployContract({ abi: artifact.abi, bytecode: artifact.bytecode.object, account: voter });
+    const hash = await client.deployContract({ abi: artifact.abi, bytecode: artifact.bytecode.object, account: voter, args });
     const receipt = await client.waitForTransactionReceipt({ hash });
     assert.equal(receipt.status, 'success');
     return getAddress(receipt.contractAddress!);
@@ -30,6 +30,7 @@ async function election(t: TestContext, native: boolean) {
     if (head < height) await client.mine({ blocks: Number(height - head) });
   }
   const verifier = await deploy('PackedProposal.t.sol/JournalFixture');
+  const collateral = asset === 'no-return' ? await deploy('SeparateBond.t.sol/NoReturnBondToken', [voter, zeroAddress]) : addresses.MiniMeToken;
   const image = await client.readContract({ address: verifier, abi: parseAbi(['function IMAGE() view returns(bytes32)']), functionName: 'IMAGE' });
   const mint = { address: addresses.TestStatusNetwork, abi: parseAbi(['function mint(uint256)']), functionName: 'mint' } as const;
   for (const who of [voter, asserter]) await mined(client.writeContract({ ...mint, account: who, args: [1_000n], gas: 300_000n }));
@@ -48,7 +49,7 @@ async function election(t: TestContext, native: boolean) {
   await page.getByRole('link', { name: 'Spawn sub-democracy' }).first().click();
   await page.getByLabel('Democracy name').fill('Optimistic council');
   await page.getByLabel('Ballot processing').selectOption('optimistic');
-  for (const [name, value] of Object.entries({ collateral: native ? '' : addresses.MiniMeToken, assertionBond: '100', challengeBond: '20',
+  for (const [name, value] of Object.entries({ collateral: asset === 'native' ? '' : collateral, assertionBond: '100', challengeBond: '20',
     reviewBlocks: '14', responseBlocks: '8', treasury: holder })) await page.locator('input[name=' + name + ']').fill(value);
   await press('Deploy optimistic factory');
   await expect(page.locator('input[name=receiptFactory]')).toHaveValue(/^0x[0-9a-f]{40}$/i, wait);
@@ -73,6 +74,35 @@ async function election(t: TestContext, native: boolean) {
   await mineTo(start);
   await mined(client.writeContract({ address: approval, abi: packedAbi, functionName: 'enroll', args: [[holder]], account: voter, gas: 300_000n }));
   const close = await client.readContract({ address: veto, abi: packedAbi, functionName: 'voteBlockEnd' });
+  return { client, collateral, voter, asserter, holder, mined, mineTo, page, wait, press, panel, bonded, link, approval, veto, close };
+}
+
+test('a no-return bond token supports preapproval, clearing a partial allowance and posting a tally', { timeout: 120_000 }, async t => {
+  const { client, collateral, voter, mineTo, page, wait, press, bonded, link, approval, close } = await openElection(t, 'no-return');
+  const allowance = () => client.readContract({ address: collateral, abi: tokenAbi, functionName: 'allowance', args: [voter, approval] });
+  await link.click();
+  await expect(page.getByRole('button', { name: 'Vote approve' })).toBeEnabled(wait);
+  await bonded.getByText('Prepare to challenge', { exact: true }).click();
+  await press('Approve challenge bond in advance');
+  await expect(bonded.getByRole('status')).toHaveText('Dispute bond allowance approved.', wait);
+  assert.equal(await allowance(), 20n);
+  await mineTo(close + 1n);
+  await press('Clear previous dispute allowance');
+  await expect(bonded.getByRole('status')).toHaveText('Previous dispute bond allowance cleared.', wait);
+  assert.equal(await allowance(), 0n);
+  await press('Approve dispute bond');
+  await expect(bonded.getByRole('status')).toHaveText('Dispute bond allowance approved.', wait);
+  assert.equal(await allowance(), 100n);
+  for (const input of await bonded.locator('input[name^=total]').all()) await input.fill('0');
+  await page.getByLabel('Evidence location').fill('ipfs://empty-tally');
+  await press('Post bonded tally');
+  await expect(bonded.getByText('Assertion under review', { exact: true })).toBeVisible(wait);
+  assert.equal(await allowance(), 0n);
+});
+
+async function election(t: TestContext, native: boolean) {
+  const { client, collateral, voter, asserter, holder, mined, mineTo, page, wait, press, panel, bonded, link, approval, veto, close } =
+    await openElection(t, native ? 'native' : 'token');
   await mineTo(close + 1n);
   await link.click();
   for (const [label, value] of [['Approve', '9'], ['Reject', '0'], ['Conflict', '0'], ['Unrepresented', '0'], ['Eligible weight', '9']]) {
@@ -92,7 +122,7 @@ async function election(t: TestContext, native: boolean) {
     await page.getByText('Prepare to challenge', { exact: true }).click();
     await press('Approve challenge bond in advance');
     await expect(bonded.getByRole('status').filter({ hasText: 'Dispute bond allowance approved.' })).toBeVisible(wait);
-    await mined(client.writeContract({ address: addresses.MiniMeToken, abi: tokenAbi, account: asserter, functionName: 'approve', args: [veto, 100n], gas: 300_000n }));
+    await mined(client.writeContract({ address: collateral, abi: tokenAbi, account: asserter, functionName: 'approve', args: [veto, 100n], gas: 300_000n }));
   }
   await mined(client.writeContract({ address: veto, abi: optimisticAbi, account: asserter, functionName: 'assertTally',
     args: [[3n, 0n, 0n, 0n, 3n], 'ipfs://veto-evidence', asserter], value: native ? 100n : 0n, gas: 1_000_000n }));
