@@ -47,6 +47,9 @@ function wallet() {
           return encodeAbiParameters([{ type: 'string' }, { type: 'address' }, { type: 'address' }], ['', bob, bob]);
         }
         const call = decodeFunctionData({ abi, data: tx.data });
+        if (call.functionName === 'supportsInterface') {
+          return encodeAbiParameters([{ type: 'bool' }], [call.args[0] === '0xce89abc0']);
+        }
         return word(await provider.read(tx.to, call.functionName, call.args?.[0]));
       }
       default: throw new Error('Unexpected RPC ' + method);
@@ -98,8 +101,7 @@ it('previews inheritance and self-delegation, then refreshes after a confirmed d
   const provider = wallet();
   let choice = dana;
   provider.read.mockImplementation((to, method, who) => {
-    if (method === 'parentDelegation') return parent;
-    if (to === parent && who === alice) return bob;
+    if (to === child && method === 'delegatedToAfterReset' && who === alice) return bob;
     return who === alice || who === zeroAddress ? choice : who;
   });
   const mined = Promise.withResolvers();
@@ -114,7 +116,8 @@ it('previews inheritance and self-delegation, then refreshes after a confirmed d
   expect(screen.getByText('Set delegate').disabled).toBe(true);
   change('Delegate', zeroAddress);
   expect(await chain('Preview')).toEqual([alice, bob]);
-  expect(provider.read).toHaveBeenCalledWith(parent, 'delegatedTo', alice);
+  expect(provider.read).toHaveBeenCalledWith(child, 'delegatedToAfterReset', alice);
+  expect(provider.read).not.toHaveBeenCalledWith(parent, 'delegatedTo', alice);
   change('Delegate', alice);
   expect(await chain('Preview')).toEqual([alice]);
   change('Delegate', bob);

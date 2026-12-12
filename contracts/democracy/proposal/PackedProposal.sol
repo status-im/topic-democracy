@@ -13,6 +13,7 @@ contract PackedProposal is Proposal {
     error UnsupportedEntry();
     error BadBatch();
     error TallyNotReady();
+    error InvalidStepLimit();
     error SnapshotUnavailable();
     error UnknownHolder(address holder);
     error InvalidProofConfiguration();
@@ -175,16 +176,22 @@ contract PackedProposal is Proposal {
     }
 
     /// @notice Count each source once after all signatures are reduced. Repeat to finish paths longer than 32 hops.
-    function countHolders(address[] calldata holders) external tallyOpen {
+    function countHolders(address[] calldata holders) external {
+        countHoldersWithLimit(holders, STEPS_PER_HOLDER);
+    }
+
+    /// @notice Resume the same walks in smaller increments when a deep topic makes each hop expensive.
+    function countHoldersWithLimit(address[] calldata holders, uint256 maxSteps) public tallyOpen {
+        if (maxSteps == 0 || maxSteps > STEPS_PER_HOLDER) revert InvalidStepLimit();
         if (processedBatches != batchHash.length) revert TallyNotReady();
         for (uint256 i; i < holders.length; ++i) {
             address holder = holders[i];
             if (enrollmentRequired && !enrolled[holder]) revert UnknownHolder(holder);
-            if (!counted[holder]) _count(holder);
+            if (!counted[holder]) _count(holder, maxSteps);
         }
     }
 
-    function _count(address holder) private {
+    function _count(address holder, uint256 maxSteps) private {
         Walk memory walk = walks[holder];
         if (walk.span == 0) walk = Walk(holder, holder, 1, 0);
         address representative;
@@ -197,7 +204,7 @@ contract PackedProposal is Proposal {
                 representative = tabulated[walk.cursor];
                 break;
             }
-            if (step == STEPS_PER_HOLDER) {
+            if (step == maxSteps) {
                 walks[holder] = walk;
                 return;
             }

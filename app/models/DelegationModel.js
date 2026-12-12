@@ -1,6 +1,12 @@
-import { isAddressEqual, parseEventLogs, zeroAddress } from 'viem'
+import { isAddressEqual, parseEventLogs, toFunctionSelector, toHex, zeroAddress } from 'viem'
+import { unsupportedRead } from '../actions-ui/contracts.ts'
 import delegation from '../../out/Delegation.sol/Delegation.json' with { type: 'json' }
 import factory from '../../out/DelegationFactory.sol/DelegationFactory.json' with { type: 'json' }
+
+const defaultChainId = toHex(
+  BigInt(toFunctionSelector('delegationStepAt(address,uint256)')) ^ BigInt(toFunctionSelector('isDefaultAt(address,uint256)')),
+  { size: 4 },
+)
 
 export default class DelegationModel {
   constructor(address, connection) {
@@ -83,9 +89,14 @@ export default class DelegationModel {
     if (next === undefined) {
       next = await this.delegatedTo(who)
     } else if (next === zeroAddress) {
-      // A reset inherits this account's choice. Subsequent hops still use the child.
-      const parent = await this.getParent()
-      next = parent ? await parent.delegatedTo(who) : zeroAddress
+      // An inherited default can acquire a successor in the child itself.
+      if (await this.read('supportsInterface', defaultChainId).catch(unsupportedRead)) {
+        next = await this.read('delegatedToAfterReset', who)
+      } else {
+        // Earlier deployments inherited the parent's link unchanged.
+        const parent = await this.getParent()
+        next = parent ? await parent.delegatedTo(who) : zeroAddress
+      }
     }
     while (!seen.has(next.toLowerCase())) {
       seen.add(next.toLowerCase())

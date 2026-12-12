@@ -37,7 +37,8 @@ function TrustSelector({ role, topic, topics }: { role: 'approval' | 'veto'; top
       {mode === 'specialize' && <option value="fresh">Start without a parent delegation</option>}
     </select></label>
     {source === 'custom' && <label>Source contract address<input name={role + 'Custom'} required spellCheck={false} /></label>}
-    {mode === 'specialize' && <label>Default delegate (optional)<input name={role + 'Default'} spellCheck={false} placeholder="Inherit the parent’s default" /></label>}
+    {mode === 'specialize' && <label>Default delegate (optional)<input name={role + 'Default'} spellCheck={false} placeholder="No local default" /></label>}
+    {mode === 'specialize' && source !== 'fresh' && <p>New Topic Democracy contracts try inherited defaults from the root down before the local default.</p>}
   </fieldset>;
 }
 function readTrust(data: FormData, role: string) {

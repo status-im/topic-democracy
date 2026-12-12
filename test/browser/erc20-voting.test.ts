@@ -224,6 +224,7 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
   await press('Process next 64 records');
   await expect(page.getByRole('status').filter({ hasText: 'Processed 1 of 1' })).toBeVisible(wait);
   await expect(page.getByRole('button', { name: 'Find effective voter' })).toBeEnabled(wait);
+  if (!whole) await page.getByLabel('Delegation steps per transaction').selectOption('8');
   await press('Count closing weight');
   await expect.poll(() => client.readContract({ address: proposal, abi, functionName: 'results', args: [2] }), wait).toBe(100n);
   if (!whole) {

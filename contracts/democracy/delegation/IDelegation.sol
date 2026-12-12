@@ -13,3 +13,13 @@ interface IDelegation {
 
     function delegatedToAt(address who, uint256 atBlock) external view returns (address);
 }
+
+/// @notice Optional extension for composing a chain of defaults without changing IDelegation.
+interface IDefaultChain {
+    /// @return next The same single link as delegatedToAt.
+    /// @return atTail True if a child can append a default here, including zero for an empty chain.
+    function delegationStepAt(address who, uint256 atBlock) external view returns (address next, bool atTail);
+
+    /// @notice Whether a topic on this path named the account as its default at the snapshot.
+    function isDefaultAt(address who, uint256 atBlock) external view returns (bool);
+}

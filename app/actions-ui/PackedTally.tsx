@@ -10,13 +10,15 @@ export function PackedTally({ proposal, voting, verified, enrollment, proofEnabl
 }) {
   const { account, client, currentBlock, transact } = useGovernance();
   const [holder, setHolder] = useState('');
+  const [steps, setSteps] = useState('32');
   const [batch, setBatch] = useState('0');
   const task = useAction();
   const contract = { address: proposal, abi: packedAbi };
   const source = () => address(holder.trim() || account || '', 'holder', true);
   async function counted() {
     const who = source();
-    await transact({ ...contract, functionName: 'countHolders', args: [[who]] });
+    if (steps === '32') await transact({ ...contract, functionName: 'countHolders', args: [[who]] });
+    else await transact({ ...contract, functionName: 'countHoldersWithLimit', args: [[who], BigInt(steps)] });
     const done = await client.readContract({ ...contract, functionName: 'counted', args: [who] });
     return done ? 'Closing weight counted.' : 'Delegation progress saved. Continue counting this holder.';
   }
@@ -59,6 +61,9 @@ export function PackedTally({ proposal, voting, verified, enrollment, proofEnabl
     {enrollment && <button type="button" disabled={!voting} onClick={() => void task.run(async () => {
       await transact({ ...contract, functionName: 'enroll', args: [[source()]], blockTag: 'pending' }); return 'Holder enrolled for this track.';
     })}>Enroll holder</button>}
+    {canCount && <label>Delegation steps per transaction<select value={steps} onChange={e => setSteps(e.target.value)}>
+      <option value="32">32 (default)</option><option value="8">8</option><option value="1">1</option>
+    </select></label>}
     <button type="button" disabled={!canCount} onClick={() => void task.run(() => afterClose(counted))}>Count closing weight</button>
     <label>Batch to process<input inputMode="numeric" value={batch} onChange={e => setBatch(e.target.value)} /></label>
     <button type="button" disabled={!canCount} onClick={() => void task.run(() => afterClose(process))}>Process next 64 records</button>

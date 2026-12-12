@@ -22,7 +22,7 @@ A **sub-democracy** is an independent democracy that anyone can spawn. In **Spaw
 
 ## How voting weight follows a delegate
 
-At each track's final voting block, look up the holder's choice on that topic. A nonzero local delegate takes precedence. An unset choice or a reset to zero inherits the parent's choice for **the same holder at the same block**. If the chain reaches address zero, look up zero's delegate on that topic. This is how a child can give otherwise unrepresented holders a default curator. Delegating to yourself makes you your own endpoint.
+At each track's final voting block, look up the holder's choice on that topic. A nonzero local delegate takes precedence. An unset choice or a reset to zero inherits the parent's choice for **the same holder at the same block**. If the chain reaches address zero, follow distinct defaults from the root down to the selected topic. A child's curator follows the inherited defaults. Personal choices still apply at each step. Delegating to yourself makes you your own endpoint.
 
 Count a holder's weight once, at the first account on that path with a recorded ballot. Suppose Alice owns 40 units and delegates to Ben, who delegates to Cara. If only Cara votes, her choice receives Alice's 40 units. If Ben also votes, his choice receives them even if he owns zero units. If Alice votes, her choice takes precedence. A cycle with no voter leaves the weight unrepresented. Changing a delegation later affects subsequent snapshots. [Influence flow](eip-2502.md#influence-flow) · [Historical lookup](../contracts/democracy/delegation/Delegation.sol)
 

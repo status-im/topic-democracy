@@ -123,7 +123,9 @@ contract SubDemocracyTest is GovernanceFixture {
         vm.roll(105);
         vm.prank(address(child));
         local.setDefaultDelegate(address(0));
-        assertEq(local.delegatedToAt(address(0), 104), delegate);
+        assertEq(local.delegatedToAt(address(0), 104), defaultVoter);
+        assertEq(local.delegatedToAt(defaultVoter, 104), delegate);
+        assertEq(local.delegatedTo(defaultVoter), address(0));
         assertEq(local.delegatedTo(address(0)), defaultVoter);
     }
 

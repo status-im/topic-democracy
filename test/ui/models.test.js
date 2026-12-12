@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { encodeAbiParameters, toEventSelector, zeroAddress } from 'viem'
+import { ContractFunctionZeroDataError, encodeAbiParameters, toEventSelector, zeroAddress } from 'viem'
 import DelegationModel from '../../app/models/DelegationModel.js'
 import { fetchAndDispatchAccountsWithBalances } from '../../app/actions/accounts.js'
 import store from '../../app/store/configureStore.js'
@@ -33,9 +33,10 @@ describe('DelegationModel', () => {
     await expect(model.createSubDelegationAsync(alice, bob, alice)).rejects.toThrow(/factory receipt/)
   })
 
-  it('uses the parent getter, resolves the original account, then follows the child until a cycle', async () => {
+  it('uses the parent getter for resets on older deployments, then follows the child until a cycle', async () => {
     const readContract = vi.fn(async ({ abi, address, functionName, args }) => {
       expect(abi.some(entry => entry.name === functionName)).toBe(true)
+      if (functionName === 'supportsInterface') throw new ContractFunctionZeroDataError({ functionName })
       if (functionName === 'parentDelegation') return parent
       if (functionName === 'delegatedToAt') return bob
       if (address === parent && args[0] === alice) return bob
@@ -50,6 +51,16 @@ describe('DelegationModel', () => {
     readContract.mockClear()
     expect(await model.delegationOf(alice, alice)).toEqual([alice])
     expect(readContract).not.toHaveBeenCalled()
+  })
+
+  it('does not substitute a parent link for a failed reset preview on a current deployment', async () => {
+    const readContract = vi.fn(async ({ functionName }) => {
+      if (functionName === 'supportsInterface') return true
+      if (functionName === 'delegatedToAfterReset') throw new ContractFunctionZeroDataError({ functionName })
+      return zeroAddress
+    })
+    const model = new DelegationModel(child, { client: { readContract } })
+    await expect(model.delegationOf(alice, zeroAddress)).rejects.toThrow(ContractFunctionZeroDataError)
   })
 })
 

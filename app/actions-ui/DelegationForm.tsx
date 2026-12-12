@@ -75,6 +75,7 @@ export function DelegationForm({ topic }: TopicProps) {
     </form>
     <form onSubmit={e => { e.preventDefault(); const data = new FormData(e.currentTarget); void task.run(() => lookup(data)); }}>
       <fieldset disabled={task.busy}><legend>Inspect delegation chain</legend>
+        <p>The first account that votes represents the holder. At the zero address, new Topic Democracy contracts try defaults from the root down. Check the trace for this contract’s order.</p>
         <label>Token holder<input name="holder" spellCheck={false} placeholder={account || '0x…'} required={!account} /></label>
         <label>Snapshot block<input name="snapshot" inputMode="numeric" placeholder="Latest block" /></label>
         <button>Trace delegation</button>

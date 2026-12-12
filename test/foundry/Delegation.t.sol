@@ -2,7 +2,7 @@
 pragma solidity 0.9.0;
 
 import {Test} from "forge-std/Test.sol";
-import {IDelegation} from "../../contracts/democracy/delegation/IDelegation.sol";
+import {IDelegation, IDefaultChain} from "../../contracts/democracy/delegation/IDelegation.sol";
 import {Delegation} from "../../contracts/democracy/delegation/Delegation.sol";
 import {DelegationFactory} from "../../contracts/democracy/delegation/DelegationFactory.sol";
 import {GovernanceProxy} from "../../contracts/deploy/GovernanceInstance.sol";
@@ -75,9 +75,53 @@ contract DelegationTest is Test {
     function testDefaultDelegateCanAlsoDelegate() public {
         Delegation child = childOf(root, alice);
         Delegation grandchild = childOf(child, bob);
-        setAndCheckDelegate(grandchild, alice, bob);
+        setAndCheckDelegate(child, alice, carol);
         assertEq(child.delegatedTo(address(0)), alice);
-        assertEq(grandchild.delegatedTo(address(0)), bob);
+        assertEq(grandchild.delegatedTo(address(0)), alice);
+        assertEq(grandchild.delegatedTo(alice), carol);
+        setAndCheckDelegate(grandchild, alice, alice);
+        assertEq(grandchild.delegatedToAfterReset(alice), carol);
+        vm.prank(alice);
+        child.delegate(address(0));
+        assertEq(grandchild.delegatedToAfterReset(alice), bob);
+        vm.prank(alice);
+        grandchild.delegate(address(0));
+        assertEq(grandchild.delegatedTo(alice), bob);
+    }
+
+    function testEmptyAndRepeatedDefaultsDoNotHideLaterDelegates() public {
+        Delegation first = childOf(root, alice);
+        Delegation second = childOf(childOf(first, address(0)), bob);
+        Delegation leaf = childOf(childOf(childOf(second, bob), alice), carol);
+        assertEq(leaf.delegatedTo(dana), address(0));
+        assertEq(leaf.delegatedTo(address(0)), alice);
+        assertEq(leaf.delegatedTo(alice), bob);
+        assertEq(leaf.delegatedTo(bob), carol);
+        assertEq(leaf.delegatedTo(carol), address(0));
+        assertEq(second.delegatedTo(bob), address(0));
+        assertEq(first.delegatedTo(alice), address(0));
+    }
+
+    function testParentWithOnlyIDelegationExposesOneDefault() public {
+        Delegation parent = childOf(root, alice);
+        setAndCheckDelegate(parent, carol, dana);
+        vm.mockCallRevert(address(parent), abi.encodeWithSelector(Delegation.supportsInterface.selector), "");
+        vm.mockCallRevert(address(parent), abi.encodeWithSelector(IDefaultChain.delegationStepAt.selector), "");
+        vm.mockCallRevert(address(parent), abi.encodeWithSelector(IDefaultChain.isDefaultAt.selector), "");
+        Delegation child = childOf(parent, bob);
+        assertEq(child.delegatedTo(carol), dana);
+        assertEq(child.delegatedTo(dana), address(0));
+        assertEq(child.delegatedTo(address(0)), alice);
+        assertEq(child.delegatedTo(alice), bob);
+        assertEq(child.delegatedTo(bob), address(0));
+    }
+
+    function testHistoricalReadFailureCannotSilentlyDropAncestorDefaults() public {
+        Delegation parent = childOf(root, alice);
+        Delegation child = childOf(parent, bob);
+        vm.mockCallRevert(address(parent), abi.encodeCall(IDefaultChain.delegationStepAt, (alice, 100)), "unavailable");
+        vm.expectRevert(bytes("unavailable"));
+        child.delegatedToAt(alice, 100);
     }
 
     function testSnapshotsUseParentOrZeroBeforeFirstLocalCheckpoint() public {
