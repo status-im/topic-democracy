@@ -111,6 +111,17 @@ test('a private track uses the local voter prover, publishes ciphertext, verifie
   const track = getAddress((await open.getAttribute('href'))!.split('/').at(-1)!);
   await open.click();
   await expect(page.getByRole('heading', { name: 'Encrypted ballots' })).toBeVisible(wait);
+  // A disconnected account must not leave its private selection or prover pairing behind.
+  const privateChoice = page.getByLabel('Private choice');
+  const pairing = page.getByLabel('One-use local prover connection');
+  await privateChoice.selectOption('1');
+  await pairing.fill('local-test-pairing');
+  await page.locator('.top-controls .connected').click();
+  await page.getByRole('button', { name: 'Disconnect wallet' }).click();
+  await expect(pairing).toHaveValue('');
+  await expect(privateChoice).toHaveValue('2');
+  await page.getByRole('button', { name: 'Connect wallet', exact: true }).first().click();
+  await expect(page.locator('.top-controls .connected')).toBeVisible(wait);
   assert.equal(await page.getByRole('button', { name: 'Vote approve' }).count(), 0);
   assert.equal(await page.getByText('Portable signed ballots', { exact: true }).count(), 0);
   const read = { address: track, abi: privateAbi };

@@ -6,6 +6,7 @@ import type { privateCommand } from './actions-ui/privateInbox.ts';
 import type { ballot } from '../utils/signedVote.ts';
 import { createManifestStore } from '../storage/manifest.ts';
 import type { Deployment } from './config.ts';
+import { t } from './locale.ts';
 import { GovernanceIndex } from './directory.ts';
 import { DirectoryMetadata } from './metadata.ts';
 import { emptyDirectory, same } from './model.ts';
@@ -19,7 +20,7 @@ interface Governance extends Directory {
   privateBatchImageId?: Hex; privateAdmissionImageId?: Hex; privateTallyImageId?: Hex; privateRelayerUrl?: string;
   client: PublicClient; addresses: Deployment['addresses']; viewWeightImageId?: Hex; tallyImageId?: Hex; chainId: number; currentBlock: bigint; currentBlockHash: Hex;
   storage: ReturnType<typeof createManifestStore>; relayerUrl?: string; wallet?: WalletClient; account?: Address;
-  connect: (id?: string) => Promise<void>; providers: ProviderOption[]; walletError: string;
+  connect: (id?: string) => Promise<void>; disconnect: () => void; providers: ProviderOption[]; walletError: string;
   transact: (call: Write) => Promise<TransactionReceipt>; sign: (data: TypedBallot) => Promise<Hex>;
   deploy: (contract: CreateContract) => Promise<TransactionReceipt>;
   refresh: () => void; loading: boolean; error: string;
@@ -85,47 +86,52 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
     window.dispatchEvent(new Event('eip6963:requestProvider'));
     return () => window.removeEventListener('eip6963:announceProvider', add);
   }, []);
+  // A local disconnect does not revoke browser permissions. Invalidate work
+  // already waiting on simulation, gas estimation or wallet checks as well.
+  const session = useRef(0);
+  const disconnect = () => { ++session.current; setProvider(undefined); setAccount(undefined); setWalletError(''); };
   const connect = async (id?: string) => {
-    const chosen = providers.find(p => p.id === id)?.provider ?? providers[0]?.provider;
+    const chosen = id ? providers.find(p => p.id === id)?.provider : providers[0]?.provider;
     try {
-      if (!chosen) throw new Error('Open the dashboard in a browser with an Ethereum wallet to sign.');
+      if (!chosen) throw new Error(t('Open the dashboard in a browser with an Ethereum wallet to sign.', 'Para assinar, abra o painel em um navegador com uma carteira Ethereum.'));
       await chosen.request({ method: 'eth_requestAccounts' });
       if (Number(await chosen.request({ method: 'eth_chainId' })) !== chain.id) {
         await chosen.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x' + chain.id.toString(16) as Hex }] });
       }
-      if (Number(await chosen.request({ method: 'eth_chainId' })) !== chain.id) throw new Error('Switch your wallet to ' + name + '.');
+      if (Number(await chosen.request({ method: 'eth_chainId' })) !== chain.id) throw new Error(t('Switch your wallet to ', 'Na carteira, selecione a rede ') + name + '.');
       const [address] = await chosen.request({ method: 'eth_accounts' });
-      if (!address) throw new Error('Wallet returned no account.');
+      if (!address) throw new Error(t('Wallet returned no account.', 'A carteira não informou uma conta.'));
+      ++session.current;
       setProvider(chosen); setAccount(getAddress(address)); setWalletError('');
     } catch (e) { setWalletError(errorMessage(e)); throw e; }
   };
   useEffect(() => {
     if (!provider) return;
-    let generation = 0;
     const update = async () => {
-      const id = ++generation;
+      const id = ++session.current;
       setAccount(undefined);
       try {
         const [addresses, chainHex] = await Promise.all([provider.request({ method: 'eth_accounts' }), provider.request({ method: 'eth_chainId' })]);
-        if (id !== generation) return;
-        if (Number(chainHex) !== chain.id) { setWalletError('Switch your wallet to ' + name + '.'); return; }
+        if (id !== session.current) return;
+        if (Number(chainHex) !== chain.id) { setWalletError(t('Switch your wallet to ', 'Na carteira, selecione a rede ') + name + '.'); return; }
         setAccount(addresses[0] ? getAddress(addresses[0]) : undefined); setWalletError('');
-      } catch (e) { if (id === generation) setWalletError(errorMessage(e)); }
+      } catch (e) { if (id === session.current) setWalletError(errorMessage(e)); }
     };
-    const disconnect = () => { ++generation; setAccount(undefined); setWalletError('Wallet disconnected.'); };
+    const disconnect = () => { ++session.current; setAccount(undefined); setWalletError(t('Wallet disconnected.', 'Carteira desconectada.')); };
     provider.on('accountsChanged', update); provider.on('chainChanged', update); provider.on('disconnect', disconnect);
     void update();
-    return () => { ++generation; provider.removeListener('accountsChanged', update); provider.removeListener('chainChanged', update); provider.removeListener('disconnect', disconnect); };
+    return () => { ++session.current; provider.removeListener('accountsChanged', update); provider.removeListener('chainChanged', update); provider.removeListener('disconnect', disconnect); };
   }, [provider, chain, name]);
   const wallet: WalletClient | undefined = useMemo(() => provider && account ? createWalletClient({ chain, transport: custom(provider) }) : undefined, [provider, account, chain]);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const signingSession = session.current;
   async function checkedWallet() {
-    if (error) throw new Error('Refresh the chain connection before signing.');
-    if (!wallet || !account) throw new Error('Connect a wallet before signing.');
+    if (error) throw new Error(t('Refresh the chain connection before signing.', 'Atualize a conexão com a rede antes de assinar.'));
+    if (!wallet || !account) throw new Error(t('Connect a wallet before signing.', 'Conecte a carteira antes de assinar.'));
     const [id, accounts, canonical] = await Promise.all([wallet.getChainId(), wallet.getAddresses(), client.getBlock({ blockNumber: currentBlock })]);
-    if (!alive.current || id !== chain.id || !accounts[0] || !same(accounts[0], account)) throw new Error('Wallet account or network changed. Review the action again.');
-    if (canonical.hash !== currentBlockHash) { refresh(); throw new Error('The chain reorganized. Review the updated action before signing.'); }
+    if (!alive.current || session.current !== signingSession || id !== chain.id || !accounts[0] || !same(accounts[0], account)) throw new Error(t('Wallet account or network changed. Review the action again.', 'A conta ou a rede mudou. Revise a ação novamente.'));
+    if (canonical.hash !== currentBlockHash) { refresh(); throw new Error(t('The chain reorganized. Review the updated action before signing.', 'A rede foi reorganizada. Revise a ação atualizada antes de assinar.')); }
     return { wallet, account };
   }
   const confirm = async (hash: Hex) => {
@@ -154,6 +160,6 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
   };
   return <Context.Provider value={{ ...directory, client, storage, chainId: chain.id, currentBlock, currentBlockHash, addresses: config.addresses,
     privateBatchImageId: config.privateBatchImageId, privateAdmissionImageId: config.privateAdmissionImageId, privateTallyImageId: config.privateTallyImageId, privateRelayerUrl: config.privateRelayerUrl,
-    viewWeightImageId: config.viewWeightImageId, tallyImageId: config.tallyImageId, relayerUrl: config.relayerUrl, account, wallet, connect,
+    viewWeightImageId: config.viewWeightImageId, tallyImageId: config.tallyImageId, relayerUrl: config.relayerUrl, account, wallet, connect, disconnect,
     providers, walletError, transact, deploy, sign, refresh, loading, error }}>{children}</Context.Provider>;
 }

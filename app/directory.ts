@@ -1,6 +1,6 @@
 import { decodeFunctionData, encodePacked, keccak256, parseAbi, parseAbiItem, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex, PublicClient } from 'viem';
-import { factory } from './actions-ui/contracts.ts';
+import { factory, track } from './actions-ui/contracts.ts';
 import { createManifestStore } from '../storage/manifest.ts';
 import type { JsonValue, Manifest } from '../storage/manifest.ts';
 import type { Deployment } from './config.ts';
@@ -107,9 +107,25 @@ export class GovernanceIndex {
       return { ...key, title: key.id === zeroHash ? 'Root topic' : 'Topic ' + shorten(key.id), parent: info.parent, approveDelegation: info.approveDelegation, vetoDelegation: info.vetoDelegation,
         stake: info.stakeValue, quorum: info.quorum, startDelay: info.startBlockDelay, votingDelay: info.votingBlockDelay, tabulationDelay: info.tabulationBlockDelay, proposalFactory: info.proposalFactory };
     });
-    await batched(proposals.filter(p => p.settled === undefined && !p.action), async p => {
-      const [destination, data] = await client.readContract({ address: p.democracy, abi: views, functionName: 'proposalAction', args: [p.approval], blockNumber: head });
-      p.action = { destination, data };
+    await batched(proposals.filter(p => p.settled === undefined && (!p.action || !p.schedule)), async p => {
+      if (!p.action) {
+        const [destination, data] = await client.readContract({ address: p.democracy, abi: views, functionName: 'proposalAction', args: [p.approval], blockNumber: head });
+        p.action = { destination, data };
+      }
+      if (p.schedule) return;
+      // Track dates are fixed on creation. Keep them with the canonical
+      // proposal, so browsing does not poll every ballot on every block.
+      const period = async (address: Address) => {
+        const query = { address, abi: track, blockNumber: head };
+        const [start, end, last] = await Promise.all([
+          client.readContract({ ...query, functionName: 'blockStart' }),
+          client.readContract({ ...query, functionName: 'voteBlockEnd' }),
+          client.readContract({ ...query, functionName: 'tabulationBlockEnd' }),
+        ]);
+        return { start, end, last };
+      };
+      const dates = await Promise.all([period(p.approval), period(p.veto)]).catch(() => undefined);
+      if (dates) p.schedule = { approval: dates[0], veto: dates[1] };
     });
     if ((await client.getBlock({ blockNumber: head })).hash !== block.hash) throw new Error('Chain reorganized during sync. Refresh to retry.');
     this.checkpoint = { number: head, hash: block.hash }; this.democracies = democracies; this.keys = keys; this.proposals = proposals;

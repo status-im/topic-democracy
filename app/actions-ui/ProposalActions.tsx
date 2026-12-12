@@ -1,6 +1,11 @@
+import { t } from '../locale.ts';
+import { Check, CheckCircle2, Info, X } from 'lucide-react';
+import './voting.css';
 import { useEffect, useState } from 'react';
 import type { Address } from 'viem';
 import { useGovernance } from '../governance.tsx';
+import { same } from '../model.ts';
+import { useDelegations } from './useDelegations.ts';
 import type { DemocracyItem, ProposalItem } from '../model.ts';
 import { address, useAction, WalletPrompt } from './common.tsx';
 import { governance, track, unsupportedRead } from './contracts.ts';
@@ -20,18 +25,56 @@ export function ProposalActions(props: ActionProps) {
   const veto = useTrackState(props.proposal.veto);
   const selected = role === 'approval' ? approval : veto;
   const other = role === 'approval' ? veto : approval;
-  return <section className="action-panel"><h2>Proposal tracks</h2>
-    <div className="track-comparison"><TrackSummary name="Approval" address={props.proposal.approval} {...approval}/>
-      <TrackSummary name="Veto" address={props.proposal.veto} {...veto}/></div>
-    <h2>Participate</h2>
-    <label>Ballot track<select value={role} onChange={e => setRole(e.target.value === 'approval' ? 'approval' : 'veto')}>
-      <option value="approval">Approval</option><option value="veto">Veto</option>
-    </select></label>
-    {role === 'veto' && <p>An approval on this track supports vetoing the proposal.</p>}
-    <TrackActions key={props.proposal[role]} {...props} selected={props.proposal[role]} window={selected.state} otherResult={other.state?.result} />
+  const { currentBlock, topics } = useGovernance();
+  const topic = topics.find(item => same(item.democracy, props.democracy.address) && same(item.id, props.proposal.topic));
+  const { choices } = useDelegations(topic && props.proposal.settled === undefined ? [topic] : []);
+  const approvalLabel = t('Approval', 'Aprovação');
+  const settled = props.proposal.settled;
+  return <section className="action-panel voting">
+    {settled !== undefined && <Settlement outcome={settled}/>}
+    <div className="voting-header">
+      <h2>{t('Proposal tracks', 'Votações da proposta')}</h2>
+      <span>{t('Block', 'Bloco')} #{String(currentBlock)}</span>
+    </div>
+    <button className="jump-to-ballot primary" type="button" onClick={() => {
+      const actions = document.getElementById('ballot-actions');
+      actions?.focus({ preventScroll: true });
+      actions?.scrollIntoView({ block: 'start' });
+    }}>{settled !== undefined ? t('Review ballots', 'Consultar cédulas') :
+      role === 'approval' ? t('Approval actions', 'Ações de aprovação') : t('Veto actions', 'Ações de veto')}</button>
+    <div className="tracks track-comparison">
+      <TrackSummary choices={choices} name={approvalLabel} address={props.proposal.approval} {...approval}
+        selected={role === 'approval'} onSelect={() => setRole('approval')}/>
+      <TrackSummary choices={choices} name="Veto" address={props.proposal.veto} {...veto} veto
+        selected={role === 'veto'} onSelect={() => setRole('veto')}/>
+    </div>
+    <div className="voting-header" id="ballot-actions" tabIndex={-1}>
+      <h2>{settled !== undefined ? t('Ballot records', 'Registro dos votos')
+        : selected.state && currentBlock >= selected.state.end ? t('Tabulation and outcome', 'Apuração e resultado')
+        : t('Participate', 'Participar')} · {role === 'approval' ? approvalLabel : 'Veto'}</h2>
+      <label>{t('Ballot track', 'Etapa da votação')}
+        <select value={role} onChange={e => setRole(e.target.value === 'approval' ? 'approval' : 'veto')}>
+          <option value="approval">{approvalLabel}</option><option value="veto">Veto</option>
+        </select>
+      </label>
+    </div>
+    {role === 'veto' && settled === undefined && <p className="veto-hint"><Info size={16}/>{t('An approval on this track supports vetoing the proposal.', 'Votar a favor nesta etapa significa vetar a proposta.')}</p>}
+    {!selected.error && <TrackActions key={props.proposal[role]} {...props} selected={props.proposal[role]} window={selected.state} otherResult={other.state?.result} />}
     {props.proposal.settled === undefined && (approval.state?.result === 0 || veto.state?.result === 0) &&
       <UnfinishedRecovery key={'recovery-' + props.proposal.approval} {...props} />}
   </section>;
+}
+
+function Settlement({ outcome }: { outcome: number }) {
+  const descriptions = [
+    t('Both tracks are final. The proposed action executed successfully.', 'Votações finalizadas. A ação proposta foi executada com sucesso.'),
+    t('Approval failed. The proposed action was not executed.', 'A proposta foi rejeitada. A ação não foi executada.'),
+    t('The veto passed and blocked execution.', 'O veto foi aprovado e impediu a execução.'),
+    t('Permission was revoked before execution.', 'A permissão foi revogada antes da execução.'),
+    t('The proposal was cancelled before counting finished.', 'A proposta foi cancelada antes do fim da apuração.'),
+  ];
+  const Icon = outcome === 0 ? CheckCircle2 : Info;
+  return <div className={outcome === 0 ? 'vote-success' : 'vote-info'}><Icon size={19}/>{descriptions[outcome]}</div>;
 }
 
 function UnfinishedRecovery({ democracy, proposal, verified }: ActionProps) {
@@ -46,17 +89,17 @@ function UnfinishedRecovery({ democracy, proposal, verified }: ActionProps) {
       .then(value => { if (active) setEarliest(value ?? 0n); }, () => { if (active) setEarliest('unavailable'); });
     return () => { active = false; };
   }, [client, democracy.address, proposal.approval, currentBlock, currentBlockHash, attempt]);
-  if (earliest === 'unavailable') return <fieldset><legend>Unfinished tally</legend>
-    <p role="status">The cancellation deadline could not be read.</p>
-    <button type="button" onClick={() => retry(n => n + 1)}>Retry cancellation lookup</button>
+  if (earliest === 'unavailable') return <fieldset className="recovery"><legend>{t('Unfinished tally', 'Cancelamento por atraso')}</legend>
+    <p role="status">{t('The cancellation deadline could not be read.', 'Não foi possível consultar o prazo de cancelamento.')}</p>
+    <button type="button" onClick={() => retry(n => n + 1)}>{t('Retry cancellation lookup', 'Consultar prazo novamente')}</button>
   </fieldset>;
   if (!earliest) return null;
-  return <fieldset><legend>Unfinished tally</legend>
-    <p>From block {String(earliest)}, anyone can cancel the proposal if either track is unfinished. Cancellation refunds the original bond to the proposer.</p>
+  return <fieldset className="recovery"><legend>{t('Unfinished tally', 'Cancelamento por atraso')}</legend>
+    <p>{t(`From block ${earliest}, anyone can cancel the proposal if either track is unfinished. Cancellation refunds the original bond to the proposer.`, `A partir do bloco ${earliest}, qualquer pessoa pode cancelar a proposta se uma das apurações estiver incompleta. O cancelamento devolve a garantia ao proponente.`)}</p>
     <button type="button" disabled={!verified || !account || task.busy || currentBlock + 1n < earliest} onClick={() => void task.run(async () => {
       await transact({ address: democracy.address, abi: governance, functionName: 'cancelUnfinishedProposal', args: [proposal.approval], blockTag: 'pending' });
-      return 'Proposal cancelled.';
-    })}>Cancel unfinished proposal</button>{task.notice}
+      return t('Proposal cancelled.', 'Proposta cancelada.');
+    })}>{t('Cancel unfinished proposal', 'Cancelar proposta com apuração pendente')}</button>{task.notice}
   </fieldset>;
 }
 function TrackActions({ democracy, proposal, verified, selected, window, otherResult }: ActionProps & { selected: Address; window?: TrackState; otherResult?: number }) {
@@ -64,13 +107,18 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
   const [holder, setHolder] = useState('');
   const packed = window?.enrollment === undefined ? undefined : { enrollmentRequired: window.enrollment, proofEnabled: !!window.proofEnabled };
   const task = useAction();
+  const [noticeArea, setNoticeArea] = useState<'vote' | 'tally' | 'outcome'>('vote');
+  function act(area: typeof noticeArea, action: () => Promise<string | void>) {
+    setNoticeArea(area);
+    void task.run(action);
+  }
   const nextBlock = currentBlock + 1n;
   const voting = !!window && acceptsVoteAt(window, nextBlock);
   const tabulating = !!window && nextBlock > window.end && nextBlock <= window.last;
   const locked = !verified || proposal.settled !== undefined || !account || task.busy;
   const canProve = !!window && window.result === 0 && currentBlock > window.end && (!!packed || tabulating);
   async function send(functionName: string, args: readonly unknown[], message: string) {
-    if (!verified || proposal.settled !== undefined) throw Error('Verified pending proposal required.');
+    if (!verified || proposal.settled !== undefined) throw Error(t('Verified pending proposal required.', 'É necessário verificar a proposta pendente.'));
     await transact({ address: selected, abi: track, functionName, args, blockTag: 'pending' });
     return message;
   }
@@ -79,51 +127,80 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
   async function resolve() {
     const who = source();
     const voted = await client.readContract({ address: selected, abi: track, functionName: 'voteMap', args: [who] });
-    if (voted !== 0) return `Voting address ${who} recorded its own ballot.`;
+    if (voted !== 0) return t(`Voting address ${who} recorded its own ballot.`, `A conta ${who} registrou o próprio voto.`);
     const voter = await client.readContract({ address: selected, abi: track, functionName: 'delegateOf', args: [who] });
-    return `Effective voter at snapshot block ${window?.end} is ${voter}.`;
+    return t(`Effective voter at snapshot block ${window?.end} is ${voter}.`, `Quem votou no bloco de referência ${window?.end} foi ${voter}.`);
   }
   async function settle() {
-    if (!verified || proposal.settled !== undefined) throw Error('Verified pending proposal required.');
+    if (!verified || proposal.settled !== undefined) throw Error(t('Verified pending proposal required.', 'É necessário verificar a proposta pendente.'));
     await transact({ address: democracy.address, abi: governance, functionName: 'executeProposal', args: [proposal.approval] });
-    return 'Proposal settled.';
+    return t('Proposal settled.', 'Proposta concluída.');
   }
-  if (!window) return <p role="status">Reading the track’s ballot policy…</p>;
-  return <><WalletPrompt />
-    {!verified && <p>Signing requires verified proposal metadata and matching on-chain calldata.</p>}
-    {window.privateImage && window.privateTrack ? <PrivateBallots state={window} data={window.privateTrack} admissionImageId={window.privateImage} verified={verified} settled={proposal.settled !== undefined} /> : <>
-    <div className="button-row">
-      <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [2], 'Approval vote recorded.'))}>Vote approve</button>
-      <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [1], 'Rejection vote recorded.'))}>Vote reject</button>
+  if (!window) return <p role="status">{t('Reading the track’s ballot policy…', 'Consultando as regras da votação…')}</p>;
+  const done = proposal.settled !== undefined;
+  const holderRequired = window.enrollment && !done && voting;
+  const ready = !!window.result && !!otherResult;
+  const finalizeHint = !window.result && currentBlock <= window.last
+    ? t(`Finalization starts at block ${window.last + 1n} after tabulation.`, `Finalize após a apuração, a partir do bloco ${window.last + 1n}.`)
+    : !window.result && !completeTally(window)
+      ? t('Finish counting and provide the required proofs first.', 'Termine a apuração e registre as provas necessárias antes de finalizar.')
+      : window.result && !otherResult
+        ? t('Finalize the other track to settle the proposal.', 'Finalize a outra votação para concluir a proposta.')
+        : undefined;
+  return <>{!account && !done && <div className="vote-info"><Info size={18}/>
+    {t('Connect a wallet to sign or send transactions.', 'Conecte uma carteira para assinar ou enviar transações.')}<WalletPrompt/></div>}
+    {!verified && <p>{t('Signing requires verified proposal metadata and matching on-chain calldata.', 'Para assinar, verifique os dados da proposta e a correspondência da chamada na rede.')}</p>}
+    {window.privateImage && window.privateTrack ? <PrivateBallots key={account ?? 'reader'} state={window} data={window.privateTrack} admissionImageId={window.privateImage} verified={verified} settled={proposal.settled !== undefined} /> : <>
+    <div className="ballot-grid">
+      <div className="direct-vote">
+        <h3>{t('Vote directly on-chain', 'Voto direto na rede')}</h3>
+        <p>{done ? t('This proposal has closed.', 'Esta proposta foi encerrada.')
+          : voting ? t('Confirm the vote and the network fee in your wallet.', 'Confirme o voto e a taxa de rede na sua carteira.')
+          : nextBlock < window.start ? t(`Voting opens at block ${window.start}.`, `A votação começa no bloco ${window.start}.`)
+          : t(`Voting closed at block ${window.end}.`, `A votação encerrou no bloco ${window.end}.`)}</p>
+        {holderRequired && <p className="vote-info">{t('To count your own balance, enroll the holder under Portable signed ballots before voting closes.', 'Para contar seu saldo, inscreva o titular em Cédulas assinadas e lotes antes de encerrar a votação.')}</p>}
+        <div className="button-row">
+          <button type="button" className="vote-yes" disabled={locked || !voting} onClick={() => act('vote', () => send('voteDirect', [2], t('Approval vote recorded.', 'Voto a favor registrado.')))}><Check size={16} aria-hidden="true"/>{t('Vote approve', 'Votar a favor')}</button>
+          <button type="button" className="vote-no" disabled={locked || !voting} onClick={() => act('vote', () => send('voteDirect', [1], t('Rejection vote recorded.', 'Voto contra registrado.')))}><X size={16} aria-hidden="true"/>{t('Vote reject', 'Votar contra')}</button>
+        </div>
+        {noticeArea === 'vote' && task.notice}
+      </div>
+      <BallotExchange proposal={selected} voting={voting} tabulating={tabulating} verified={verified && proposal.settled === undefined}
+        mode={packed} canCount={!!window && currentBlock > window.end && window.result === 0 && !window.progress?.proven} />
     </div>
-    <BallotExchange proposal={selected} voting={voting} tabulating={tabulating} verified={verified && proposal.settled === undefined}
-      mode={packed} canCount={!!window && currentBlock > window.end && window.result === 0 && !window.progress?.proven} />
-    <fieldset><legend>Tabulation</legend>
-      <label>Voter or token holder<input value={holder} placeholder={account || '0x…'} onChange={e => setHolder(e.target.value)} /></label>
+    <fieldset className="tabulation-panel"><legend>{t('Tabulation', 'Apuração')}</legend>
+      <label>{t('Voter or token holder', 'Eleitor ou titular do token')}<input value={holder} placeholder={account || '0x…'} onChange={e => setHolder(e.target.value)} /></label>
       {(nativeETH || window?.asset) && window && <>
-        <p>Pin the balance snapshot within 256 blocks of closing, or submit its first proof during that window.</p>
-        <button type="button" disabled={locked || !canProve} onClick={() => void task.run(() => pinWeightBlock(client, transact, window.token, window.end))}>Pin balance snapshot</button>
+        <p>{t('Pin the balance snapshot within 256 blocks of closing, or submit its first proof during that window.', 'Registre o bloco de referência ou envie a primeira prova de saldo em até 256 blocos após o encerramento.')}</p>
+        <button type="button" disabled={locked || !canProve} onClick={() => act('tally', () => pinWeightBlock(client, transact, window.token, window.end))}>{t('Pin balance snapshot', 'Registrar referência de saldo')}</button>
       </>}
       {nativeETH && window && <>
-        <p>Prove this account’s closing ETH balance before tabulating its vote or delegation. The first proof for a block also registers its header.</p>
-        <button type="button" disabled={locked || !canProve} onClick={() => void task.run(() => proveNativeBalance(client, transact, window.token, window.end, source()))}>Prove ETH balance</button>
+        <p>{t('Prove this account’s closing ETH balance before tabulating its vote or delegation. The first proof for a block also registers its header.', 'Comprove o saldo de ETH desta conta no encerramento antes de apurar o voto ou a delegação. A primeira prova de cada bloco registra também o cabeçalho.')}</p>
+        <button type="button" disabled={locked || !canProve} onClick={() => act('tally', () => proveNativeBalance(client, transact, window.token, window.end, source()))}>{t('Prove ETH balance', 'Comprovar saldo de ETH')}</button>
       </>}
       {window?.view && <ViewWeightReceipt adapter={window.token} policy={window.view} close={window.end}
         allowBalance={!locked && canProve} allowSupply={!locked && currentBlock > window.end && window.result === 0} requireSupply={needsSupply(window)} selectHolder={setHolder} />}
       {window?.asset && !window.view && <>
-        <p>Use a closing-block proof to count the holder’s ERC-20 balance.{needsSupply(window) && ' This track also requires the token’s closing supply.'}</p>
-        <button type="button" disabled={locked || !canProve} onClick={() => void task.run(() => proveERC20Weight(client, transact, window.token, window.end, source()))}>Prove ERC-20 balance</button>
-        {needsSupply(window) && <button type="button" disabled={locked || currentBlock <= window.end || window.result !== 0} onClick={() => void task.run(() => proveERC20Weight(client, transact, window.token, window.end))}>Prove ERC-20 supply</button>}
+        <p>{t('Use a closing-block proof to count the holder’s ERC-20 balance.', 'Comprove o saldo ERC-20 do titular no bloco de encerramento para contabilizar o peso.')}{needsSupply(window) && t(' This track also requires the token’s closing supply.', ' Esta votação também exige a oferta total no encerramento.')}</p>
+        <button type="button" disabled={locked || !canProve} onClick={() => act('tally', () => proveERC20Weight(client, transact, window.token, window.end, source()))}>{t('Prove ERC-20 balance', 'Comprovar saldo ERC-20')}</button>
+        {needsSupply(window) && <button type="button" disabled={locked || currentBlock <= window.end || window.result !== 0} onClick={() => act('tally', () => proveERC20Weight(client, transact, window.token, window.end))}>{t('Prove ERC-20 supply', 'Comprovar oferta ERC-20')}</button>}
       </>}
       {window && (!window.progress || window.progress.replayed === window.progress.batches) &&
-        <button type="button" disabled={task.busy || currentBlock < window.end} onClick={() => void task.run(resolve)}>Find effective voter</button>}
+        <button type="button" disabled={task.busy || currentBlock < window.end} onClick={() => act('tally', resolve)}>{t('Find effective voter', 'Consultar quem votou')}</button>}
       {!packed && <>
-      <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDirect', [source()], 'Direct vote tabulated.'))}>Tabulate direct vote</button>
-      <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDelegated', [source(), false], 'Delegated weight tabulated.'))}>Tabulate delegated weight</button></>}
+      <button type="button" disabled={locked || !tabulating} onClick={() => act('tally', () => send('tabulateDirect', [source()], t('Direct vote tabulated.', 'Voto direto apurado.')))}>{t('Tabulate direct vote', 'Apurar voto direto')}</button>
+      <button type="button" disabled={locked || !tabulating} onClick={() => act('tally', () => send('tabulateDelegated', [source(), false], t('Delegated weight tabulated.', 'Peso delegado apurado.')))}>{t('Tabulate delegated weight', 'Apurar peso delegado')}</button></>}
+      {noticeArea === 'tally' && task.notice}
     </fieldset></>}
-    <div className="button-row">
-      <button type="button" disabled={locked || !window || window.result !== 0 || currentBlock <= window.last || !completeTally(window)} onClick={() => void task.run(() => send('finalize', [], 'Track finalized.'))}>Finalize track</button>
-      <button type="button" disabled={locked || !window?.result || !otherResult} onClick={() => void task.run(settle)}>Settle proposal</button>
-    </div>{task.notice}
+    {!done && <div className="settlement">
+      <h3>{t('Finalize and settle', 'Finalizar e concluir')}</h3>
+      {finalizeHint && <p>{finalizeHint}</p>}
+      {ready && <p>{t('Both tracks are final. Settling applies the outcome and may execute the proposed action. If execution reverts, you can retry.', 'As duas votações terminaram. Ao concluir, o resultado será aplicado e a ação poderá ser executada. Se a execução reverter, tente novamente.')}</p>}
+      <div className="button-row">
+        <button type="button" className={!ready ? 'primary' : undefined} disabled={locked || window.result !== 0 || currentBlock <= window.last || !completeTally(window)} onClick={() => act('outcome', () => send('finalize', [], t('Track finalized.', 'Votação finalizada.')))}>{t('Finalize track', 'Finalizar votação')}</button>
+        <button type="button" className={ready ? 'primary' : undefined} disabled={locked || !ready} onClick={() => act('outcome', settle)}>{t('Settle proposal', 'Concluir proposta')}</button>
+      </div>
+    </div>}
+    {noticeArea === 'outcome' && task.notice}
   </>;
 }

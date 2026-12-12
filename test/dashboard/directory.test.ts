@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import {
-  createPublicClient, createTestClient, custom, getContract, http, parseAbi, parseEventLogs,
+  createPublicClient, createTestClient, custom, getContract, http, parseAbi, parseEventLogs, toFunctionSelector,
   publicActions, sha256, walletActions, zeroAddress, zeroHash,
 } from 'viem';
 import type { Address, EIP1193RequestFn, Hex } from 'viem';
@@ -46,9 +46,14 @@ test('directory follows canonical logs and verifies metadata independently of wa
   const [account] = await chain.getAddresses();
   const rpc = http(rpcUrl)({}).request;
   const ranges: { from: bigint; to: bigint; succeeded: boolean }[] = [];
+  let interruptDates = false;
   const publicOnly = custom({ request: (async (args: Parameters<EIP1193RequestFn>[0]) => {
     assert.ok(['eth_getBlockByNumber','eth_getLogs','eth_call','eth_getTransactionByHash','eth_getTransactionReceipt'].includes(args.method),
       'Unexpected read-only RPC method ' + args.method);
+    if (interruptDates && args.method === 'eth_call') {
+      const [call] = args.params as [{ data: Hex }];
+      if (call.data.startsWith(toFunctionSelector('blockStart()'))) throw new Error('Temporarily unavailable');
+    }
     if (args.method === 'eth_getLogs') {
       const [filter] = args.params as [{ fromBlock: Hex; toBlock: Hex }];
       const from = BigInt(filter.fromBlock), to = BigInt(filter.toBlock);
@@ -161,7 +166,13 @@ test('directory follows canonical logs and verifies metadata independently of wa
     const hash = await democracy.write.newProposalWithManifest([zeroHash, account, '0x1234', start, digest], { account });
     assert.equal((await chain.waitForTransactionReceipt({ hash })).status, 'success');
   }
+  interruptDates = true;
+  const partial = await index.scan();
+  assert.ok(partial.directory.proposals.every(p => p.action && !p.schedule));
+  interruptDates = false;
+  await chain.mine({ blocks: 1 });
   const latest = await index.scan();
+  assert.ok(latest.directory.proposals.every(p => p.schedule && p.schedule.approval.start < p.schedule.veto.end));
   assert.equal(latest.directory.proposals.length, 7);
   assert.ok(latest.directory.proposals.every(p => !p.verified && p.action?.destination === account));
   const hydrated = await index.hydrate(latest.directory);

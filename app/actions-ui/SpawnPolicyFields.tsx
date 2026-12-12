@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { t } from '../locale.ts';
 import { parseAbi, zeroAddress, zeroHash, type Address, type Hex, type PublicClient } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import { privateAbi } from './privateInbox.ts';
@@ -16,22 +17,22 @@ export async function checkReceiptFactory(client: PublicClient, factory: Address
   const height = blockNumber ?? await client.getBlockNumber({ cacheTime: 0 });
   const query = { address: factory, abi: factoryAbi, blockNumber: height };
   const [base, controller] = await Promise.all([client.readContract({ ...query, functionName: 'base' }), client.readContract({ ...query, functionName: 'controller' })]);
-  if (expectedModel && base.toLowerCase() !== expectedModel.toLowerCase()) throw Error('The factory controller changed its implementation. Prepare a new factory.');
+  if (expectedModel && base.toLowerCase() !== expectedModel.toLowerCase()) throw Error(t('The factory controller changed its implementation. Prepare a new factory.', 'O controlador alterou a implementação. Prepare outra fábrica.'));
   const model = { address: base, abi: modelAbi, blockNumber: height };
   const [source, enrollment, verifier, imageId] = await Promise.all([
     client.readContract({ ...model, functionName: 'pinnedSource' }), client.readContract({ ...model, functionName: 'enrollmentRequired' }),
     client.readContract({ ...model, functionName: 'verifier' }), client.readContract({ ...model, functionName: 'imageId' })
   ]);
   if (enrollment !== settings.enrolled || source.toLowerCase() !== settings.source.toLowerCase() || verifier.toLowerCase() !== settings.verifier.toLowerCase() || imageId !== settings.imageId.toLowerCase()) {
-    throw Error('The deployed factory does not match the selected voting source, electorate, verifier and program.');
+    throw Error(t('The deployed factory does not match the selected voting source, electorate, verifier and program.', 'A fábrica implantada diverge da fonte de voto, eleitorado, verificador ou programa.'));
   }
   if (settings.privatePolicy) {
     const q = { ...model, abi: privateAbi };
     const [admission, coordinator] = await Promise.all([client.readContract({ ...q, functionName: 'admissionImageId' }), client.readContract({ ...q, functionName: 'coordinator' })]);
     if (settings.privatePolicy.batchImageId && settings.privatePolicy.batchImageId.toLowerCase() !== await client.readContract({ ...q,
-      abi: parseAbi(['function batchImageId() view returns(bytes32)']), functionName: 'batchImageId' })) throw Error('Unexpected encrypted batch program.');
+      abi: parseAbi(['function batchImageId() view returns(bytes32)']), functionName: 'batchImageId' })) throw Error(t('Unexpected encrypted batch program.', 'Programa de lotes criptografados inesperado.'));
     if (admission !== settings.privatePolicy.admissionImageId.toLowerCase() || coordinator !== settings.privatePolicy.coordinator) {
-      throw Error('The factory admission program or coordinator differs from the selected private policy.');
+      throw Error(t('The factory admission program or coordinator differs from the selected private policy.', 'O programa de admissão ou o coordenador diverge da política privada escolhida.'));
     }
   }
   return { base, controller };
@@ -46,7 +47,7 @@ function ReceiptFactorySetup({ source, verifier, imageId, enrolled, privatePolic
   const key = [chainId, source, verifier, imageId, enrolled, privatePolicy?.admissionImageId, privatePolicy?.batchImageId, privatePolicy?.coordinator].join('/').toLowerCase();
   const active = candidate?.key === key ? candidate : undefined;
   async function prepare() {
-    if (!source || !confirmed) throw Error('Select and confirm the voting source first.');
+    if (!source || !confirmed) throw Error(t('Select and confirm the voting source first.', 'Selecione e confirme a fonte de voto.'));
     let created = active;
     if (!created) {
       const { default: bytecode } = privatePolicy?.batchImageId ? await import('virtual:batch-private-factory-bytecode') : privatePolicy ? await import('virtual:private-factory-bytecode') : enrolled
@@ -56,28 +57,29 @@ function ReceiptFactorySetup({ source, verifier, imageId, enrolled, privatePolic
         args: [source, enrolled, verifier, privatePolicy.admissionImageId, imageId, privatePolicy.coordinator, privatePolicy.batchImageId] } :
         privatePolicy ? { abi: privateConstructor, bytecode, args: [source, enrolled, verifier, privatePolicy.admissionImageId, imageId, privatePolicy.coordinator] } :
         { abi: factoryAbi, bytecode, args: [source, verifier, imageId] });
-      if (!receipt.contractAddress) throw Error('The transaction receipt has no factory address.');
+      if (!receipt.contractAddress) throw Error(t('The transaction receipt has no factory address.', 'O recibo da transação não informa o endereço da fábrica.'));
       created = { key, factory: receipt.contractAddress, block: receipt.blockNumber };
       setCandidate(created);
     }
     const checked = await checkReceiptFactory(client, created.factory, { source, verifier, imageId, enrolled, privatePolicy }, undefined, created.block);
     setCandidate({ ...created, ...checked });
   }
-  return <fieldset disabled={task.busy}><legend>{privatePolicy ? 'Private proposal factory' : enrolled ? 'Enrolled tally with validity proofs' : 'Complete token electorate'}</legend>
-    <p>Deploy a proposal factory for this voting source. Its controller can select the implementation for future proposals.</p>
+  return <fieldset disabled={task.busy}><legend>{privatePolicy ? t('Private proposal factory', 'Fábrica de propostas privadas') : enrolled ? t('Enrolled tally with validity proofs', 'Apuração de inscritos com provas de validade') : t('Complete token electorate', 'Todos os titulares do token')}</legend>
+    <p>{t('Deploy a proposal factory for this voting source. Its controller can select the implementation for future proposals.', 'Implante uma fábrica de propostas para esta fonte de voto. O controlador pode escolher a implementação das propostas futuras.')}</p>
     {!enrolled && <label><input type="checkbox" name="confirmedConservation" required checked={confirmed}
-      onChange={e => setConfirmedSource(e.target.checked ? source : undefined)} />I reviewed this token and adapter. The sum of all holder balances equals the reported supply at each closing block.</label>}
-    <dl><dt>Voting weight source</dt><dd>{source ?? 'Choose the voting asset first'}</dd>
-      {verifier !== zeroAddress ? <><dt>Receipt verifier</dt><dd>{verifier}</dd><dt>Tally program</dt><dd>{imageId}</dd></> :
-        <><dt>Tally method</dt><dd>On-chain recount</dd></>}
-      {privatePolicy && <><dt>Admission program</dt><dd>{privatePolicy.admissionImageId}</dd></>}
-      <dt>Factory controller</dt><dd>{active?.controller ?? account ?? 'Connect the deploying wallet'}</dd></dl>
+      onChange={e => setConfirmedSource(e.target.checked ? source : undefined)} />{t('I reviewed this token and adapter. The sum of all holder balances equals the reported supply at each closing block.', 'Revisei o token e o adaptador. A soma de todos os saldos é igual à oferta informada em cada bloco de encerramento.')}</label>}
+    {active?.base && <div className="creation-success"><strong>{t('Factory verified on this network', 'Fábrica verificada nesta rede')}</strong></div>}
+    <dl><dt>{t('Voting weight source', 'Fonte de peso de voto')}</dt><dd>{source ?? t('Choose the voting asset first', 'Escolha o ativo de voto')}</dd>
+      {verifier !== zeroAddress ? <><dt>{t('Receipt verifier', 'Verificador de recibos')}</dt><dd>{verifier}</dd><dt>{t('Tally program', 'Programa de apuração')}</dt><dd>{imageId}</dd></> :
+        <><dt>{t('Tally method', 'Método de apuração')}</dt><dd>{t('On-chain recount', 'Recontagem na rede')}</dd></>}
+      {privatePolicy && <><dt>{t('Admission program', 'Programa de admissão')}</dt><dd>{privatePolicy.admissionImageId}</dd></>}
+      <dt>{t('Factory controller', 'Controlador da fábrica')}</dt><dd>{active?.controller ?? account ?? t('Connect the deploying wallet', 'Conecte a carteira que fará a implantação')}</dd></dl>
     <input type="hidden" name="receiptFactory" value={active?.base && confirmed ? active.factory : ''} />
     <input type="hidden" name="receiptModel" value={active?.base ?? ''} />
-    {active && <p>Proposal factory <code>{active.factory}</code></p>}
+    {active && <p>{t('Proposal factory', 'Fábrica de propostas')} <code>{active.factory}</code></p>}
     <WalletPrompt />
     {!active?.base && <button type="button" disabled={!account || !source || !confirmed} onClick={() => void task.run(prepare)}>
-      {active ? 'Verify deployed factory' : privatePolicy ? 'Deploy private factory' : enrolled ? 'Deploy enrolled receipt factory' : 'Deploy complete-electorate factory'}
+      {active ? t('Verify deployed factory', 'Verificar fábrica implantada') : privatePolicy ? t('Deploy private factory', 'Implantar fábrica privada') : enrolled ? t('Deploy enrolled receipt factory', 'Implantar fábrica para inscritos com prova') : t('Deploy complete-electorate factory', 'Implantar fábrica para todo o eleitorado')}
     </button>}
     {task.notice}
   </fieldset>;
@@ -95,30 +97,33 @@ export function SpawnPolicyFields({ separateBond, setSeparateBond, tallyFactory,
   let keyOwner: Address | undefined;
   if (coordinator.trim()) { try { keyOwner = address(coordinator.trim(), 'coordinator'); } catch { /* Show setup once an address is complete. */ } }
   const hasVerifier = addresses.TallyVerifier && tallyImageId;
-  return <fieldset><legend>Proposal settings</legend>
-    <label>Proposal bond asset<select value={separateBond ? 'separate' : 'default'} onChange={e => setSeparateBond(e.target.value === 'separate')}>
-      <option value="default">Use the voting asset for any bond</option>
-      <option value="separate">Use a separate ERC-20</option>
+  return <fieldset className="creation-policy"><legend>{t('Proposal settings', 'Processamento dos votos')}</legend>
+    <div className="creation-columns">
+    <label>{t('Proposal bond asset', 'Ativo de garantia da proposta')}<select value={separateBond ? 'separate' : 'default'} onChange={e => setSeparateBond(e.target.value === 'separate')}>
+      <option value="default">{t('Use the voting asset for any bond', 'Usar o ativo de voto como garantia')}</option>
+      <option value="separate">{t('Use a separate ERC-20', 'Usar outro token ERC-20')}</option>
     </select></label>
-    {separateBond && <label>ERC-20 bond token address<input name="bondAsset" required spellCheck={false} /></label>}
-    <label>Ballot processing<select name="tallyFactory" value={factory} onChange={e => setFactory(e.target.value)}>
-      <option value="">Default proposal factory</option>
-      {tallyFactory && <option value={tallyFactory}>Packed ballots · complete token electorate</option>}
-      {enrolledFactory && <option value={enrolledFactory}>Packed ballots · enrolled electorate with on-chain counting</option>}
-      {addresses.TallyVerifier && tallyImageId && <option value="receipt">Packed ballots · enrolled electorate with validity proofs</option>}
-      {allowComplete && <option value="whole">Packed ballots · complete electorate for this ERC-20</option>}
-      {privateTallyImageId && privateAdmissionImageId && addresses.TallyVerifier && <option value="private">Encrypted ballots · private tally proof</option>}
-      <option value="custom">Choose a proposal factory</option>
+    <label>{t('Ballot processing', 'Processamento das cédulas')}<select name="tallyFactory" value={factory} onChange={e => setFactory(e.target.value)}>
+      <option value="">{t('Default proposal factory', 'Fábrica de propostas padrão')}</option>
+      {tallyFactory && <option value={tallyFactory}>{t('Packed ballots · complete token electorate', 'Cédulas em lote · todos os titulares do token')}</option>}
+      {enrolledFactory && <option value={enrolledFactory}>{t('Packed ballots · enrolled electorate with on-chain counting', 'Cédulas em lote · inscritos com apuração na rede')}</option>}
+      {addresses.TallyVerifier && tallyImageId && <option value="receipt">{t('Packed ballots · enrolled electorate with validity proofs', 'Cédulas em lote · inscritos com provas de validade')}</option>}
+      {allowComplete && <option value="whole">{t('Packed ballots · complete electorate for this ERC-20', 'Cédulas em lote · todos os titulares deste ERC-20')}</option>}
+      {privateTallyImageId && privateAdmissionImageId && addresses.TallyVerifier && <option value="private">{t('Encrypted ballots · private tally proof', 'Cédulas criptografadas · prova de apuração privada')}</option>}
+      <option value="custom">{t('Choose a proposal factory', 'Usar uma fábrica personalizada')}</option>
     </select></label>
+    </div>
+    {factory === 'custom' && <p className="creation-warning">{t('Review the factory implementation and controller before using a custom address.', 'Confira a implementação e o controlador antes de usar uma fábrica personalizada.')}</p>}
+    {separateBond && <label>{t('ERC-20 bond token address', 'Endereço do token ERC-20 de garantia')}<input name="bondAsset" required spellCheck={false} /></label>}
     {factory === 'private' && addresses.TallyVerifier && privateAdmissionImageId && privateTallyImageId && <>
-      <p>The coordinator can read individual choices and must provide a proof after voting closes. Losing the decryption key can lead to cancellation.</p>
-      <label>Private electorate<select name="privateElectorate" value={enrolled ? 'enrolled' : 'whole'} onChange={e => setElectorate(e.target.value)}>
-        <option value="enrolled">Enrolled holders</option>{allowPrivateComplete && <option value="whole">Complete token electorate</option>}</select></label>
-      <label>Key coordinator wallet<input name="keyCoordinator" value={coordinator} onChange={e => setCoordinator(e.target.value)} spellCheck={false} required /></label>
+      <p className="creation-warning">{t('The coordinator can read individual choices and must provide a proof after voting closes. Losing the decryption key can lead to cancellation.', 'O coordenador pode ler os votos individuais e deve apresentar uma prova após o encerramento. A perda da chave de descriptografia pode levar ao cancelamento.')}</p>
+      <label>{t('Private electorate', 'Eleitorado privado')}<select name="privateElectorate" value={enrolled ? 'enrolled' : 'whole'} onChange={e => setElectorate(e.target.value)}>
+        <option value="enrolled">{t('Enrolled holders', 'Titulares inscritos')}</option>{allowPrivateComplete && <option value="whole">{t('Complete token electorate', 'Todos os titulares do token')}</option>}</select></label>
+      <label>{t('Key coordinator wallet', 'Carteira do coordenador de chaves')}<input name="keyCoordinator" value={coordinator} onChange={e => setCoordinator(e.target.value)} spellCheck={false} required /></label>
       {keyOwner && <ReceiptFactorySetup source={source} verifier={addresses.TallyVerifier} imageId={privateTallyImageId} enrolled={enrolled}
         privatePolicy={{ coordinator: keyOwner, batchImageId: privateBatchImageId, admissionImageId: privateAdmissionImageId }} />}
     </>}
-    {factory === 'custom' && <label>Proposal factory address<input name="customTallyFactory" required spellCheck={false} /></label>}
+    {factory === 'custom' && <label>{t('Proposal factory address', 'Endereço da fábrica de propostas')}<input name="customTallyFactory" required spellCheck={false} /></label>}
     {factory === 'receipt' && addresses.TallyVerifier && tallyImageId && <ReceiptFactorySetup source={source} verifier={addresses.TallyVerifier} imageId={tallyImageId} enrolled />}
     {factory === 'whole' && <ReceiptFactorySetup source={source} verifier={hasVerifier ? addresses.TallyVerifier! : zeroAddress} imageId={hasVerifier ? tallyImageId : zeroHash} enrolled={false} />}
   </fieldset>;
@@ -127,9 +132,9 @@ export function SpawnPolicyFields({ separateBond, setSeparateBond, tallyFactory,
 export function readSpawnPolicy(data: FormData) {
   const bond = field(data, 'bondAsset');
   const factory = field(data, 'tallyFactory');
-  if (factory === 'receipt' && !field(data, 'receiptFactory')) throw Error('Prepare the enrolled receipt factory before reviewing the democracy.');
-  if (factory === 'whole' && (!field(data, 'confirmedConservation') || !field(data, 'receiptFactory'))) throw Error('Confirm the token accounting and prepare its complete-electorate factory.');
-  if (factory === 'private' && !field(data, 'receiptFactory')) throw Error('Enter a coordinator and deploy the private factory before reviewing the democracy.');
+  if (factory === 'receipt' && !field(data, 'receiptFactory')) throw Error(t('Prepare the enrolled receipt factory before reviewing the democracy.', 'Prepare a fábrica para inscritos antes de revisar a democracia.'));
+  if (factory === 'whole' && (!field(data, 'confirmedConservation') || !field(data, 'receiptFactory'))) throw Error(t('Confirm the token accounting and prepare its complete-electorate factory.', 'Confirme a contabilidade do token e prepare a fábrica de todo o eleitorado.'));
+  if (factory === 'private' && !field(data, 'receiptFactory')) throw Error(t('Enter a coordinator and deploy the private factory before reviewing the democracy.', 'Informe o coordenador e implante a fábrica privada antes da revisão.'));
   const prepared = factory === 'receipt' || factory === 'whole' || factory === 'private';
   return {
     bondAsset: bond ? address(bond, 'ERC-20 bond asset') : zeroAddress,

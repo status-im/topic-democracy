@@ -33,6 +33,7 @@ export interface ProposalItem extends RecordMetadata {
   approval: Address;
   veto: Address;
   settled?: number;
+  schedule?: { approval: VotingPeriod; veto: VotingPeriod };
   action?: { destination: Address; data: Hex };
   verified: boolean;
 }
@@ -47,3 +48,16 @@ export function shorten(value: string) {
 }
 export function same(a: string, b: string) { return a.toLowerCase() === b.toLowerCase(); }
 export const outcomes = ['Executed', 'Rejected', 'Vetoed', 'Permission revoked', 'Cancelled with unfinished tally'];
+
+export interface VotingPeriod { start: bigint; end: bigint; last: bigint }
+
+export function proposalPhase(item: ProposalItem, block: bigint) {
+  if (item.settled !== undefined) return 'settled';
+  if (!item.schedule) return 'open';
+  const { approval, veto } = item.schedule;
+  if ([approval, veto].some(p => block >= p.start && block <= p.end)) return 'voting';
+  if (block < approval.start && block < veto.start) return 'scheduled';
+  if (block <= approval.last || block <= veto.last) return 'counting';
+  // The deadlines alone cannot tell us whether execution or proofs are pending.
+  return 'open';
+}

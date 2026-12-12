@@ -4,6 +4,8 @@ import type { Address, Hex } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import type { DemocracyItem, TopicItem } from '../model.ts';
 import type { Manifest, createManifestStore } from '../../storage/manifest.ts';
+import { WalletButton } from '../Wallet.tsx';
+import { t } from '../locale.ts';
 import { governance } from './contracts.ts';
 
 export type TopicProps = { democracy: DemocracyItem; topic: TopicItem };
@@ -12,15 +14,15 @@ export function field(values: FormData, key: string) {
   return String(values.get(key) ?? '').trim();
 }
 export function address(value: string, label: string, allowZero = false): Address {
-  if (!isAddress(value) || (!allowZero && getAddress(value) === zeroAddress)) throw Error(`Enter a valid ${label} address.`);
+  if (!isAddress(value) || (!allowZero && getAddress(value) === zeroAddress)) throw Error(t(`Enter a valid ${label} address.`, `Digite um endereço válido ${label}.`));
   return getAddress(value);
 }
 export function uint(value: string, label: string, min = 0n) {
-  if (!/^\d+$/.test(value) || BigInt(value) < min || BigInt(value) >= 2n ** 256n) throw Error(`Enter a whole number of at least ${min} for ${label}.`);
+  if (!/^\d+$/.test(value) || BigInt(value) < min || BigInt(value) >= 2n ** 256n) throw Error(t(`Enter a whole number of at least ${min} for ${label}.`, `Informe um número inteiro de pelo menos ${min} para ${label}.`));
   return BigInt(value);
 }
 export function hex(value: string, label: string, bytes?: number): Hex {
-  if (!isHex(value) || value.length % 2 || (bytes !== undefined && value.length !== bytes * 2 + 2)) throw Error(`Enter valid ${label} in 0x-prefixed hexadecimal.`);
+  if (!isHex(value) || value.length % 2 || (bytes !== undefined && value.length !== bytes * 2 + 2)) throw Error(t(`Enter valid ${label} in 0x-prefixed hexadecimal.`, `Informe ${label} em formato hexadecimal com o prefixo 0x.`));
   return value;
 }
 export function explain(error: unknown) {
@@ -50,21 +52,19 @@ export function useAction() {
     try { setMessage(await action() || ''); } catch (e) { setError(explain(e)); }
     finally { setBusy(false); }
   }
-  return { busy, run, notice: <>{error && <p role="alert" className="error">{error}</p>}{message && <p role="status">{message}</p>}</> };
+  return { busy, run, notice: <>{busy && <p role="status" className="pending">{t('Processing…', 'Processando…')}</p>}{error && <p role="alert" className="error">{error}</p>}{message && <p role="status">{message}</p>}</> };
 }
 export function WalletPrompt() {
-  const { account, connect } = useGovernance();
-  const task = useAction();
-  if (account) return null;
-  return <div><button type="button" onClick={() => void task.run(connect)} disabled={task.busy}>Connect wallet</button>{task.notice}</div>;
+  const { account } = useGovernance();
+  return account ? null : <WalletButton/>;
 }
 export function MetadataFields({ noun }: { noun: string }) {
   return <>
-    <label>{noun} name<input name="title" required maxLength={160} autoComplete="off" /></label>
-    <label>Description<textarea name="description" rows={3} maxLength={4000} /></label>
-    <details><summary>Use a pinned manifest</summary>
-      <label>IPFS CID<input name="cid" autoComplete="off" spellCheck={false} /></label>
-      <small>Enter the CID of a manifest matching these settings to use an existing publication.</small>
+    <label>{t(noun + ' name', noun === 'Democracy' ? 'Nome da democracia' : 'Nome da proposta')}<input name="title" required maxLength={160} autoComplete="off" /></label>
+    <label>{t('Description', 'Descrição')}<textarea name="description" rows={3} maxLength={4000} /></label>
+    <details><summary>{t('Use a pinned manifest', 'Usar um manifesto publicado')}</summary>
+      <label>{t('IPFS CID', 'CID do IPFS')}<input name="cid" autoComplete="off" spellCheck={false} /></label>
+      <small>{t('Enter the CID of a manifest matching these settings to use an existing publication.', 'Informe o CID de um manifesto já publicado que corresponda aos dados deste formulário.')}</small>
     </details>
   </>;
 }
@@ -87,14 +87,14 @@ export function PeriodFields({ topic, nativeETH = false, proofWeight = false, se
   { topic: TopicItem; nativeETH?: boolean; proofWeight?: boolean; separateBond?: boolean }) {
   const zeroStake = (nativeETH || proofWeight) && !separateBond;
   return <div className="form-grid">
-    <label>Stake in base units<input key={String(zeroStake)} name="stake" defaultValue={zeroStake ? '0' : String(topic.stake)} inputMode="numeric" readOnly={zeroStake} required /></label>
-    <label>Quorum<select key={String(nativeETH)} name="quorum" defaultValue={nativeETH ? 2 : topic.quorum}>
-      {!nativeETH && <><option value="0">Qualified · over 60% of supply</option><option value="1">Absolute · over 50% of supply</option></>}
-      <option value="2">Simple majority</option>
+    <label>{t('Stake in base units', 'Garantia em unidades mínimas')}<input key={String(zeroStake)} name="stake" defaultValue={zeroStake ? '0' : String(topic.stake)} inputMode="numeric" readOnly={zeroStake} required /></label>
+    <label>{t('Quorum', 'Quórum')}<select key={String(nativeETH)} name="quorum" defaultValue={nativeETH ? 2 : topic.quorum}>
+      {!nativeETH && <><option value="0">{t('Qualified · over 60% of supply', 'Qualificada · mais de 60% da oferta')}</option><option value="1">{t('Absolute · over 50% of supply', 'Absoluta · mais de 50% da oferta')}</option></>}
+      <option value="2">{t('Simple majority', 'Maioria simples')}</option>
     </select></label>
-    <label>Start delay (blocks)<input name="startDelay" defaultValue={String(topic.startDelay)} required inputMode="numeric" /></label>
-    <label>Voting period (blocks)<input name="votingDelay" defaultValue={String(topic.votingDelay)} required inputMode="numeric" /></label>
-    <label>Tabulation period (blocks)<input name="tabulationDelay" defaultValue={String(topic.tabulationDelay)} required inputMode="numeric" /></label>
+    <label>{t('Start delay (blocks)', 'Prazo até o início (blocos)')}<input name="startDelay" defaultValue={String(topic.startDelay)} required inputMode="numeric" /></label>
+    <label>{t('Voting period (blocks)', 'Período de votação (blocos)')}<input name="votingDelay" defaultValue={String(topic.votingDelay)} required inputMode="numeric" /></label>
+    <label>{t('Tabulation period (blocks)', 'Período de apuração (blocos)')}<input name="tabulationDelay" defaultValue={String(topic.tabulationDelay)} required inputMode="numeric" /></label>
   </div>;
 }
 export function readPolicy(form: FormData) {
