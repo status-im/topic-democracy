@@ -45,27 +45,27 @@ it('omits parameter controls on a legacy democracy without the getter', async ()
   expect(screen.queryByRole('button', { name: 'Retry parameter lookup' })).toBeNull();
 });
 
-function setup({ final = false, firstWeight = () => 3n, deadline = () => 7300n, hash = toHex, values = parameter.values } = {}) {
-  const optionResult = final ? 2 : 0;
+function setup({ final = false, optionResult = () => final ? 2 : 0, firstWeight = () => 3n,
+  deadline = () => 7300n, hash = toHex, values = parameter.values } = {}) {
   const client = {
     getBlock: async ({ blockNumber }) => ({ hash: hash(blockNumber) }),
-    readContract: async ({ functionName, address, blockNumber }) => {
+    readContract: vi.fn(async ({ functionName, address, blockNumber }) => {
       if (functionName === 'unfinishedCancellationBlock') return deadline(blockNumber);
-      if (functionName === 'result') return optionResult;
+      if (functionName === 'result') return optionResult(address, blockNumber);
       if (functionName === 'results') return address === first ? firstWeight(blockNumber) : 2n;
       throw Error(functionName);
-    }
+    })
   };
   const transact = vi.fn();
   function show(block, account, chainRevision = 1) {
     useGovernance.mockReturnValue({ account, client, transact, currentBlock: block, currentBlockHash: hash(block), chainRevision, addresses: {} });
     useTrackState.mockImplementation(track => ({ state: {
       start: 1n, end: 50n, last: 99n, revealEnd: 99n, token: address, quorum: 2,
-      result: block < 100n ? 0 : track === approval ? 2 : track === veto ? 1 : optionResult
+      result: block < 100n ? 0 : track === approval ? 2 : track === veto ? 1 : optionResult(track, block)
     } }));
     return <ProposalActions {...props} proposal={{ ...props.proposal, parameter: { ...parameter, values } }} />;
   }
-  return { show, transact };
+  return { show, transact, readContract: client.readContract };
 }
 
 const settle = () => screen.getByRole('button', { name: 'Settle proposal' });
@@ -81,19 +81,37 @@ it('distinguishes large amounts in both the tally and the ballot selector', asyn
   });
 });
 
-it('uses finalized option results from a canonical block while a newer lookup is pending', async () => {
+it('keeps settlement available without rereading finalized options on later canonical blocks', async () => {
+  const earlier = Promise.withResolvers();
+  const firstWeight = vi.fn().mockRejectedValue(Error('RPC offline')).mockReturnValueOnce(earlier.promise);
+  const { show, readContract } = setup({ final: true, firstWeight });
+  const { rerender } = render(show(100n, alice));
+  await act(async () => rerender(show(101n, alice)));
+  expect(settle().disabled).toBe(true);
+  await act(async () => earlier.resolve(3n));
+  expect(settle().disabled).toBe(false);
+  await act(async () => rerender(show(102n, alice)));
+  expect(settle().disabled).toBe(false);
+  expect(screen.getByText(/Winning value for option 1/)).toBeTruthy();
+  expect(readContract).toHaveBeenCalledTimes(4);
+});
+
+it('coalesces queued blocks and refreshes only the unfinished option at the newest block', async () => {
   const earlier = Promise.withResolvers(), later = Promise.withResolvers();
   const firstWeight = vi.fn(block => block === 100n ? earlier.promise : later.promise);
-  const { show } = setup({ final: true, firstWeight });
+  const { show, readContract } = setup({ firstWeight,
+    optionResult: (track, block) => track === second ? 1 : block === 100n ? 0 : 2 });
   const { rerender } = render(show(100n, alice));
   await act(async () => rerender(show(101n, alice)));
   await act(async () => rerender(show(102n, alice)));
   expect(settle().disabled).toBe(true);
-  await act(async () => earlier.resolve(3n));
+  await act(async () => earlier.resolve(1n));
   expect(firstWeight.mock.calls).toEqual([[100n], [102n]]);
+  expect(settle().disabled).toBe(true);
+  await act(async () => later.resolve(3n));
   expect(settle().disabled).toBe(false);
   expect(screen.getByText(/Winning value for option 1/)).toBeTruthy();
-  await act(async () => later.resolve(3n));
+  expect(readContract.mock.calls.filter(([call]) => call.address === second)).toHaveLength(2);
 });
 
 it('drops an already displayed winner as soon as the directory detects a reorg', async () => {

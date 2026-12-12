@@ -100,7 +100,7 @@ export function useTrackState(address: Address) {
     return { ...r, observedAt: currentBlock, last, result, approves, rejects, conflicts, total, effective, progress, optimistic };
   }, [address, account, addresses.NativeETHWeight, client]);
   // A single stalled RPC must not block the only opportunity to vote on a one-block veto.
-  return useBlockRead(load, 2);
+  return useBlockRead(load, { maxInFlight: 2 });
 }
 export function TrackSummary({ name, address, state, error, retry }: { name: string; address: Address } & ReturnType<typeof useTrackState>) {
   const { currentBlock } = useGovernance();

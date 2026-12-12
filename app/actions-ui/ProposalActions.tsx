@@ -13,16 +13,19 @@ import { useViewReceipt, ViewWeightReceipt } from './ViewWeightReceipt.tsx';
 import { pinWeightBlock } from './proofSnapshot.ts';
 import { OptimisticTally } from './OptimisticTally.tsx';
 import { expiredClaim, isTallyOpen, Phase } from './optimistic.ts';
-import { parameterWinner } from './parameterResults.ts';
+import { parameterWinner, type OptionResult } from './parameterResults.ts';
 import { parameterLabels } from './parameterValues.ts';
 import { useBlockRead } from './useBlockRead.ts';
 
 type ActionProps = { democracy: DemocracyItem; proposal: ProposalItem; verified: boolean };
 
-// Load just the tally for each option. Only the selected option needs the full track and proof state.
+const allFinal = (options: OptionResult[]) => options.every(option => option.result !== 0);
+
+// Finalized tallies cannot change on the same chain. A new chain revision resets previous.
 function useOptionResults(tracks?: readonly Address[]) {
   const { client } = useGovernance();
-  const load = useCallback((blockNumber: bigint) => Promise.all((tracks ?? []).map(async address => {
+  const load = useCallback((blockNumber: bigint, previous?: OptionResult[]) => Promise.all((tracks ?? []).map(async (address, i) => {
+    if (previous?.[i].result) return previous[i];
     const read = { abi: track, address, blockNumber };
     const [result, approves] = await Promise.all([
       client.readContract({ ...read, functionName: 'result' }),
@@ -30,7 +33,7 @@ function useOptionResults(tracks?: readonly Address[]) {
     ]);
     return { result, approves };
   })), [client, tracks]);
-  const { state: results, error, retry } = useBlockRead(tracks ? load : undefined);
+  const { state: results, error, retry } = useBlockRead(tracks ? load : undefined, { isComplete: allFinal });
   return { results, failed: !!error, retry };
 }
 

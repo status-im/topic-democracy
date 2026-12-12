@@ -5,10 +5,11 @@ import { explain } from './common.tsx';
 
 type Head = { number: bigint; hash: Hex };
 type Reader<T> = (block: bigint, previous?: T) => Promise<T>;
+type ReadOptions<T> = { maxInFlight?: 1 | 2; isComplete?: (state: T) => boolean };
 
 // Coalesce excess blocks into the newest one. A late response must never
 // replace more recent data, including after a retry at the same height.
-export function useBlockRead<T>(read?: Reader<T>, maxInFlight: 1 | 2 = 1) {
+export function useBlockRead<T>(read?: Reader<T>, { maxInFlight = 1, isComplete }: ReadOptions<T> = {}) {
   const { client, currentBlock, currentBlockHash, chainRevision } = useGovernance();
   const [snapshot, setSnapshot] = useState<{ read: Reader<T>; chainRevision: number; state?: T; error?: string }>();
   const [attempt, retry] = useState(0);
@@ -21,6 +22,7 @@ export function useBlockRead<T>(read?: Reader<T>, maxInFlight: 1 | 2 = 1) {
     let queued: Head | undefined;
     let previous: T | undefined;
     const run = async (head: Head) => {
+      if (previous !== undefined && isComplete?.(previous)) return;
       if (inFlight === maxInFlight) { queued = head; return; }
       inFlight++;
       const request = ++started;
@@ -51,11 +53,11 @@ export function useBlockRead<T>(read?: Reader<T>, maxInFlight: 1 | 2 = 1) {
     };
     schedule.current = run;
     return () => { active = false; schedule.current = undefined; };
-  }, [client, read, chainRevision, maxInFlight]);
+  }, [client, read, chainRevision, maxInFlight, isComplete]);
 
   useEffect(() => {
     if (currentBlockHash !== zeroHash) schedule.current?.({ number: currentBlock, hash: currentBlockHash });
-  }, [client, read, chainRevision, currentBlock, currentBlockHash, attempt, maxInFlight]);
+  }, [client, read, chainRevision, currentBlock, currentBlockHash, attempt, maxInFlight, isComplete]);
 
   const current = snapshot && snapshot.read === read && snapshot.chainRevision === chainRevision ? snapshot : undefined;
   return { state: current?.state, error: current?.error, retry: () => retry(n => n + 1) };
