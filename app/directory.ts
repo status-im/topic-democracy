@@ -91,7 +91,7 @@ export class GovernanceIndex {
   private checkpoint?: { number: bigint; hash: Hex };
   private democracies: DemocracyItem[] = [];
   private keys: TopicKey[] = [];
-  private proposals: ProposalItem[] = [];
+  private proposals = new Map<string, ProposalItem>();
   private manifests = new Map<Hex, Manifest>();
   constructor(privateClient: PublicClient, config: Deployment, storage: Store) {
     this.client = privateClient; this.config = config; this.storage = storage;
@@ -112,7 +112,8 @@ export class GovernanceIndex {
     const from = valid ? this.checkpoint!.number + 1n : BigInt(this.config.deploymentBlock);
     const democracies = valid ? this.democracies.slice() : [];
     const keys = valid ? this.keys.slice() : [];
-    const proposals = valid ? this.proposals.map(item => ({ ...item })) : [];
+    // Copy the index and replace changed entries so a failed scan cannot mutate the last snapshot.
+    const byApproval = new Map(valid ? this.proposals : undefined);
     const launches = await chunks(from, head, (fromBlock, toBlock) => client.getLogs({ address: this.config.addresses.DemocracyFactory, event: spawn, strict: true, fromBlock, toBlock }));
     for (const log of launches) {
       const { democracy: address, parent, parentTopic, manifestHash: digest } = log.args;
@@ -138,23 +139,24 @@ export class GovernanceIndex {
         continue;
       }
       const { approval } = log.args;
+      const key = (log.address + '/' + approval).toLowerCase();
       if (log.eventName === 'ProposalCreated') {
         const { topic, veto, manifestHash: digest } = log.args;
-        proposals.push({ democracy: log.address, topic, approval, veto, digest, title: 'Proposal ' + shorten(approval), verified: false });
+        byApproval.set(key, { democracy: log.address, topic, approval, veto, digest, title: 'Proposal ' + shorten(approval), verified: false });
         continue;
       }
-      const item = proposals.find(p => same(p.democracy, log.address) && same(p.approval, approval));
+      const item = byApproval.get(key);
       if (!item) continue;
       if (log.eventName === 'ParameterChoices') {
         const { destination, selector, values, tracks } = log.args;
-        item.action = { destination, data: selector };
-        item.parameter = { values, tracks };
+        byApproval.set(key, { ...item, action: { destination, data: selector }, parameter: { values, tracks } });
       } else if (log.eventName === 'ParameterSelected' && item.parameter) {
-        item.parameter = { ...item.parameter, selected: log.args.value };
+        byApproval.set(key, { ...item, parameter: { ...item.parameter, selected: log.args.value } });
       } else if (log.eventName === 'ProposalSettled') {
-        item.settled = log.args.outcome;
+        byApproval.set(key, { ...item, settled: log.args.outcome });
       }
     }
+    const proposals = [...byApproval.values()];
     const topics: TopicItem[] = await batched(keys, async key => {
       const info = await client.readContract({ address: key.democracy, abi: views, functionName: 'topicInfo', args: [key.id], blockNumber: head });
       return { ...key, title: key.id === zeroHash ? 'Root topic' : 'Topic ' + shorten(key.id), parent: info.parent, approveDelegation: info.approveDelegation, vetoDelegation: info.vetoDelegation,
@@ -165,7 +167,7 @@ export class GovernanceIndex {
       p.action = { destination, data };
     });
     if ((await client.getBlock({ blockNumber: head })).hash !== block.hash) throw new Error('Chain reorganized during sync. Refresh to retry.');
-    this.checkpoint = { number: head, hash: block.hash }; this.democracies = democracies; this.keys = keys; this.proposals = proposals;
+    this.checkpoint = { number: head, hash: block.hash }; this.democracies = democracies; this.keys = keys; this.proposals = byApproval;
     const roots = new Map(topics.filter(t => t.id === zeroHash).map(t => [t.democracy, t]));
     const directory = { democracies: democracies.map(d => ({ ...d, rootTopic: roots.get(d.address) })), topics, proposals };
     return { directory, head, hash: block.hash, continued: valid };
