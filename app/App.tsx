@@ -47,6 +47,7 @@ function Frame({ networks, network, select, parts, walletEnabled, switchLanguage
   walletEnabled?: boolean; block?: bigint; children: ReactNode;
 }) {
   const menu = useRef<HTMLDialogElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const main = useRef<HTMLElement>(null);
   const previousRoute = useRef(parts);
   const page = activeSection(parts);
@@ -83,17 +84,18 @@ function Frame({ networks, network, select, parts, walletEnabled, switchLanguage
     <header className="topbar">
       <div className="bar-inner">
         <Brand/>{nav}
-        <div className="mobile-tools">{localeButton}<button className="icon-button" aria-haspopup="dialog"
+        <div className="mobile-tools">{localeButton}<button className="icon-button" aria-haspopup="dialog" aria-expanded={menuOpen} aria-controls="mobile-menu"
           aria-label={t('Open navigation', 'Abrir menu')} onClick={e => {
             e.currentTarget.focus();
             menu.current?.showModal();
+            setMenuOpen(true);
           }}><Menu/></button></div>
         <div className="top-controls">
           {networkPicker}{blockLabel}{walletEnabled ? <WalletButton/> : <button disabled><Wallet size={15}/>{t('Connect wallet', 'Conectar carteira')}</button>}{localeButton}
         </div>
       </div>
     </header>
-    <dialog ref={menu} className="drawer" aria-label={t('Navigation', 'Navegação')} onClick={e => {
+    <dialog ref={menu} id="mobile-menu" className="drawer" onClose={() => setMenuOpen(false)} aria-label={t('Navigation', 'Navegação')} onClick={e => {
       if (e.target === e.currentTarget && e.clientX > e.currentTarget.getBoundingClientRect().right) close();
     }}>
       <div className="drawer-content">

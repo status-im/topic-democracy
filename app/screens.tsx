@@ -53,7 +53,8 @@ export function Overview() {
         <WalletButton inline/></div>
     </aside>}
     <Heading name={t('Governance overview', 'Visão geral')}
-      description={t('Follow communities, topics and decisions recorded on chain.', 'Acompanhe comunidades, assuntos e decisões registradas em blockchain.')}/>
+      description={t('Each proposal has two votes. Approval authorizes the proposed action. A successful veto blocks it.',
+        'Cada proposta tem duas votações. A aprovação autoriza a ação proposta. Se o veto passar, a ação fica bloqueada.')}/>
     <StatCards data={ready ? ctx : undefined}/>
     {ctx.loading && <Loading/>}
     {ready && <div className="overview-columns">
