@@ -41,17 +41,18 @@ export function useVotingToken(democracy: Address) {
   return { token, error };
 }
 export function useAction(account?: Address) {
+  const { chainRevision } = useGovernance();
   const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<{ account?: Address; error?: string; message?: string }>();
+  const [feedback, setFeedback] = useState<{ account?: Address; chainRevision: number; error?: string; message?: string }>();
   async function run(action: () => Promise<string | void>) {
     if (busy) return;
     setBusy(true); setFeedback(undefined);
-    try { setFeedback({ account, message: await action() || '' }); }
-    catch (e) { setFeedback({ account, error: explain(e) }); }
+    try { setFeedback({ account, chainRevision, message: await action() || '' }); }
+    catch (e) { setFeedback({ account, chainRevision, error: explain(e) }); }
     finally { setBusy(false); }
   }
-  // The wallet can change while the transaction is waiting for a receipt.
-  const { error, message } = feedback && feedback.account === account ? feedback : {};
+  // The wallet or canonical history can change while the receipt is pending.
+  const { error, message } = feedback && feedback.account === account && feedback.chainRevision === chainRevision ? feedback : {};
   return { busy, run, notice: <>{error && <p role="alert" className="error">{error}</p>}{message && <p role="status">{message}</p>}</> };
 }
 export function WalletPrompt() {

@@ -45,27 +45,125 @@ it('omits parameter controls on a legacy democracy without the getter', async ()
   expect(screen.queryByRole('button', { name: 'Retry parameter lookup' })).toBeNull();
 });
 
-function setup() {
+function setup({ final = false, firstWeight = () => 3n, deadline = () => 7300n, hash = toHex } = {}) {
+  const optionResult = final ? 2 : 0;
   const client = {
-    getBlock: async ({ blockNumber }) => ({ hash: toHex(blockNumber) }),
-    readContract: async ({ functionName }) => {
-      if (functionName === 'unfinishedCancellationBlock') return 7300n;
-      if (functionName === 'result') return 0;
-      if (functionName === 'results') return 0n;
+    getBlock: async ({ blockNumber }) => ({ hash: hash(blockNumber) }),
+    readContract: async ({ functionName, address, blockNumber }) => {
+      if (functionName === 'unfinishedCancellationBlock') return deadline(blockNumber);
+      if (functionName === 'result') return optionResult;
+      if (functionName === 'results') return address === first ? firstWeight(blockNumber) : 2n;
       throw Error(functionName);
     }
   };
   const transact = vi.fn();
-  function show(block, account) {
-    useGovernance.mockReturnValue({ account, client, transact, currentBlock: block, currentBlockHash: toHex(block), addresses: {} });
+  function show(block, account, chainRevision = 1) {
+    useGovernance.mockReturnValue({ account, client, transact, currentBlock: block, currentBlockHash: hash(block), chainRevision, addresses: {} });
     useTrackState.mockImplementation(track => ({ state: {
       start: 1n, end: 50n, last: 99n, revealEnd: 99n, token: address, quorum: 2,
-      result: block < 100n ? 0 : track === approval ? 2 : track === veto ? 1 : 0
+      result: block < 100n ? 0 : track === approval ? 2 : track === veto ? 1 : optionResult
     } }));
     return <ProposalActions {...props} />;
   }
   return { show, transact };
 }
+
+const settle = () => screen.getByRole('button', { name: 'Settle proposal' });
+
+it('uses finalized option results from a canonical block while a newer lookup is pending', async () => {
+  const earlier = Promise.withResolvers(), later = Promise.withResolvers();
+  const firstWeight = vi.fn(block => block === 100n ? earlier.promise : later.promise);
+  const { show } = setup({ final: true, firstWeight });
+  const { rerender } = render(show(100n, alice));
+  await act(async () => rerender(show(101n, alice)));
+  await act(async () => rerender(show(102n, alice)));
+  expect(settle().disabled).toBe(true);
+  await act(async () => earlier.resolve(3n));
+  expect(firstWeight.mock.calls).toEqual([[100n], [102n]]);
+  expect(settle().disabled).toBe(false);
+  expect(screen.getByText(/Winning value for option 1/)).toBeTruthy();
+  await act(async () => later.resolve(3n));
+});
+
+it('drops an already displayed winner as soon as the directory detects a reorg', async () => {
+  const replacement = Promise.withResolvers();
+  let fork = 0n;
+  const { show } = setup({ final: true, hash: block => toHex(block + fork), firstWeight: () => fork ? replacement.promise : 3n });
+  const { rerender } = render(show(100n, alice));
+  await screen.findByText(/Winning value for option 1/);
+  fork = 1000n;
+  rerender(show(100n, alice, 2));
+  expect(settle().disabled).toBe(true);
+  expect(screen.queryByText(/Winning value/)).toBeNull();
+  await act(async () => replacement.resolve(1n));
+  expect(screen.getByText(/Winning value for option 2/)).toBeTruthy();
+});
+
+it('discards a delayed winner if its block was replaced before the lookup completed', async () => {
+  const earlier = Promise.withResolvers(), later = Promise.withResolvers();
+  let fork = 0n;
+  const { show } = setup({ final: true, hash: block => toHex(block + fork),
+    firstWeight: block => block === 100n ? earlier.promise : later.promise });
+  const { rerender } = render(show(100n, alice));
+  fork = 1000n;
+  await act(async () => rerender(show(101n, alice)));
+  await act(async () => earlier.resolve(3n));
+  expect(settle().disabled).toBe(true);
+  expect(screen.queryByText(/Winning value/)).toBeNull();
+  await act(async () => later.resolve(1n));
+  expect(screen.getByText(/Winning value for option 2/)).toBeTruthy();
+  expect(settle().disabled).toBe(false);
+});
+
+it('keeps the known cancellation deadline while refreshing an unfinished option', async () => {
+  const earlier = Promise.withResolvers(), later = Promise.withResolvers();
+  const { show } = setup({ deadline: block => block === 7300n ? earlier.promise : later.promise });
+  const cancel = () => screen.getByRole('button', { name: 'Cancel unfinished proposal' });
+  const { rerender } = render(show(7300n, alice));
+  await act(async () => earlier.resolve(7300n));
+  expect(cancel().disabled).toBe(false);
+  await act(async () => rerender(show(7301n, alice)));
+  expect(cancel().disabled).toBe(false);
+  await act(async () => later.resolve(7300n));
+});
+
+it('keeps settlement locked and reports a refusal after switching options', async () => {
+  const { show, transact } = setup({ final: true });
+  const pending = Promise.withResolvers();
+  transact.mockReturnValue(pending.promise);
+  await act(async () => { render(show(100n, alice)); });
+  const choose = value => fireEvent.change(screen.getByLabelText('Ballot track'), { target: { value } });
+  choose('option-0');
+  fireEvent.click(settle());
+  expect(settle().disabled).toBe(true);
+  choose('option-1');
+  fireEvent.click(settle());
+  expect(transact).toHaveBeenCalledTimes(1);
+  expect(transact).toHaveBeenCalledWith(expect.objectContaining({ functionName: 'executeProposal', args: [approval] }));
+  await act(async () => pending.reject(Error('Wallet declined settlement')));
+  expect(screen.getByRole('alert').textContent).toContain('Wallet declined settlement');
+  expect(settle().disabled).toBe(false);
+});
+
+it.each(['before', 'after'])('drops a settlement receipt that arrives %s a chain reorganization', async timing => {
+  const { show, transact } = setup({ final: true });
+  const pending = Promise.withResolvers();
+  transact.mockReturnValue(pending.promise);
+  const { rerender } = render(show(100n, alice));
+  await screen.findByText(/Winning value for option 1/);
+  fireEvent.click(settle());
+  if (timing === 'before') {
+    await act(async () => pending.resolve());
+    expect(screen.getByText('Proposal settled.')).toBeTruthy();
+  }
+  await act(async () => rerender(show(101n, alice, 2)));
+  if (timing === 'after') {
+    expect(settle().disabled).toBe(true);
+    await act(async () => pending.resolve());
+  }
+  expect(screen.queryByText('Proposal settled.')).toBeNull();
+  expect(settle().disabled).toBe(false);
+});
 
 it('keeps a pending cancellation locked across block updates and reports its outcome', async () => {
   const { show, transact } = setup();

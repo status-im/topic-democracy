@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import type { Address, Hex } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import { shorten } from '../model.ts';
@@ -14,35 +14,24 @@ import { ViewWeightReceipt } from './ViewWeightReceipt.tsx';
 import { pinWeightBlock } from './proofSnapshot.ts';
 import { OptimisticTally } from './OptimisticTally.tsx';
 import { expiredClaim, isTallyOpen, Phase } from './optimistic.ts';
-import { parameterWinner, type OptionResult } from './parameterResults.ts';
+import { parameterWinner } from './parameterResults.ts';
+import { useBlockRead } from './useBlockRead.ts';
 
 type ActionProps = { democracy: DemocracyItem; proposal: ProposalItem; verified: boolean };
 
 // Load just the tally for each option. Only the selected option needs the full track and proof state.
 function useOptionResults(tracks?: readonly Address[]) {
-  const { client, currentBlock, currentBlockHash } = useGovernance();
-  const [attempt, retry] = useState(0);
-  const [snapshot, setSnapshot] = useState<{ hash: Hex; results?: OptionResult[] }>();
-  useEffect(() => {
-    if (!tracks) return;
-    let active = true;
-    async function load(address: Address) {
-      const read = { abi: track, address, blockNumber: currentBlock };
-      const [result, approves] = await Promise.all([
-        client.readContract({ ...read, functionName: 'result' }),
-        client.readContract({ ...read, functionName: 'results', args: [2] })
-      ]);
-      return { result, approves };
-    }
-    void Promise.all(tracks.map(load)).then(async results => {
-      const block = await client.getBlock({ blockNumber: currentBlock });
-      if (block.hash !== currentBlockHash) throw Error('Chain reorganized during the option lookup.');
-      if (active) setSnapshot({ hash: currentBlockHash, results });
-    }).catch(() => { if (active) setSnapshot({ hash: currentBlockHash }); });
-    return () => { active = false; };
-  }, [client, currentBlock, currentBlockHash, tracks, attempt]);
-  const current = snapshot?.hash === currentBlockHash ? snapshot : undefined;
-  return { results: current?.results, failed: current && !current.results, retry: () => retry(n => n + 1) };
+  const { client } = useGovernance();
+  const load = useCallback((blockNumber: bigint) => Promise.all((tracks ?? []).map(async address => {
+    const read = { abi: track, address, blockNumber };
+    const [result, approves] = await Promise.all([
+      client.readContract({ ...read, functionName: 'result' }),
+      client.readContract({ ...read, functionName: 'results', args: [2] })
+    ]);
+    return { result, approves };
+  })), [client, tracks]);
+  const { state: results, error, retry } = useBlockRead(tracks ? load : undefined);
+  return { results, failed: !!error, retry };
 }
 
 function optionLabel(index: number, value: Hex) {
@@ -51,10 +40,10 @@ function optionLabel(index: number, value: Hex) {
 }
 
 export function ProposalActions(props: ActionProps) {
-  const { account, client, currentBlock, refresh } = useGovernance();
+  const { account, client, currentBlock, refresh, transact } = useGovernance();
   const [selectedAddress, setSelectedAddress] = useState(props.proposal.approval);
-  // The option snapshot is temporarily unknown at each new block. Keep the wallet request alive across refreshes.
-  const cancellation = useAction(account);
+  // Both operations affect the entire proposal and can outlive the selected track.
+  const settlement = useAction(account);
   // A one-block veto can open or reopen between directory scans. The usual
   // block-number watcher skips decreasing heights after a short reorg.
   useEffect(() => {
@@ -79,6 +68,10 @@ export function ProposalActions(props: ActionProps) {
   const winner = options.results && parameterWinner(options.results);
   const accepted = approval.state?.result === 2 && veto.state?.result === 1;
   const canSettle = settled === undefined && !!approval.state?.result && !!veto.state?.result && (!accepted || !parameter || winner !== undefined);
+  async function settle() {
+    await transact({ address: props.democracy.address, abi: governance, functionName: 'executeProposal', args: [props.proposal.approval] });
+    return 'Proposal settled.';
+  }
   const choices = parameter?.values.map((value, i) => ({
     id: 'option-' + i, label: optionLabel(i, value), address: parameter.tracks[i], value
   })) ?? [];
@@ -110,16 +103,19 @@ export function ProposalActions(props: ActionProps) {
     </select></label>
     {selected.id === 'veto' && <p>An approval on this track supports vetoing the proposal.</p>}
     {'value' in selected ?
-      <OptionTrack key={selected.address} {...props} selected={selected.address} value={selected.value} canSettle={canSettle} /> :
+      <OptionTrack key={selected.address} {...props} selected={selected.address} value={selected.value} /> :
       <div hidden={!selected.state}>
-        <TrackActions key={selected.address} {...props} selected={selected.address} window={selected.state} canSettle={canSettle} />
+        <TrackActions key={selected.address} {...props} selected={selected.address} window={selected.state} />
       </div>}
+    <button type="button" disabled={!props.verified || !account || settlement.busy || !canSettle}
+      onClick={() => void settlement.run(settle)}>Settle proposal</button>
     {settled === undefined && (approval.state?.result === 0 || veto.state?.result === 0 || accepted && options.results?.some(o => o.result === 0)) &&
-      <UnfinishedRecovery {...props} task={cancellation} />}
+      <UnfinishedRecovery {...props} task={settlement} />}
+    {settlement.notice}
   </section>;
 }
 
-type SelectedTrack = ActionProps & { selected: Address; canSettle: boolean };
+type SelectedTrack = ActionProps & { selected: Address };
 function OptionTrack({ value, ...props }: SelectedTrack & { value: Hex }) {
   const option = useTrackState(props.selected);
   return <>
@@ -130,19 +126,14 @@ function OptionTrack({ value, ...props }: SelectedTrack & { value: Hex }) {
 }
 
 function UnfinishedRecovery({ democracy, proposal, verified, task }: ActionProps & { task: ReturnType<typeof useAction> }) {
-  const { account, client, currentBlock, currentBlockHash, transact } = useGovernance();
-  const [earliest, setEarliest] = useState<bigint | 'unavailable'>();
-  const [attempt, retry] = useState(0);
-  useEffect(() => {
-    let active = true;
-    client.readContract({ address: democracy.address, abi: governance, functionName: 'unfinishedCancellationBlock', args: [proposal.approval], blockNumber: currentBlock })
-      .catch(unsupportedRead)
-      .then(value => { if (active) setEarliest(value ?? 0n); }, () => { if (active) setEarliest('unavailable'); });
-    return () => { active = false; };
-  }, [client, democracy.address, proposal.approval, currentBlock, currentBlockHash, attempt]);
-  if (earliest === 'unavailable') return <fieldset><legend>Unfinished tally</legend>
+  const { account, client, currentBlock, transact } = useGovernance();
+  const load = useCallback((blockNumber: bigint) => client.readContract({ address: democracy.address, abi: governance,
+    functionName: 'unfinishedCancellationBlock', args: [proposal.approval], blockNumber }).catch(unsupportedRead),
+    [client, democracy.address, proposal.approval]);
+  const { state: earliest, error, retry } = useBlockRead(load);
+  if (error) return <fieldset><legend>Unfinished tally</legend>
     <p role="status">The cancellation deadline could not be read.</p>
-    <button type="button" onClick={() => retry(n => n + 1)}>Retry cancellation lookup</button>
+    <button type="button" onClick={retry}>Retry cancellation lookup</button>
   </fieldset>;
   if (!earliest) return null;
   return <fieldset><legend>Unfinished tally</legend>
@@ -150,10 +141,10 @@ function UnfinishedRecovery({ democracy, proposal, verified, task }: ActionProps
     <button type="button" disabled={!verified || !account || task.busy || currentBlock + 1n < earliest} onClick={() => void task.run(async () => {
       await transact({ address: democracy.address, abi: governance, functionName: 'cancelUnfinishedProposal', args: [proposal.approval], blockTag: 'pending' });
       return 'Proposal cancelled.';
-    })}>Cancel unfinished proposal</button>{task.notice}
+    })}>Cancel unfinished proposal</button>
   </fieldset>;
 }
-function TrackActions({ democracy, proposal, verified, selected, window, canSettle }: SelectedTrack & { window?: TrackState }) {
+function TrackActions({ proposal, verified, selected, window }: SelectedTrack & { window?: TrackState }) {
   const { account, addresses, client, currentBlock, transact } = useGovernance();
   const [holder, setHolder] = useState('');
   const packed = window?.enrollment === undefined ? undefined : { enrollmentRequired: window.enrollment, proofEnabled: !!window.proofEnabled };
@@ -184,11 +175,6 @@ function TrackActions({ democracy, proposal, verified, selected, window, canSett
     if (voted !== 0) return `Voting address ${who} recorded its own ballot.`;
     const voter = await client.readContract({ address: selected, abi: track, functionName: 'delegateOf', args: [who] });
     return `Effective voter at snapshot block ${window?.end} is ${voter}.`;
-  }
-  async function settle() {
-    if (!verified || proposal.settled !== undefined) throw Error('Verified pending proposal required.');
-    await transact({ address: democracy.address, abi: governance, functionName: 'executeProposal', args: [proposal.approval] });
-    return 'Proposal settled.';
   }
   return <><WalletPrompt />
     {!verified && <p>Signing requires verified proposal metadata and matching on-chain calldata.</p>}
@@ -228,7 +214,6 @@ function TrackActions({ democracy, proposal, verified, selected, window, canSett
     </fieldset>
     <div className="button-row">
       <button type="button" disabled={locked || !window || !canFinalizeAt(window, nextBlock)} onClick={() => void task.run(() => send('finalize', [], 'Track finalized.'))}>Finalize track</button>
-      <button type="button" disabled={locked || !canSettle} onClick={() => void task.run(settle)}>Settle proposal</button>
     </div>{task.notice}
   </>;
 }

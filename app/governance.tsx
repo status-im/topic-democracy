@@ -16,6 +16,7 @@ interface CreateContract { abi: Abi; bytecode: Hex; args?: readonly unknown[] }
 interface ProviderOption { id: string; name: string; provider: EIP1193Provider }
 interface Governance extends Directory {
   client: PublicClient; addresses: Deployment['addresses']; viewWeightImageId?: Hex; tallyImageId?: Hex; chainId: number; currentBlock: bigint; currentBlockHash: Hex;
+  chainRevision: number;
   storage: ReturnType<typeof createManifestStore>; relayerUrl?: string; wallet?: WalletClient; account?: Address;
   connect: (id?: string) => Promise<void>; providers: ProviderOption[]; walletError: string;
   transact: (call: Write) => Promise<TransactionReceipt>; sign: (data: ReturnType<typeof ballot>) => Promise<Hex>;
@@ -40,6 +41,7 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
   const [directory, setDirectory] = useState(emptyDirectory);
   const [currentBlock, setBlock] = useState(0n);
   const [currentBlockHash, setBlockHash] = useState<Hex>(zeroHash);
+  const [chainRevision, setChainRevision] = useState(0);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const syncNow = useRef<() => void>(() => {});
@@ -57,6 +59,7 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
         if (hash === lastHash) { if (live) { setError(''); metadata.retry(force); } return; }
         const snapshot = await index.scan();
         if (!live) return;
+        if (lastHash && !snapshot.continued) setChainRevision(n => n + 1);
         lastHash = snapshot.hash; setBlock(snapshot.head); setBlockHash(snapshot.hash); setError('');
         metadata.update(snapshot.directory, snapshot.continued);
       } catch (e) { if (live) setError(errorMessage(e)); }
@@ -151,7 +154,7 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
     if (Number(data.domain.chainId) !== chain.id) throw new Error('Ballot belongs to another chain.');
     return wallet.signTypedData({ ...data, account });
   };
-  return <Context.Provider value={{ ...directory, client, storage, chainId: chain.id, currentBlock, currentBlockHash, addresses: config.addresses,
+  return <Context.Provider value={{ ...directory, client, storage, chainId: chain.id, currentBlock, currentBlockHash, chainRevision, addresses: config.addresses,
     viewWeightImageId: config.viewWeightImageId, tallyImageId: config.tallyImageId, relayerUrl: config.relayerUrl, account, wallet, connect,
     providers, walletError, transact, deploy, sign, refresh, loading, error }}>{children}</Context.Provider>;
 }
