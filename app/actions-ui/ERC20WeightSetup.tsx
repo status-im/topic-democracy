@@ -36,7 +36,6 @@ export function ERC20WeightSetup({ factory, onSelect }: { factory: Address; onSe
   const task = useAction();
   async function prepare() {
     if (!account) throw Error('Connect a wallet to prepare an adapter.');
-    onSelect(undefined);
     const token = address(asset.trim(), 'ERC-20 token');
     let adapter: Address;
     if (accounting === 'view') {
