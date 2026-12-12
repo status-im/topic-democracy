@@ -65,25 +65,30 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   await listening;
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
   const relayerUrl = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/ballots/';
-  async function openTrack(page: Page) {
+  async function openTrack(page: Page, connect = false) {
     page.setDefaultTimeout(wait.timeout);
     await page.route('**/31337.json', route => route.fulfill({ json: { ...deployment, relayerUrl } }));
     await page.goto(trackUrl);
+    if (connect) {
+      await page.getByRole('button', { name: 'Connect wallet', exact: true }).first().click();
+      await expect(page.getByRole('banner').getByTitle(getAddress(voter), { exact: true })).toBeVisible(wait);
+    }
+    await expect(page.getByText('Verified content', { exact: true })).toBeVisible(wait);
+    for (const [name, address] of [['Approval', proposal], ['Veto', veto]]) {
+      const panel = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) });
+      await expect(panel.getByText(address, { exact: true })).toBeVisible(wait);
+    }
     await page.getByText('Portable signed ballots', { exact: true }).click();
   }
   page = await wallet.newPage();
-  await openTrack(page);
-  await page.getByRole('button', { name: 'Connect wallet', exact: true }).first().click();
-  for (const [name, address] of [['Approval', proposal], ['Veto', veto]]) {
-    const panel = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) });
-    await expect(panel.getByText(address, { exact: true })).toBeVisible(wait);
-  }
+  await openTrack(page, true);
+  const signApproval = page.getByRole('button', { name: 'Sign and send to relayer', exact: true });
+  await expect(signApproval).toBeEnabled(wait);
   const nonce = await client.getTransactionCount({ address: voter });
-  const download = page.waitForEvent('download');
-  await press(page, 'Sign and send to relayer');
+  const [download] = await Promise.all([page.waitForEvent('download'), signApproval.click()]);
   await status(page, /Relayer accepted 1 signed ballot/);
   assert.equal(await client.getTransactionCount({ address: voter }), nonce);
-  const path = await (await download).path();
+  const path = await download.path();
   const { votes: [signed] } = await readBallotFile(await readFile(path!, 'utf8'), chainId, proposal);
   assert.equal(signed.voter, getAddress(voter));
   const id = leafFor(chainId, proposal, signed);
