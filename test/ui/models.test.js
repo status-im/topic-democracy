@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ContractFunctionZeroDataError, encodeAbiParameters, toEventSelector, zeroAddress } from 'viem'
+import { ContractFunctionZeroDataError, encodeAbiParameters, toEventSelector, toHex, zeroAddress } from 'viem'
 import DelegationModel from '../../app/models/DelegationModel.js'
 import { fetchAndDispatchAccountsWithBalances } from '../../app/actions/accounts.js'
 import store from '../../app/store/configureStore.js'
@@ -11,6 +11,9 @@ const [alice, bob, dana, parent, child, factory] = ['a', 'b', 'd', '1', '2', '3'
   .map(digit => '0x' + digit.repeat(40))
 
 describe('DelegationModel', () => {
+  const modelFor = (readContract, request = async () => '0xa') =>
+    new DelegationModel(child, { client: { readContract, request } })
+
   it('normalizes a missing parent, decodes the factory event and uses the child as a parent', async () => {
     const log = {
       address: factory,
@@ -43,7 +46,7 @@ describe('DelegationModel', () => {
       if (address === child && args[0] === bob) return dana
       return alice
     })
-    const model = new DelegationModel(child, { client: { readContract } })
+    const model = modelFor(readContract)
     expect(await model.delegationOf(alice, zeroAddress)).toEqual([alice, bob, dana])
     expect(await model.delegationOf(alice)).toEqual([alice])
     expect(await model.delegatedToAt(alice, 10)).toBe(bob)
@@ -53,9 +56,30 @@ describe('DelegationModel', () => {
     expect(readContract).not.toHaveBeenCalled()
   })
 
+  it('reads the legacy parent and every hop at the start of each reset preview', async () => {
+    let head = 10n
+    const replacement = '0x' + '4'.repeat(40)
+    const readContract = vi.fn(async ({ address, functionName, args, blockNumber = head }) => {
+      if (functionName === 'supportsInterface') {
+        head++
+        throw new ContractFunctionZeroDataError({ functionName })
+      }
+      if (functionName === 'parentDelegation') return blockNumber === 10n ? parent : replacement
+      if (address === parent) return bob
+      if (address === replacement) return blockNumber === 11n ? dana : alice
+      return args[0]
+    })
+    const model = modelFor(readContract, async () => toHex(head))
+    expect(await model.delegationOf(alice, zeroAddress)).toEqual([alice, bob])
+    for (const [call] of readContract.mock.calls) expect(call.blockNumber).toBe(10n)
+    readContract.mockClear()
+    expect(await model.delegationOf(alice, zeroAddress)).toEqual([alice, dana])
+    for (const [call] of readContract.mock.calls) expect(call.blockNumber).toBe(11n)
+  })
+
   it('allows resetting a plain delegation without a parent getter or preview', async () => {
     const readContract = vi.fn(async ({ functionName }) => { throw new ContractFunctionZeroDataError({ functionName }) })
-    const model = new DelegationModel(child, { client: { readContract } })
+    const model = modelFor(readContract)
     expect(await model.delegationOf(alice, zeroAddress)).toBeNull()
     expect(readContract.mock.calls.map(([call]) => call.functionName)).toEqual(['supportsInterface', 'parentDelegation'])
   })
@@ -63,7 +87,7 @@ describe('DelegationModel', () => {
   it('rejects a permissive fallback before it can invent a delegate during reset', async () => {
     const readContract = vi.fn(async ({ functionName }) =>
       functionName === 'supportsInterface' ? true : '0x0000000000000000000000000000000000000001')
-    const model = new DelegationModel(child, { client: { readContract } })
+    const model = modelFor(readContract)
     expect(await model.delegationOf(alice, zeroAddress)).toBeNull()
     expect(readContract.mock.calls.map(([call]) => [call.functionName, ...call.args])).toEqual([
       ['supportsInterface', '0x01ffc9a7'], ['supportsInterface', '0xffffffff'],
@@ -76,7 +100,7 @@ describe('DelegationModel', () => {
       if (functionName === 'delegatedToAfterReset') throw new ContractFunctionZeroDataError({ functionName })
       return zeroAddress
     })
-    const model = new DelegationModel(child, { client: { readContract } })
+    const model = modelFor(readContract)
     await expect(model.delegationOf(alice, zeroAddress)).rejects.toThrow(ContractFunctionZeroDataError)
   })
 })

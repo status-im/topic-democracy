@@ -25,6 +25,7 @@ function wallet() {
   const provider = Object.assign(new EventEmitter(), {
     accounts: [alice],
     network: '0x7a69',
+    blockNumber: '0xa',
     estimate: vi.fn(() => '0x10000'),
     send: vi.fn(() => hash),
     read: vi.fn((to, method, who) => who),
@@ -41,6 +42,7 @@ function wallet() {
       case 'eth_accounts': return provider.accounts;
       case 'eth_requestAccounts': return provider.accounts = [alice];
       case 'eth_chainId': return provider.network;
+      case 'eth_blockNumber': return provider.blockNumber;
       case 'eth_getCode': return tx === factory || provider.ens ? '0x6000' : '0x';
       case 'eth_estimateGas': return provider.estimate(tx);
       case 'eth_sendTransaction': return provider.send(tx);
@@ -56,7 +58,7 @@ function wallet() {
         if (call.functionName === 'supportsInterface') {
           return encodeAbiParameters([{ type: 'bool' }], [provider.supportsInterface(call.args[0])]);
         }
-        return word(await provider.read(tx.to, call.functionName, call.args?.[0]));
+        return word(await provider.read(tx.to, call.functionName, call.args?.[0], params[1]));
       }
       default: throw new Error('Unexpected RPC ' + method);
     }
@@ -123,8 +125,8 @@ it('previews inheritance and self-delegation, then refreshes after a confirmed d
   change('Delegate', zeroAddress);
   expect(await chain('Preview')).toEqual([alice, bob]);
   expect(provider.supportsInterface.mock.calls).toEqual([['0x01ffc9a7'], ['0xffffffff'], [previewId]]);
-  expect(provider.read).toHaveBeenCalledWith(child, 'delegatedToAfterReset', alice);
-  expect(provider.read).not.toHaveBeenCalledWith(parent, 'delegatedTo', alice);
+  expect(provider.read).toHaveBeenCalledWith(child, 'delegatedToAfterReset', alice, '0xa');
+  expect(provider.read).not.toHaveBeenCalledWith(parent, 'delegatedTo', alice, expect.anything());
   change('Delegate', alice);
   expect(await chain('Preview')).toEqual([alice]);
   change('Delegate', bob);
@@ -138,6 +140,28 @@ it('previews inheritance and self-delegation, then refreshes after a confirmed d
   choice = bob;
   await act(async () => mined.resolve({ status: '0x1', transactionHash: hash, logs: [] }));
   expect(await chain('Delegate chain')).toEqual([alice, bob]);
+});
+
+it('keeps a reset preview on one block when the default changes between hops', async () => {
+  const provider = wallet();
+  window.history.replaceState(null, '', '#/' + child);
+  render(<TopicDemocracy />);
+  expect(await chain('Delegate chain')).toEqual([alice]);
+
+  provider.blockNumber = '0xb';
+  provider.request.mockClear();
+  provider.read.mockImplementation((_to, method, who, block) => {
+    const at = block === 'latest' ? provider.blockNumber : block;
+    if (method === 'delegatedToAfterReset') {
+      provider.blockNumber = '0xc';
+      return at === '0xb' ? bob : dana;
+    }
+    return who === bob && at === '0xc' ? dana : who;
+  });
+  change('Delegate', zeroAddress);
+  expect(await chain('Preview')).toEqual([alice, bob]);
+  const calls = provider.request.mock.calls.filter(([call]) => call.method === 'eth_call');
+  for (const [{ params }] of calls) expect(params[1]).toBe('0xb');
 });
 
 it('allows a reset without guessing the next delegate when only the default chain is supported', async () => {
@@ -165,7 +189,7 @@ it('shows the failure and blocks the reset when the advertised preview fails', a
   provider.read.mockRejectedValueOnce(new Error('Preview failed'));
   change('Delegate', zeroAddress);
   await screen.findByRole('alert');
-  expect(provider.read).toHaveBeenLastCalledWith(child, 'delegatedToAfterReset', alice);
+  expect(provider.read).toHaveBeenLastCalledWith(child, 'delegatedToAfterReset', alice, '0xa');
   expect(screen.getByText('Set delegate').disabled).toBe(true);
 });
 
@@ -175,7 +199,7 @@ it('discards old route reads, shows failures and reloads the selected account', 
   provider.read.mockReturnValueOnce(stale.promise);
   window.history.replaceState(null, '', '#/' + parent);
   render(<TopicDemocracy />);
-  await waitFor(() => expect(provider.read).toHaveBeenCalledWith(parent, 'delegatedTo', alice));
+  await waitFor(() => expect(provider.read).toHaveBeenCalledWith(parent, 'delegatedTo', alice, '0xa'));
   window.location.hash = '/' + child;
   expect(await chain('Delegate chain')).toEqual([alice]);
   await act(async () => stale.resolve(bob));

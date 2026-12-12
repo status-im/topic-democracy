@@ -1,4 +1,5 @@
 import { isAddressEqual, parseEventLogs, toFunctionSelector, toHex, zeroAddress } from 'viem'
+import { getBlockNumber } from 'viem/actions'
 import { unsupportedRead } from '../actions-ui/contracts.ts'
 import delegation from '../../out/Delegation.sol/Delegation.json' with { type: 'json' }
 import factory from '../../out/DelegationFactory.sol/DelegationFactory.json' with { type: 'json' }
@@ -59,60 +60,61 @@ export default class DelegationModel {
     })
   }
 
-  read(functionName, ...args) {
+  read(functionName, args, blockNumber) {
     return this.connection.client.readContract({
       address: this.address,
       abi: delegation.abi,
       functionName,
       args,
+      blockNumber,
     })
   }
 
-  async getParent() {
-    if (this.parent === undefined) {
-      const address = await this.read('parentDelegation')
-      this.parent = address === zeroAddress ? null : new DelegationModel(address, this.connection)
-    }
-    return this.parent
+  async getParent(blockNumber) {
+    const address = await this.read('parentDelegation', [], blockNumber)
+    return address === zeroAddress ? null : new DelegationModel(address, this.connection)
   }
 
-  delegatedTo(who) {
-    return this.read('delegatedTo', who)
+  delegatedTo(who, blockNumber) {
+    return this.read('delegatedTo', [who], blockNumber)
   }
 
   delegatedToAt(who, block) {
-    return this.read('delegatedToAt', who, BigInt(block))
+    return this.read('delegatedToAt', [who, BigInt(block)])
   }
 
-  async firstHopAfterReset(who) {
-    const supports = id => this.read('supportsInterface', id)
+  async firstHopAfterReset(who, blockNumber) {
+    const supports = id => this.read('supportsInterface', [id], blockNumber)
     if (await supports('0x01ffc9a7').catch(unsupportedRead)) {
       // A permissive fallback could also return true as address(1) for any getter.
       if (await supports('0xffffffff')) return null
-      if (await supports(resetPreviewId)) return this.read('delegatedToAfterReset', who)
+      if (await supports(resetPreviewId)) return this.read('delegatedToAfterReset', [who], blockNumber)
       // A child can append its own default, so its parent's link cannot predict a reset.
       if (await supports(defaultChainId)) return null
     }
     // Earlier deployments inherited the parent's link unchanged.
-    const parent = await this.getParent().catch(unsupportedRead)
+    const parent = await this.getParent(blockNumber).catch(unsupportedRead)
     if (parent === undefined) return null
-    return parent ? parent.delegatedTo(who) : zeroAddress
+    return parent ? parent.delegatedTo(who, blockNumber) : zeroAddress
   }
 
   async delegationOf(who, firstHop) {
     const chain = [who]
     const seen = new Set([who.toLowerCase()])
+    if (firstHop !== zeroAddress && seen.has(firstHop?.toLowerCase())) return chain
+    // Resolve every link against the same state even if a default changes between calls.
+    const blockNumber = await getBlockNumber(this.connection.client, { cacheTime: 0 })
     let next = firstHop
     if (next === undefined) {
-      next = await this.delegatedTo(who)
+      next = await this.delegatedTo(who, blockNumber)
     } else if (next === zeroAddress) {
-      next = await this.firstHopAfterReset(who)
+      next = await this.firstHopAfterReset(who, blockNumber)
       if (next === null) return null
     }
     while (!seen.has(next.toLowerCase())) {
       seen.add(next.toLowerCase())
       chain.push(next)
-      next = await this.delegatedTo(next)
+      next = await this.delegatedTo(next, blockNumber)
     }
     return chain
   }
