@@ -1,7 +1,7 @@
 import { title as recordTitle, topicPath } from '../records.tsx';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, CircleCheck, Landmark } from 'lucide-react';
-import { t } from '../locale.ts';
+import { t, votingWindow } from '../locale.ts';
 import './creation.css';
 import { isAddress, keccak256, parseAbi, parseEventLogs, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex } from 'viem';
@@ -62,10 +62,6 @@ function relationship(role: Launch['approval']) {
   const source = role.source === zeroAddress ? t('Start a new trust network.', 'Criar uma nova rede de confiança.') : t(`Inherit from ${role.source}.`, `Herdar de ${role.source}.`);
   const fallback = role.defaultDelegate === zeroAddress ? '' : ' · ' + role.defaultDelegate;
   return source + ' ' + t('The new democracy controls the local default', 'A nova democracia controla o representante padrão local') + fallback + '.';
-}
-function votingWindow(delay: string) {
-  const count = BigInt(delay) + 1n;
-  return count === 1n ? t('1 block', '1 bloco') : t(`${count} blocks`, `${count} blocos`);
 }
 const coverageAbi = parseAbi(['function base() view returns (address)', 'function parentToken() view returns(address)', 'function pinnedSource() view returns (address)']);
 export function SpawnForm({ democracy, topic }: TopicProps) {

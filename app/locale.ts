@@ -25,3 +25,12 @@ export function t(english: string, portuguese: string): string {
 export function number(value: number | bigint) {
   return value.toLocaleString(language);
 }
+
+export function blocks(count: bigint) {
+  return count === 1n ? t('1 block', '1 bloco') : number(count) + t(' blocks', ' blocos');
+}
+
+// Voting includes the starting block and the closing block.
+export function votingWindow(delay: bigint | string) {
+  return blocks(BigInt(delay) + 1n);
+}

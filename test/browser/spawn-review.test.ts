@@ -1,7 +1,7 @@
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { expect } from '@playwright/test'
-import { decodeFunctionData, getAddress, parseAbi, toFunctionSelector, type Address, type Hex } from 'viem'
+import { decodeFunctionData, getAddress, parseAbi, toFunctionSelector, zeroHash, type Address, type Hex } from 'viem'
 import { factory } from '../../app/actions-ui/contracts.ts'
 import { dashboardFixture } from './fixture.ts'
 
@@ -121,4 +121,26 @@ test('inherited voting source changes invalidate a review but preserve the confi
   await expect(summary).toContainText(getAddress(token))
   await expect(summary).not.toContainText('Native ETH')
   await expect(summary).toContainText('Approval 9 blocks · Veto 1 block')
+  await open.click()
+  await page.getByRole('link', { name: /Root topic/ }).click()
+  const rules = page.locator('dl.rules')
+  await expect(rules).toContainText('Approval9 blocks')
+  await expect(rules).toContainText('Veto1 block')
+  await expect(rules).toContainText('Tabulation1 block')
+  await button('PT — Mudar para português').click()
+  await expect(rules).toContainText('Aprovação9 blocos')
+  await expect(rules).toContainText('Veto1 bloco')
+
+  // This deployment starts indexing with the child. Its parent is outside the directory.
+  const reader = await browser.newPage({ locale: 'en', viewport: { width: 320, height: 640 } })
+  await reader.route('**/31337.json', route => route.fulfill({ json: {
+    ...deployment, deploymentBlock: Number(tx.blockNumber), addresses: { ...deployment.addresses, Democracy: child },
+  } }))
+  await reader.goto(url + '/#/democracy/' + child)
+  const origin = reader.locator('.community-intro')
+  await expect(origin.getByText('Parent democracy', { exact: true })).toBeVisible(wait)
+  await expect(origin.getByText(parent, { exact: true })).toBeVisible()
+  await expect(origin.getByText(zeroHash, { exact: true })).toBeVisible()
+  await expect(origin.getByRole('link', { name: 'Root democracy' })).toHaveCount(0)
+  expect(await reader.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })

@@ -4,7 +4,7 @@ import { zeroAddress, zeroHash } from 'viem';
 import { cidForDigest } from '../storage/manifest.ts';
 import { useGovernance } from './governance.tsx';
 import { useDelegations } from './actions-ui/useDelegations.ts';
-import { number, t } from './locale.ts';
+import { blocks, number, t, votingWindow } from './locale.ts';
 import { proposalPhase, same, shorten } from './model.ts';
 import type { DemocracyItem, ProposalItem, TopicItem } from './model.ts';
 import {
@@ -87,13 +87,16 @@ function Rules({ topic }: { topic: TopicItem }) {
   const rules = [
     [t('Quorum', 'Quórum'), quorum(topic.quorum)],
     [t('Stake', 'Garantia'), number(topic.stake) + t(' base units', ' unidades mínimas')],
-    [t('Start delay', 'Início'), number(topic.startDelay) + t(' blocks', ' blocos')],
-    [t('Voting', 'Votação'), number(topic.votingDelay) + t(' blocks', ' blocos')],
-    [t('Tabulation', 'Apuração'), number(topic.tabulationDelay || 1n) + t(' blocks', ' blocos')],
+    [t('Start delay', 'Prazo até o início'), blocks(topic.startDelay)],
+    [t('Approval', 'Aprovação'), votingWindow(topic.votingDelay)],
+    ['Veto', votingWindow(topic.startDelay)],
+    [t('Tabulation', 'Apuração'), blocks(topic.tabulationDelay || 1n)],
   ];
   return <section className="panel">
     <h2>{t('Topic rules', 'Regras e duração das fases')}</h2>
     <dl className="rules">{rules.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    <small>{t('Approval ends and veto starts in the same block. Both include that block.',
+      'A aprovação termina no mesmo bloco em que o veto começa. Esse bloco conta nas duas votações.')}</small>
   </section>;
 }
 
@@ -151,6 +154,10 @@ export function Community({ parts }: { parts: string[] }) {
             <code>{isTopic ? topic.id : d.address}</code>
           </div>
           <Heading name={title(item)} description={item.manifest?.description}/>
+          {!isTopic && !parent && d.parent !== zeroAddress && <dl>
+            <dt>{t('Parent democracy', 'Democracia de origem')}</dt><dd><code>{d.parent}</code></dd>
+            <dt>{t('Parent topic', 'Tópico de origem')}</dt><dd><code>{d.parentTopic}</code></dd>
+          </dl>}
         </div>
         <div className="actions-bar">
           <a href={base + '/new'} className="button primary"><Plus size={16}/>{t('New proposal', 'Nova proposta')}</a>
