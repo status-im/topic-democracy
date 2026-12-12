@@ -120,13 +120,16 @@ test('an unused ERC-20 claims veto expires after its snapshot window and the app
     await press('Tabulate direct vote');
     await expect(page.getByText('Direct vote tabulated.')).toBeVisible(wait);
     assert.equal(await client.getBlockNumber(), close + 4n);
-    await advance(close + 5n);
     await expect(page.getByText('Tally pending', { exact: true })).toBeVisible(wait);
+    await expect(page.getByRole('button', { name: 'Finalize track' })).toBeDisabled(wait);
     await press('Prove ERC-20 supply');
     await expect(page.getByRole('status').filter({ hasText: /supply proven.*100 base units/ })).toBeVisible(wait);
     await press('Finalize track');
     await expect(page.getByText('Approved', { exact: true })).toBeVisible(wait);
     await page.getByLabel('Ballot track').selectOption('veto');
+    await advance(vetoClose + 4n);
+    await expect(page.getByRole('button', { name: 'Finalize track' })).toBeEnabled(wait);
+    await expect(page.getByRole('button', { name: 'Prove ERC-20 supply' })).toHaveCount(0);
     await advance(vetoClose + 257n);
     await assert.rejects(client.simulateContract({ address: adapter, abi, functionName: 'pinBlock', args: [vetoClose], account: relayer }), /BlockHashUnavailable/);
     await expect(page.getByText('Ready to finalize', { exact: true })).toBeVisible(wait);

@@ -5,7 +5,7 @@ import type { DemocracyItem, ProposalItem } from '../model.ts';
 import { address, useAction, WalletPrompt } from './common.tsx';
 import { governance, track, unsupportedRead } from './contracts.ts';
 import { BallotExchange } from './BallotExchange.tsx';
-import { acceptsVoteAt, completeTally, needsSupply, TrackSummary, useTrackState } from './TrackSummary.tsx';
+import { acceptsVoteAt, canFinalizeAt, needsSupply, TrackSummary, useTrackState } from './TrackSummary.tsx';
 import type { TrackState } from './TrackSummary.tsx';
 import { proveNativeBalance } from './nativeEthProof.ts';
 import { proveERC20Weight } from './erc20Proof.ts';
@@ -80,7 +80,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
   const revealing = tabulating && nextBlock <= window.revealEnd;
   const locked = !verified || proposal.settled !== undefined || !account || task.busy;
   const canProve = !!window && window.result === 0 && currentBlock > window.end && (!!packed || tabulating);
-  const supplyRequired = !!window && needsSupply(window, currentBlock);
+  const supplyRequired = !!window && needsSupply(window);
   async function send(functionName: string, args: readonly unknown[], message: string) {
     if (!verified || proposal.settled !== undefined) throw Error('Verified pending proposal required.');
     await transact({ address: selected, abi: track, functionName, args, blockTag: 'pending' });
@@ -132,7 +132,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
       <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDelegated', [source(), false], 'Delegated weight tabulated.'))}>Tabulate delegated weight</button></>}
     </fieldset>
     <div className="button-row">
-      <button type="button" disabled={locked || !window || window.result !== 0 || currentBlock <= window.last || !completeTally(window, currentBlock)} onClick={() => void task.run(() => send('finalize', [], 'Track finalized.'))}>Finalize track</button>
+      <button type="button" disabled={locked || !window || !canFinalizeAt(window, nextBlock)} onClick={() => void task.run(() => send('finalize', [], 'Track finalized.'))}>Finalize track</button>
       <button type="button" disabled={locked || !window?.result || !otherResult} onClick={() => void task.run(settle)}>Settle proposal</button>
     </div>{task.notice}
   </>;

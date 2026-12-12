@@ -15,13 +15,14 @@ const progressAbi = parseAbi([
   'function countedHolders() view returns (uint256)', 'function enrolledCount() view returns (uint256)'
 ]);
 type Rules = { start: bigint; end: bigint; revealEnd: bigint; delegation: Address; token: Address; asset?: Address; weth?: boolean; view?: ViewPolicy; enrollment?: boolean; proofEnabled?: boolean; decimals: number; unit: string; quorum: number };
-type State = { last: bigint; result: number; approves: bigint; rejects: bigint; conflicts: bigint; total?: bigint; effective?: string; progress?: Awaited<ReturnType<typeof tallyProgress>> };
+type State = { observedAt: bigint; last: bigint; result: number; approves: bigint; rejects: bigint; conflicts: bigint; total?: bigint; effective?: string; progress?: Awaited<ReturnType<typeof tallyProgress>> };
 export type TrackState = Rules & State;
 export function acceptsVoteAt(state: Pick<Rules, 'start' | 'end'>, inclusionBlock: bigint) {
   return inclusionBlock >= state.start && inclusionBlock <= state.end;
 }
-export function needsSupply(state: TrackState, currentBlock: bigint) {
-  if (state.enrollment === undefined && currentBlock > state.last && state.approves === 0n) return false;
+export function needsSupply(state: TrackState) {
+  // Only a snapshot that includes the last tabulation block can rule out a late approval.
+  if (state.enrollment === undefined && state.observedAt >= state.last && state.approves === 0n) return false;
   return state.quorum !== 2 || state.enrollment === false;
 }
 async function tallyProgress(client: PublicClient, address: Address, blockNumber: bigint, enrollment: boolean) {
@@ -34,8 +35,9 @@ async function tallyProgress(client: PublicClient, address: Address, blockNumber
   ]);
   return { proven, batches, replayed, covered, unrepresented, counted, enrolled };
 }
-export function completeTally(state: TrackState, currentBlock: bigint) {
-  if (needsSupply(state, currentBlock) && state.total === undefined) return false;
+export function canFinalizeAt(state: TrackState, inclusionBlock: bigint) {
+  if (state.result !== 0 || inclusionBlock <= state.last || state.observedAt < state.last) return false;
+  if (needsSupply(state) && state.total === undefined) return false;
   const p = state.progress;
   if (!p) return true;
   const covered = state.enrollment ? p.counted === p.enrolled : p.covered === state.total;
@@ -100,7 +102,7 @@ export function useTrackState(address: Address) {
       if ((await client.getBlock({ blockNumber: currentBlock })).hash !== currentBlockHash) throw Error('Chain reorganized during the track lookup.');
       if (active) {
         if (!canonical) anchor.current = { client, address, rules: r, height: currentBlock, hash: currentBlockHash };
-        setState({ ...r, last, result, approves, rejects, conflicts, total, effective, progress }); setError('');
+        setState({ ...r, observedAt: currentBlock, last, result, approves, rejects, conflicts, total, effective, progress }); setError('');
       }
     }
     void load().catch(e => { if (active) { setError(explain(e)); setState(undefined); } });
@@ -114,7 +116,7 @@ export function TrackSummary({ name, address, state, error, retry }: { name: str
     {error && <button type="button" onClick={retry}>Retry track lookup</button>}
   </article>;
   const p = state.progress;
-  const phase = state.result ? (state.result === 2 ? 'Approved' : 'Rejected') : currentBlock < state.start ? 'Scheduled' : currentBlock <= state.end ? 'Voting' : currentBlock <= state.last ? 'Tabulation' : completeTally(state, currentBlock) ? 'Ready to finalize' : 'Tally pending';
+  const phase = state.result ? (state.result === 2 ? 'Approved' : 'Rejected') : currentBlock < state.start ? 'Scheduled' : currentBlock <= state.end ? 'Voting' : currentBlock < state.last ? 'Tabulation' : canFinalizeAt(state, currentBlock + 1n) ? 'Ready to finalize' : 'Tally pending';
   const amount = (n: bigint) => formatUnits(n, state.decimals) + ' ' + state.unit;
   let votingHint = '';
   if (!state.result && currentBlock < state.start && acceptsVoteAt(state, currentBlock + 1n)) votingHint = ' · Submit now for the opening block';
@@ -135,7 +137,7 @@ export function TrackSummary({ name, address, state, error, retry }: { name: str
       <dt>Counted weight</dt><dd>{amount(p.covered)}</dd>
       <dt>Unrepresented weight counted</dt><dd>{amount(p.unrepresented)}</dd>
     </>}
-    {(state.total !== undefined || needsSupply(state, currentBlock)) && <><dt>{state.weth ? 'Reported WETH9 supply' : 'Voting supply'} at block {String(state.end)}</dt><dd>{state.total === undefined ? 'Snapshot pending' : amount(state.total)}</dd></>}
+    {(state.total !== undefined || needsSupply(state)) && <><dt>{state.weth ? 'Reported WETH9 supply' : 'Voting supply'} at block {String(state.end)}</dt><dd>{state.total === undefined ? 'Snapshot pending' : amount(state.total)}</dd></>}
     {state.effective && <><dt>Your effective voter</dt><dd>{state.effective}</dd></>}
     {state.asset && <><dt>ERC-20 voting asset</dt><dd><code>{state.asset}</code></dd></>}
     {state.view && <><dt>ERC-20 view verifier</dt><dd><code>{state.view.verifier}</code></dd>
