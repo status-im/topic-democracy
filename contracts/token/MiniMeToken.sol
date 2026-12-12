@@ -109,6 +109,11 @@ contract MiniMeToken is Controlled {
     }
 
 
+    // A clone must inherit every account and the supply from the same final parent state.
+    function requireClosedSnapshot() private view {
+        require(address(parentToken) == address(0) || parentSnapShotBlock < block.number, "Invalid block.number");
+    }
+
 ///////////////////
 // ERC20 Methods
 ///////////////////
@@ -121,7 +126,7 @@ contract MiniMeToken is Controlled {
      */
     function transfer(address _to, uint256 _amount) public returns (bool success) {
         require(transfersEnabled, "Transfers disabled");
-        return doTransfer(msg.sender, _to, _amount);
+        return doTransfer(msg.sender, _to, _amount, false);
     }
 
     /**
@@ -145,16 +150,12 @@ contract MiniMeToken is Controlled {
         //  this is important to recognize! Confirm that you trust the
         //  controller of this contract, which in most situations should be
         //  another open source smart contract or 0x0
-        if (msg.sender != controller) {
+        bool spendAllowance = msg.sender != controller;
+        if (spendAllowance) {
             require(transfersEnabled, "Transfers disabled");
-
-            // The standard ERC 20 transferFrom functionality
-            if (allowed[_from][msg.sender] < _amount) { 
-                return false;
-            }
-            allowed[_from][msg.sender] -= _amount;
+            if (allowed[_from][msg.sender] < _amount) return false;
         }
-        return doTransfer(_from, _to, _amount);
+        return doTransfer(_from, _to, _amount, spendAllowance);
     }
 
     /**
@@ -163,12 +164,14 @@ contract MiniMeToken is Controlled {
      * @param _from The address holding the tokens being transferred
      * @param _to The address of the recipient
      * @param _amount The amount of tokens to be transferred
+     * @param spendAllowance Charge the caller only when this transfer can proceed.
      * @return True if the transfer was successful
      */
     function doTransfer(
         address _from,
         address _to,
-        uint _amount
+        uint _amount,
+        bool spendAllowance
     ) 
         internal
         returns(bool)
@@ -178,7 +181,7 @@ contract MiniMeToken is Controlled {
             return true;
         }
 
-        require(parentSnapShotBlock < block.number, "Invalid block.number");
+        requireClosedSnapshot();
 
         // Do not allow transfer to 0x0 or the token contract itself
         require((_to != address(0)) && (_to != address(this)), "Invalid _to");
@@ -189,6 +192,8 @@ contract MiniMeToken is Controlled {
         if (previousBalanceFrom < _amount) {
             return false;
         }
+
+        if (spendAllowance) allowed[_from][msg.sender] -= _amount;
 
         // Alerts the token controller of the transfer
         if (isContract(controller)) {
@@ -438,6 +443,7 @@ contract MiniMeToken is Controlled {
         onlyController
         returns (bool)
     {
+        requireClosedSnapshot();
         uint curTotalSupply = totalSupplyAt(block.number);
         uint previousBalanceTo = balanceOfAt(_owner, block.number);
         updateValueAtNow(totalSupplyHistory, curTotalSupply + _amount);
@@ -460,6 +466,7 @@ contract MiniMeToken is Controlled {
         onlyController
         returns (bool)
     {
+        requireClosedSnapshot();
         uint curTotalSupply = totalSupplyAt(block.number);
         require(curTotalSupply >= _amount, "No enough supply");
         uint previousBalanceFrom = balanceOfAt(_owner, block.number);

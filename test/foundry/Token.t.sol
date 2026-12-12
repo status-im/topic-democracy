@@ -112,6 +112,79 @@ contract TokenTest is Test {
         assertEq(token.totalSupply(), 7);
     }
 
+    function testCloneSupplyWaitsForParentSnapshot() public {
+        MiniMeToken clone = cloneAtCurrentBlock();
+        _checkSnapshotOpen(clone);
+        vm.prank(holder);
+        assertTrue(token.transfer(recipient, 4));
+        vm.roll(102);
+        vm.startPrank(issuer);
+        assertTrue(clone.generateTokens(holder, 3));
+        assertTrue(clone.destroyTokens(holder, 1));
+        vm.stopPrank();
+        assertEq(clone.balanceOfAt(holder, 101), 2);
+        assertEq(clone.totalSupplyAt(101), 7);
+        assertEq(clone.balanceOf(holder), 4);
+        assertEq(clone.totalSupply(), 9);
+        assertEq(clone.balanceOf(holder) + clone.balanceOf(recipient) + clone.balanceOf(spender), clone.totalSupply());
+    }
+
+    function testFutureSnapshotAlsoBlocksSupplyChanges() public {
+        mint(holder, 6);
+        vm.prank(issuer);
+        MiniMeToken clone = MiniMeToken(payable(token.createCloneToken("Clone", 18, "CLN", 105, true)));
+        _checkSnapshotOpen(clone);
+        vm.roll(105);
+        _checkSnapshotOpen(clone);
+        vm.roll(106);
+        vm.prank(issuer);
+        assertTrue(clone.destroyTokens(holder, 1));
+        assertEq(clone.balanceOf(holder), clone.totalSupply());
+    }
+
+    function _checkSnapshotOpen(MiniMeToken clone) private {
+        vm.startPrank(issuer);
+        vm.expectRevert("Invalid block.number");
+        clone.generateTokens(holder, 1);
+        vm.expectRevert("Invalid block.number");
+        clone.destroyTokens(holder, 1);
+        vm.stopPrank();
+    }
+
+    function testTransferFromKeepsAllowanceWhenBalanceIsInsufficient() public {
+        mint(holder, 10);
+        approve(spender, 11);
+        vm.prank(spender);
+        assertFalse(token.transferFrom(holder, recipient, 11));
+        assertEq(token.allowance(holder, spender), 11);
+        assertEq(token.balanceOf(holder), 10);
+        assertEq(token.balanceOf(recipient), 0);
+        mint(holder, 1);
+        vm.prank(spender);
+        assertTrue(token.transferFrom(holder, recipient, 11));
+        assertEq(token.allowance(holder, spender), 0);
+    }
+
+    function testBothDepositsRevertOnFailedTransferAndCanRetry() public {
+        mint(holder, 10);
+        approve(address(receiver), 11);
+        ERC20Token erc20 = ERC20Token(address(token));
+        vm.startPrank(holder);
+        vm.expectRevert("Deposit failed");
+        receiver.depositToken(erc20, 11);
+        vm.expectRevert("Deposit failed");
+        receiver.depositToken(erc20);
+        vm.stopPrank();
+        assertEq(receiver.tokenBalanceOf(erc20, holder), 0);
+        assertEq(token.balanceOf(address(receiver)), 0);
+        assertEq(token.allowance(holder, address(receiver)), 11);
+        mint(holder, 1);
+        vm.prank(holder);
+        receiver.depositToken(erc20);
+        assertEq(receiver.tokenBalanceOf(erc20, holder), 11);
+        assertEq(token.balanceOf(address(receiver)), 11);
+    }
+
     function testApproveAndUnsetAllowance() public {
         approve(spender, 10);
         assertEq(token.allowance(holder, spender), 10);
