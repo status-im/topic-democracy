@@ -11,7 +11,7 @@ export function PackedTally({ proposal, voting, verified, enrollment, proofEnabl
   const { account, client, currentBlock, transact } = useGovernance();
   const [holder, setHolder] = useState('');
   const [batch, setBatch] = useState('0');
-  const task = useAction();
+  const task = useAction(account);
   const contract = { address: proposal, abi: packedAbi };
   const source = () => address(holder.trim() || account || '', 'holder', true);
   async function counted() {

@@ -9,7 +9,7 @@ export function OptimisticTally({ track, policy, state, end, verified, settled, 
   wholeElectorate: boolean; supply?: bigint
 }) {
   const { account, client, currentBlock, transact } = useGovernance();
-  const task = useAction();
+  const task = useAction(account);
   const { phase, claim, allowance } = state;
   const call = { address: track, abi: optimisticAbi, blockTag: 'pending' } as const;
   const locked = !account || !verified || task.busy;

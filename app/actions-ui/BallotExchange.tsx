@@ -34,7 +34,7 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
   const [choice, setChoice] = useState<1 | 2>(2);
   const [position, setPosition] = useState('');
   const [selected, setSelected] = useState(0);
-  const task = useAction();
+  const task = useAction(account);
   const tree = votes.length ? treeFor(chainId, proposal, votes) : undefined;
   const prefix = 'ballots-' + chainId + '-' + proposal;
   const locked = !verified || !account || task.busy;

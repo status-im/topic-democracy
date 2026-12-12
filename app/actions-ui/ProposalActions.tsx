@@ -51,8 +51,10 @@ function optionLabel(index: number, value: Hex) {
 }
 
 export function ProposalActions(props: ActionProps) {
-  const { client, currentBlock, refresh } = useGovernance();
+  const { account, client, currentBlock, refresh } = useGovernance();
   const [role, setRole] = useState('approval');
+  // The option snapshot is temporarily unknown at each new block. Keep the wallet request alive across refreshes.
+  const cancellation = useAction(account);
   // A one-block veto can open or reopen between directory scans. The usual
   // block-number watcher skips decreasing heights after a short reorg.
   useEffect(() => {
@@ -108,7 +110,7 @@ export function ProposalActions(props: ActionProps) {
         <TrackActions key={props.proposal[parent]} {...props} selected={props.proposal[parent]} window={selected.state} canSettle={canSettle} />
       </div>}
     {settled === undefined && (approval.state?.result === 0 || veto.state?.result === 0 || accepted && options.results?.some(o => o.result === 0)) &&
-      <UnfinishedRecovery key={'recovery-' + props.proposal.approval} {...props} />}
+      <UnfinishedRecovery {...props} task={cancellation} />}
   </section>;
 }
 
@@ -122,11 +124,10 @@ function OptionTrack({ value, ...props }: SelectedTrack & { value: Hex }) {
   </>;
 }
 
-function UnfinishedRecovery({ democracy, proposal, verified }: ActionProps) {
+function UnfinishedRecovery({ democracy, proposal, verified, task }: ActionProps & { task: ReturnType<typeof useAction> }) {
   const { account, client, currentBlock, currentBlockHash, transact } = useGovernance();
   const [earliest, setEarliest] = useState<bigint | 'unavailable'>();
   const [attempt, retry] = useState(0);
-  const task = useAction();
   useEffect(() => {
     let active = true;
     client.readContract({ address: democracy.address, abi: governance, functionName: 'unfinishedCancellationBlock', args: [proposal.approval], blockNumber: currentBlock })
@@ -151,7 +152,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, canSett
   const { account, addresses, client, currentBlock, transact } = useGovernance();
   const [holder, setHolder] = useState('');
   const packed = window?.enrollment === undefined ? undefined : { enrollmentRequired: window.enrollment, proofEnabled: !!window.proofEnabled };
-  const task = useAction();
+  const task = useAction(account);
   const nextBlock = currentBlock + 1n;
   const pending = proposal.settled === undefined;
   // Veto or rejection can close the action before an option's separate dispute bonds are decided.

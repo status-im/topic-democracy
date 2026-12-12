@@ -40,16 +40,18 @@ export function useVotingToken(democracy: Address) {
   }, [client, democracy, currentBlockHash]);
   return { token, error };
 }
-export function useAction() {
+export function useAction(account?: Address) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
+  const [feedback, setFeedback] = useState<{ account?: Address; error?: string; message?: string }>();
   async function run(action: () => Promise<string | void>) {
     if (busy) return;
-    setBusy(true); setError(''); setMessage('');
-    try { setMessage(await action() || ''); } catch (e) { setError(explain(e)); }
+    setBusy(true); setFeedback(undefined);
+    try { setFeedback({ account, message: await action() || '' }); }
+    catch (e) { setFeedback({ account, error: explain(e) }); }
     finally { setBusy(false); }
   }
+  // The wallet can change while the transaction is waiting for a receipt.
+  const { error, message } = feedback && feedback.account === account ? feedback : {};
   return { busy, run, notice: <>{error && <p role="alert" className="error">{error}</p>}{message && <p role="status">{message}</p>}</> };
 }
 export function WalletPrompt() {
