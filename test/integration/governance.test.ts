@@ -28,6 +28,7 @@ const tokenAbi = parseAbi([
   'function controller() view returns (address)'
 ]);
 const proposalAbi = parseAbi([
+  'event VoteSignatures(uint256 position,bytes32 merkleTree)',
   'function voteBlockEnd() view returns (uint256)',
   'function tabulationBlockEnd() view returns (uint256)',
   'function getVoteHash(uint8) view returns (bytes32)',
@@ -236,16 +237,34 @@ test('a signed child-topic proposal executes after an empty veto, and a passing 
       return { signer, signature, leaf: voteLeaf(data, signer, signature) };
     }));
     const tree = ballotTree(votes.map(vote => vote.leaf));
-    await mined(approval.write.voteSigned([tree.root], { account }));
+    async function commit(root: Hash) {
+      const receipt = await mined(approval.write.voteSigned([root], { account }));
+      const [event] = parseEventLogs({ logs: receipt.logs, abi: proposalAbi, eventName: 'VoteSignatures' });
+      assert.equal(event.args.merkleTree, root);
+      return event.args.position;
+    }
+    const batch = await commit(tree.root);
+    // The sixth signer rejects in a separate batch during the first round.
+    const opponent = accounts[5];
+    const reject = ballot(foundry.id, approval.address, 1);
+    const rejection = count === 5 ? await client.signTypedData({ account: opponent, ...reject }) : null;
+    const otherBatch = rejection ? await commit(voteLeaf(reject, opponent, rejection)) : null;
     const end = await approval.read.voteBlockEnd();
     await advanceTo(end);
     if (passVeto) await mined(veto.write.voteDirect([2], { account }));
     await advanceTo(end + 1n);
     for (const vote of votes) {
-      const args = [2, 0n, tree.proof(vote.leaf), vote.signature] as const;
+      const args = [2, batch, tree.proof(vote.leaf), vote.signature] as const;
       assert.equal(await approval.read.checkSignedVote(args), vote.signer);
       await mined(approval.write.tabulateSigned(args, { account, gas: 400_000n }));
     }
+    if (rejection && otherBatch !== null) {
+      assert.notEqual(otherBatch, batch);
+      const args = [1, otherBatch, [], rejection] as const;
+      assert.equal(await approval.read.checkSignedVote(args), opponent);
+      await mined(approval.write.tabulateSigned(args, { account, gas: 400_000n }));
+    }
+    assert.equal(await approval.read.results([1]), rejection ? 1n : 0n);
     assert.equal(await approval.read.results([2]), weight);
     await finish(child, passVeto);
     assert.equal(await token.read.allowance([democracy.address, spender]), passVeto ? 0n : 42n);

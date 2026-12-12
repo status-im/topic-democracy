@@ -292,6 +292,15 @@ contract ProposalBallotsTest is GovernanceFixture {
         assertEq(p.tabulated(voter), defaultVoter);
         vm.roll(revealEnd);
         _reveal(p, YES, 0, yes);
+        // A relayer must refresh each earlier claim when a nearer delegate appears.
+        assertEq(p.delegateOf(voter), nearer);
+        assertEq(p.tabulated(voter), defaultVoter);
+        uint256 beforeRefresh = vm.snapshotState();
+        _finalize(p);
+        assertEq(p.results(uint8(YES)), 0);
+        assertEq(p.results(uint8(NO)), 10);
+        assertFalse(p.isApproved());
+        assertTrue(vm.revertToStateAndDelete(beforeRefresh));
 
         vm.roll(revealEnd + 1);
         vm.expectRevert("Signed reveals ended");
@@ -352,7 +361,8 @@ contract ProposalBallotsTest is GovernanceFixture {
         _reveal(p, YES, 0, a);
         p.tabulateDelegated(nearer, false);
         p.tabulateDelegated(delegate, false);
-        p.precomputeDelegation(voter, true);
+        p.precomputeDelegation(delegate, true);
+        p.precomputeDelegation(voter, false);
         assertEq(p.cachedDelegateOf(voter), farther);
         p.tabulateDelegated(voter, true);
         assertEq(p.results(uint8(YES)), 18);

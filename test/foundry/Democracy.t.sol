@@ -100,15 +100,22 @@ contract DemocracyTest is DemocracyFixture {
         fresh.addTopic(keccak256("child"), proposalFactory, 0, 0, SIMPLE,
             START_DELAY, VOTING_DELAY, TABULATION_DELAY, new address[](0), new bytes4[](0));
         Vm.Log[] memory logs = vm.getRecordedLogs();
-        uint256 instances;
+        Delegation[4] memory instances;
+        uint256 count;
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter == address(delegationFactory) && logs[i].topics[0] == keccak256("InstanceCreated(address)")) {
                 address instance = abi.decode(logs[i].data, (address));
                 assertEq(Controlled(instance).controller(), address(fresh));
-                ++instances;
+                instances[count++] = Delegation(instance);
             }
         }
-        assertEq(instances, 4);
+        assertEq(count, 4);
+        vm.startPrank(voter);
+        instances[0].delegate(delegate);
+        instances[1].delegate(defaultVoter);
+        vm.stopPrank();
+        assertEq(instances[2].delegatedTo(voter), delegate);
+        assertEq(instances[3].delegatedTo(voter), defaultVoter);
     }
 
     function testRejectsUnusableGovernanceDependenciesAndUnknownTopics() public {
@@ -246,6 +253,10 @@ contract DemocracyTest is DemocracyFixture {
         _pass(topic, address(token), approve);
         assertEq(token.allowance(address(democracy), voter), 42);
 
+        (ProposalBase pending, ProposalBase veto) =
+            _propose(topic, address(token), abi.encodeCall(token.approve, (voter, 0)));
+        _decide(pending, veto, false);
+
         destinations = new address[](3);
         selectors = new bytes4[](3);
         bool[] memory allowed = new bool[](3);
@@ -261,6 +272,11 @@ contract DemocracyTest is DemocracyFixture {
             abi.encodeCall(democracy.changeTopicAllowance, (topic, destinations, selectors, allowed))
         );
         assertFalse(democracy.isTopicAllowed(topic, address(token), approve));
+        (bool executed,) = democracy.executeProposal(pending);
+        assertFalse(executed);
+        assertEq(token.allowance(address(democracy), voter), 42);
+        vm.expectRevert("Invalid proposal");
+        democracy.executeProposal(pending);
         assertTrue(democracy.isTopicAllowed(topic, address(token), transfer));
         assertTrue(democracy.isTopicAllowed(topic, defaultVoter, ""));
         assertFalse(democracy.isTopicAllowed(topic, delegate, ""));
