@@ -514,3 +514,65 @@ test('shrinks oversized batches and alternates between tracks with queued ballot
     await publishedReceipt(pending.hash);
   }
 });
+
+test('splits a batch when the sponsor balance caps the RPC estimate before it returns a number', async t => {
+  const { client, create, settings, chainId, sponsor, publishedReceipt } = await setup(t);
+  const { track } = await create();
+  const store = new RelayStore(':memory:');
+  t.after(() => store.close());
+  const votes = await Promise.all(Array.from({ length: settings.batchSize }, async () => {
+    const wallet = privateKeyToAccount(generatePrivateKey());
+    return { voter: wallet.address, choice: 1 as const, signature: await wallet.signTypedData(ballot(chainId, track, 1)) };
+  }));
+  const estimate = (count: number) => client.estimateGas({ account: sponsor.address, to: track, blockTag: 'pending',
+    maxFeePerGas: settings.maxFeePerGas, maxPriorityFeePerGas: 1n,
+    data: encodeFunctionData({ abi: packedAbi, functionName: 'submitBallots', args: [packBallots(votes.slice(0, count))] }) });
+  const affordable = 150_000n;
+  assert.ok(await estimate(votes.length) > affordable);
+  const balance = settings.maxFeePerGas * affordable;
+  await client.setBalance({ address: sponsor.address, value: balance });
+  assert.ok(await estimate(8) < affordable);
+  const publisher = await createPublisher({ ...settings, tracks: [track], confirmations: 1 }, store);
+  const { ids } = store.enqueue(chainId, track, votes, votes.length);
+  await publisher.tick();
+  const pending = store.pending(chainId)!;
+  assert.ok(pending.ids.length > 0 && pending.ids.length < ids.length);
+  assert.deepEqual(pending.ids, ids.slice(0, pending.ids.length));
+  assert.deepEqual(store.next(chainId, track, ids.length).map(row => row.id), ids.slice(pending.ids.length));
+  const tx = parseTransaction(pending.raw);
+  assert.ok(tx.gas! <= settings.maxGas && tx.gas! * tx.maxFeePerGas! <= balance);
+  await publishedReceipt(pending.hash);
+});
+
+test('only size-related estimate failures split batches and an unaffordable single ballot stays queued', async t => {
+  const { create, signed, settings, chainId, alice, bob } = await setup(t);
+  const { track } = await create();
+  const store = new RelayStore(':memory:');
+  t.after(() => store.close());
+  const publisher = await createPublisher({ ...settings, tracks: [track] }, store);
+  const { ids } = store.enqueue(chainId, track, [await signed(track, alice, 1), await signed(track, bob, 2)], 2);
+  const fetchRpc = globalThis.fetch;
+  let calls = 0, failure = 'outage';
+  const rpc = t.mock.method(globalThis, 'fetch', (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const request = typeof init?.body === 'string' && JSON.parse(init.body);
+    if (request?.method === 'eth_estimateGas') {
+      calls++;
+      if (failure === 'outage') return new Response('Temporary RPC outage', { status: 503 });
+      if (failure === 'contract') return Response.json({ jsonrpc: '2.0', id: request.id,
+        error: { code: 3, message: 'execution reverted', data: '0x12345678' } });
+      return Response.json({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'insufficient funds' } });
+    }
+    return fetchRpc(url, init);
+  });
+  await assert.rejects(publisher.tick(), /HTTP request failed/);
+  assert.equal(calls, 1);
+  failure = 'contract';
+  await assert.rejects(publisher.tick(), /execution reverted/i);
+  assert.equal(calls, 2);
+  failure = 'funds';
+  await assert.rejects(publisher.tick(), /insufficient funds/);
+  assert.equal(calls, 4);
+  assert.equal(store.pending(chainId), undefined);
+  assert.deepEqual(store.next(chainId, track, 2).map(row => row.id), ids);
+  rpc.mock.restore();
+});

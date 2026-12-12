@@ -1,5 +1,6 @@
 import {
-  BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, TransactionNotFoundError,
+  BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, EstimateGasExecutionError,
+  InsufficientFundsError, IntrinsicGasTooHighError, IntrinsicGasTooLowError, RpcRequestError, TransactionNotFoundError,
   TransactionReceiptNotFoundError, createPublicClient, decodeFunctionData, encodeFunctionData, getAddress, http,
   isAddressEqual, isHex, keccak256, parseAbi, parseEventLogs, parseTransaction, size, toHex,
 } from 'viem';
@@ -29,6 +30,18 @@ export class RelayTrackError extends Error {
 }
 
 const formatAbi = parseAbi(['function RECORD_SIZE() view returns (uint256)']);
+
+function canSplitEstimate(error: unknown) {
+  if (!(error instanceof EstimateGasExecutionError)) return false;
+  const rpc = error.walk(cause => cause instanceof RpcRequestError);
+  if (!(rpc instanceof RpcRequestError) || rpc.status) return false;
+  if (error.cause instanceof InsufficientFundsError || error.cause instanceof IntrinsicGasTooHighError ||
+      error.cause instanceof IntrinsicGasTooLowError) return true;
+  // Anvil can return a bare revert when the sender's balance limits the gas search.
+  // Preserve explicit contract errors and never split on a transport failure.
+  return (!rpc.data || rpc.data === '0x') &&
+    /^(execution reverted|gas required exceeds allowance\b.*|out of gas\b.*)$/i.test(rpc.details);
+}
 
 export async function createPublisher(settings: PublisherSettings, store: RelayStore) {
   const { chainId, maxGas, maxFeePerGas, batchSize, confirmations } = settings;
@@ -290,22 +303,28 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
         if (base > maxFeePerGas) continue;
         const tip = await client.estimateMaxPriorityFeePerGas();
         const maxPriorityFeePerGas = tip < maxFeePerGas - base ? tip : maxFeePerGas - base;
+        // The safety margin must fit the sponsor's remaining balance as well as its configured limit.
+        const affordable = await client.getBalance({ address: account.address, blockTag: 'pending' }) / maxFeePerGas;
+        const limit = affordable < maxGas ? affordable : maxGas;
         for (;;) {
           const data = encodeFunctionData({ abi: packedAbi, functionName: 'submitBallots', args: [packBallots(rows.map(r => r.vote))] });
-          const estimate = await client.estimateGas({ account: account.address, to: track, data, blockTag: 'pending', maxFeePerGas, maxPriorityFeePerGas });
-          if (estimate <= maxGas) {
+          const estimate = await client.estimateGas({ account: account.address, to: track, data, blockTag: 'pending',
+            maxFeePerGas, maxPriorityFeePerGas }).catch(error => {
+            if (rows.length === 1 || !canSplitEstimate(error)) throw error;
+          });
+          if (estimate !== undefined && estimate <= limit) {
             const gas = estimate + (estimate + 4n) / 5n;
             const nonce = await client.getTransactionCount({ address: account.address, blockNumber: block.number });
             // Never queue a publication behind an unmined transaction belonging to the dedicated signer.
             if (await client.getTransactionCount({ address: account.address, blockTag: 'pending' }) !== nonce) return;
             const raw = await account.signTransaction({ chainId, type: 'eip1559', to: track, nonce, data,
-              gas: gas < maxGas ? gas : maxGas, maxFeePerGas, maxPriorityFeePerGas });
+              gas: gas < limit ? gas : limit, maxFeePerGas, maxPriorityFeePerGas });
             store.markSubmitted(chainId, track, rows.map(r => r.id), keccak256(raw), raw, revision);
             cursor = (index + 1) % tracks.length;
             await broadcast(raw);
             return;
           }
-          if (rows.length === 1) throw Error('A single ballot exceeds the configured transaction gas limit.');
+          if (rows.length === 1) throw Error('A single ballot exceeds the sponsor balance or transaction gas limit.');
           rows = rows.slice(0, Math.ceil(rows.length / 2));
         }
       } catch (error) {

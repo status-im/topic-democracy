@@ -32,7 +32,7 @@ Set `"relayerUrl": "http://127.0.0.1:8788/ballots"` in the dashboard deployment 
 | `RELAYER_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins. Command-line clients can submit portable files directly. |
 | `RELAYER_DB` | `.relayer/ballots.sqlite` | Persistent queue, signed transactions and receipts. Use a fresh database when resetting a local chain. |
 | `RELAYER_BATCH_SIZE`, `RELAYER_POLL_MS` | `512`, `1500` | Maximum records per transaction and interval between publication checks |
-| `RELAYER_MAX_FEE_WEI`, `RELAYER_MAX_GAS` | `10000000000`, `3000000` | Maximum wei per gas and gas units per transaction. The worker waits when the base fee is too high and splits batches to fit the gas limit. |
+| `RELAYER_MAX_FEE_WEI`, `RELAYER_MAX_GAS` | `10000000000`, `3000000` | Maximum wei per gas and gas units per transaction. The worker waits when the base fee is too high and splits batches to fit the gas limit and the sponsor's available balance, including when the RPC rejects an oversized estimate. |
 | `RELAYER_QUEUE_LIMIT`, `RELAYER_TRACK_LIMIT` | `4096`, `10000` | Maximum outstanding records across tracks and maximum distinct signed records ever admitted per track |
 | `RELAYER_REQUESTS_PER_IP`, `RELAYER_REQUESTS_TOTAL` | `30`, `300` | POST requests per minute per connecting IP and across the service. Clients behind the same reverse proxy share its IP allowance. |
 | `RELAYER_CONFIRMATIONS` | `1` | Required chain depth, including the block containing the ballot batch |
