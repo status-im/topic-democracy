@@ -100,6 +100,33 @@ test('a no-return bond token supports preapproval, clearing a partial allowance 
   assert.equal(await allowance(), 0n);
 });
 
+test('preapproval requires a possible assertion and respects a closing hash pinned on the last block', { timeout: 120_000 }, async t => {
+  const { client, voter, mined, mineTo, page, wait, bonded, link, approval, veto, close } = await openElection(t, 'token');
+  const prepare = bonded.getByText('Prepare to challenge', { exact: true });
+  const approve = bonded.getByRole('button', { name: 'Approve dispute bond' });
+  const approvalClose = await client.readContract({ address: approval, abi: packedAbi, functionName: 'voteBlockEnd' });
+  await mineTo(approvalClose + 255n);
+  await link.click();
+  // Another participant can still assert in the next block. A separate approval and assertion no longer fit.
+  await expect(bonded.getByRole('button', { name: 'Resolve with complete recount' })).toBeVisible(wait);
+  await expect(prepare).toBeVisible(wait);
+  await expect(approve).toHaveCount(0);
+  await mineTo(close + 255n);
+  await mined(client.writeContract({ address: veto, abi: packedAbi, functionName: 'pinSnapshot', account: voter, gas: 300_000n }));
+  assert.equal(await client.getBlockNumber(), close + 256n);
+  assert.equal(await client.readContract({ address: approval, abi: packedAbi, functionName: 'snapshotHash' }), zeroHash);
+  await expect(bonded.getByText('Snapshot unavailable · recount required')).toBeVisible(wait);
+  await expect(prepare).toHaveCount(0, wait);
+  await page.getByLabel('Ballot track').selectOption('veto');
+  await expect(prepare).toBeVisible(wait);
+  await expect(approve).toBeEnabled(wait);
+  const recovery = await client.readContract({ address: veto, abi: optimisticAbi, functionName: 'recoveryBlock' });
+  await mineTo(recovery - 14n - 8n - 1n);
+  await expect(bonded.getByText('Posting closed · proof or recount required')).toBeVisible(wait);
+  await expect(prepare).toHaveCount(0, wait);
+  await expect(approve).toHaveCount(0);
+});
+
 async function election(t: TestContext, native: boolean) {
   const { client, collateral, voter, asserter, holder, mined, mineTo, page, wait, press, panel, bonded, link, approval, veto, close } =
     await openElection(t, native ? 'native' : 'token');

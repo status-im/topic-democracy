@@ -12,7 +12,7 @@ import { proveERC20Weight } from './erc20Proof.ts';
 import { ViewWeightReceipt } from './ViewWeightReceipt.tsx';
 import { pinWeightBlock } from './proofSnapshot.ts';
 import { OptimisticTally } from './OptimisticTally.tsx';
-import { Phase } from './optimistic.ts';
+import { isTallyOpen } from './optimistic.ts';
 
 type ActionProps = { democracy: DemocracyItem; proposal: ProposalItem; verified: boolean };
 export function ProposalActions(props: ActionProps) {
@@ -119,7 +119,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
     </div>
     <BallotExchange proposal={selected} voting={voting} tabulating={revealing} verified={verified && proposal.settled === undefined}
       mode={packed} canCount={!!window && currentBlock > window.end && window.result === 0 && !window.progress?.proven &&
-        (!window.optimistic || window.optimistic.phase < Phase.Accepted)} />
+        (!window.optimistic || isTallyOpen(window.optimistic.phase))} />
     {window?.optimistic && window.optimisticPolicy && <OptimisticTally track={selected} state={window.optimistic} policy={window.optimisticPolicy}
       verified={verified} settled={proposal.settled !== undefined || window.result !== 0} end={window.end} recountComplete={completeRecount(window)}
       wholeElectorate={window.enrollment === false} supply={window.total} />}

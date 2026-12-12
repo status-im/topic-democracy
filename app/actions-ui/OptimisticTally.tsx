@@ -1,8 +1,8 @@
-import { formatEther, zeroAddress, zeroHash, type Address } from 'viem';
+import { formatEther, zeroAddress, type Address } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import { address, field, uint, useAction } from './common.tsx';
 import { tokenAbi } from './contracts.ts';
-import { expiredClaim, optimisticAbi, optimisticStatus, Phase, totalNames, type OptimisticPolicy, type OptimisticState } from './optimistic.ts';
+import { expiredClaim, isTallyOpen, lastAssertionBlock, optimisticAbi, optimisticStatus, Phase, totalNames, type OptimisticPolicy, type OptimisticState } from './optimistic.ts';
 
 export function OptimisticTally({ track, policy, state, end, verified, settled, recountComplete, wholeElectorate, supply }: {
   track: Address; policy: OptimisticPolicy; state: OptimisticState; end: bigint; verified: boolean; settled: boolean; recountComplete: boolean;
@@ -16,13 +16,19 @@ export function OptimisticTally({ track, policy, state, end, verified, settled, 
   const native = policy.collateral === zeroAddress;
   const bondUnits = (n: bigint) => native ? formatEther(n) + ' ETH' : String(n) + ' token base units';
   const next = currentBlock + 1n;
-  const canAssert = !settled && phase === Phase.Open && next > end &&
-    next + policy.reviewBlocks + policy.responseBlocks < policy.recoveryBlock &&
-    (state.snapshotHash !== zeroHash || next <= end + 256n);
-  const canChallenge = !settled && phase === Phase.Asserted && !!claim && next <= claim.reviewEnd;
-  const canExpire = expiredClaim(state, policy, next);
   const bond = phase === Phase.Open ? policy.assertionBond : policy.challengeBond;
   const approvalNeeded = !native && allowance < bond;
+  // Clearing a partial allowance and setting its replacement each require a mined transaction.
+  const approvalBlocks = allowance ? 2n : 1n;
+  const firstDeposit = approvalNeeded ? next + approvalBlocks : next;
+  const lastAssertion = lastAssertionBlock(state, policy, end);
+  const assertionPossible = !settled && phase === Phase.Open && lastAssertion > end && next <= lastAssertion;
+  const canAssert = assertionPossible && next > end && firstDeposit <= lastAssertion;
+  const canChallenge = !settled && phase === Phase.Asserted && !!claim && firstDeposit <= claim.reviewEnd;
+  // Another participant may assert without waiting for our allowance.
+  const canPrepare = assertionPossible && !native && allowance < policy.challengeBond &&
+    next + approvalBlocks <= lastAssertion + policy.reviewBlocks;
+  const canExpire = expiredClaim(state, policy, next);
 
   async function approve(amount: bigint) {
     const target = allowance ? 0n : amount;
@@ -51,6 +57,7 @@ export function OptimisticTally({ track, policy, state, end, verified, settled, 
   return <fieldset><legend>Optimistic tally</legend>
     <dl>
       <dt>Tally status</dt><dd>{optimisticStatus(state, policy, currentBlock, end)}</dd>
+      {assertionPossible && <><dt>Last assertion block with current snapshot</dt><dd>{String(lastAssertion)}</dd></>}
       <dt>Assertion bond / challenge bond</dt><dd>{bondUnits(policy.assertionBond)} / {bondUnits(policy.challengeBond)}</dd>
       {!native && <><dt>Bond token</dt><dd><code>{policy.collateral}</code></dd></>}
       <dt>Dispute treasury</dt><dd><code>{policy.treasury}</code></dd>
@@ -90,7 +97,7 @@ export function OptimisticTally({ track, policy, state, end, verified, settled, 
           <button type="submit" disabled={canAssert && wholeElectorate && supply === undefined}>{canAssert ? 'Post bonded tally' : 'Post bonded challenge'}</button>}
       </fieldset>
     </form>}
-    {phase === Phase.Open && !settled && !native && allowance < policy.challengeBond &&
+    {canPrepare &&
       <details><summary>Prepare to challenge</summary>
         <p>A challenge must be mined within {String(policy.reviewBlocks)} blocks of an assertion. Approve {bondUnits(policy.challengeBond)} for this track in advance.</p>
         <button type="button" disabled={locked} onClick={() => void task.run(() => approve(policy.challengeBond))}>
@@ -100,7 +107,7 @@ export function OptimisticTally({ track, policy, state, end, verified, settled, 
     {canExpire && <button type="button" disabled={locked} onClick={() => void task.run(async () => {
       await transact({ ...call, functionName: 'expireAssertion' }); return 'Expired assertion discarded.';
     })}>Discard expired assertion</button>}
-    {!settled && phase < Phase.Accepted && next > end && <button type="button" disabled={locked || !recountComplete} onClick={() => void task.run(async () => {
+    {!settled && isTallyOpen(phase) && next > end && <button type="button" disabled={locked || !recountComplete} onClick={() => void task.run(async () => {
       await transact({ ...call, functionName: 'resolveRecount' }); return 'Complete recount accepted.';
     })}>Resolve with complete recount</button>}
     {!!account && state.credit > 0n && <form onSubmit={e => {
