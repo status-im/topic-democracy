@@ -91,7 +91,7 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
   async function checkReceipt() {
     const index = position.trim() === '' ? undefined : uint(position, 'inbox batch');
     const { match, asOf } = await findBallotReceipt(client, proposal, votes[selected], index);
-    if (match) return `Ballot confirmed in batch ${match.batch}, record ${match.record}, at block ${asOf}.`;
+    if (match) return `Ballot confirmed in batch ${match.batch}, record ${match.record}, at block ${match.blockNumber}.`;
     return `Ballot absent from ${index === undefined ? 'the published inbox' : 'batch ' + index} through block ${asOf}.` +
       (voting ? ' Anyone can publish this signed ballot before voting closes.' : '');
   }
