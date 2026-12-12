@@ -41,7 +41,9 @@ Use **New proposal → Choose a parameter** to elect one address with `elect(add
 
 `ParameterChoices` publishes the target, selector, ordered values and ballot addresses at creation. The manifest stores the selector in `action.data` and the ordered words in `action.values`. Both parent ballots commit to the full list and each sub-proposal also commits to its own word. The dashboard verifies all these hashes before enabling signing. `ParameterSelected` records the executed word.
 
-Parameter proposals use the factory’s `predictInstanceAddress` and `newInstance` methods. All bundled proposal factories support these methods. The CREATE2 address of each track depends on the action commitment in its initializer. If a replacement block changes the target, selector or ordered values, the signed ballots for the original tracks no longer match the new addresses. Fixed calls keep their existing deployment path. [Contract](contracts/democracy/Democracy.sol) · [Settlement tests](test/foundry/ParameterProposal.t.sol) · [Dashboard example](test/browser/parameter-proposal.test.ts)
+Parameter proposals use the factory’s `predictInstanceAddress` and `newInstance` methods. All bundled proposal factories support these methods. The dashboard checks both methods by simulating track creation before offering this action. A custom factory that only creates fixed proposals can still serve those proposals.
+
+The CREATE2 address of each track depends on the action commitment in its initializer. If a replacement block changes the target, selector or ordered values, the signed ballots for the original tracks no longer match the new addresses. Fixed calls keep their existing deployment path. [Contract](contracts/democracy/Democracy.sol) · [Settlement tests](test/foundry/ParameterProposal.t.sol) · [Dashboard example](test/browser/parameter-proposal.test.ts)
 
 ### Configure networks and storage
 

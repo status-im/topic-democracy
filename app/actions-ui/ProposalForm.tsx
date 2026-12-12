@@ -6,8 +6,9 @@ import type { Manifest } from '../../storage/manifest.ts';
 import { useGovernance } from '../governance.tsx';
 import { address, explain, field, hex, MetadataFields, PeriodFields, publishOrImport, readPolicy, uint, useAction, useVotingToken, WalletPrompt } from './common.tsx';
 import type { TopicProps } from './common.tsx';
-import { governance, tokenAbi, unsupportedRead } from './contracts.ts';
+import { governance, tokenAbi } from './contracts.ts';
 import { simulateAction } from './actionSimulation.ts';
+import { supportsParameterProposals } from './parameterFactory.ts';
 import { parameterValues } from './parameterValues.ts';
 import { useERC20Weight } from './useERC20Weight.ts';
 import { checkClaimWindow } from './proofSnapshot.ts';
@@ -32,17 +33,19 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
   const { token: votingToken } = useVotingToken(democracy.address);
   const nativeETH = !!votingToken && votingToken.toLowerCase() === addresses.NativeETHWeight?.toLowerCase();
   const erc20Layout = useERC20Weight(votingToken);
-  const [supportsParameters, setSupportsParameters] = useState<boolean | 'unavailable'>(false);
+  const [review, setReview] = useState<Review>();
+  const [parameterFactory, setParameterFactory] = useState<Address | 'unavailable'>();
+  const supportsParameters = parameterFactory === topic.proposalFactory;
   const [parameterAttempt, retryParameters] = useState(0);
   useEffect(() => {
     let active = true;
-    setSupportsParameters(false);
-    void client.readContract({ address: democracy.address, abi: governance, functionName: 'MAX_PARAMETER_CHOICES' })
-      .catch(unsupportedRead)
-      .then(limit => { if (active) setSupportsParameters((limit ?? 0n) >= BigInt(MAX_PARAMETER_CHOICES)); },
-        () => { if (active) setSupportsParameters('unavailable'); });
+    setParameterFactory(undefined);
+    setReview(current => current?.manifest.action.values ? undefined : current);
+    void supportsParameterProposals(client, democracy.address, topic)
+      .then(supported => { if (active && supported) setParameterFactory(topic.proposalFactory); },
+        () => { if (active) setParameterFactory('unavailable'); });
     return () => { active = false; };
-  }, [client, democracy.address, parameterAttempt]);
+  }, [client, democracy.address, topic.id, topic.proposalFactory, parameterAttempt]);
   const [bondConfig, setBondConfig] = useState<Awaited<ReturnType<typeof readBond>>>();
   useEffect(() => { setBondConfig(undefined); }, [client, democracy.address]);
   useEffect(() => {
@@ -51,7 +54,6 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     return () => { active = false; };
   }, [client, democracy.address, currentBlockHash]);
   const [mode, setMode] = useState('topic');
-  const [review, setReview] = useState<Review>();
   const [created, setCreated] = useState<Address>();
   const task = useAction();
   const children = topics.filter(t => t.democracy.toLowerCase() === democracy.address.toLowerCase());
@@ -152,7 +154,8 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     setCreated(event?.args.approval); setReview(undefined);
     return 'Proposal created.';
   }
-  const action = review?.manifest.action;
+  const unavailable = mode === 'parameter' && !supportsParameters;
+  const action = unavailable ? undefined : review?.manifest.action;
   return <section className="action-panel">
     <form onChange={() => { setReview(undefined); setCreated(undefined); }} onSubmit={e => { e.preventDefault(); const data = new FormData(e.currentTarget); void task.run(() => prepare(data)); }}>
       <fieldset disabled={task.busy}>
@@ -160,12 +163,12 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
         <label>Action<select aria-label="Action" value={mode} onChange={e => setMode(e.target.value)}>
           <option value="topic">Add topic</option><option value="allowance" disabled={!children.some(t => t.id !== zeroHash)}>Change topic permission</option>
           {bondConfig?.guarded && <option value="bond">Change proposal bond asset</option>}
-          {supportsParameters === true && <option value="parameter">Choose a parameter</option>}
+          {(supportsParameters || mode === 'parameter') && <option value="parameter" disabled={!supportsParameters}>Choose a parameter</option>}
           <option value="advanced">Advanced calldata</option>
         </select></label>
-        {supportsParameters === 'unavailable' && <p role="status">Could not check whether this democracy supports parameter proposals.{' '}
+        {parameterFactory === 'unavailable' ? <p role="status">Could not check whether this topic supports parameter proposals.{' '}
           <button type="button" onClick={() => retryParameters(n => n + 1)}>Retry parameter lookup</button>
-        </p>}
+        </p> : unavailable && <p role="status">Parameter proposals are unavailable with the current topic factory.</p>}
         {mode === 'topic' && <>
           <label>New topic name<input name="topicTitle" required maxLength={160} /></label>
           <label>Topic description<textarea name="topicDescription" rows={2} /></label>
@@ -190,7 +193,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
           <p>Vote on the parent proposal and approve any number of values. Among values that pass the topic quorum, the highest approval weight wins. A tie for first place, no passing value, parent rejection or a veto prevents execution.</p>
         </>}
         <label>Voting start block (optional)<input name="start" placeholder="Schedule automatically" inputMode="numeric" /></label>
-        <button type="submit">Review proposal</button>
+        <button type="submit" disabled={unavailable}>Review proposal</button>
       </fieldset>
     </form>
     {review && action && <div className="review"><h3>Proposal review</h3>

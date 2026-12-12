@@ -16,24 +16,39 @@ const [alice, bob, address, approval, veto, first, second] = [1, 2, 3, 4, 5, 6, 
 const parameter = { tracks: [first, second], values: [1, 2].map(n => toHex(n, { size: 32 })) };
 const props = { democracy: { address }, proposal: { approval, veto, parameter }, verified: true };
 
-async function showForm(probe) {
+async function showForm(probe, missingMethod) {
   const topic = { id: zeroHash, democracy: address, title: 'Root', stake: 0n, quorum: 2, startDelay: 1n,
-    votingDelay: 5n, tabulationDelay: 12n, proposalFactory: address };
-  const client = { readContract: async ({ functionName }) => {
+    votingDelay: 5n, tabulationDelay: 12n, proposalFactory: first, approveDelegation: approval };
+  const client = { getBlockNumber: async () => 10n, readContract: async ({ functionName }) => {
     if (functionName === 'MAX_PARAMETER_CHOICES') return probe();
-    if (functionName === 'bondAsset') return address;
-  } };
-  useGovernance.mockReturnValue({ account: alice, addresses: {}, topics: [topic], client });
-  await act(async () => { render(<ProposalForm democracy={{ address }} topic={topic} />); });
+    if (functionName === missingMethod) throw new ContractFunctionZeroDataError({ functionName });
+    if (functionName === 'bondAsset' || functionName === 'token') return address;
+    if (functionName === 'base') return second;
+    if (functionName === 'predictInstanceAddress') return veto;
+  }, simulateContract: vi.fn(async ({ functionName }) => {
+    if (functionName === missingMethod) throw new ContractFunctionZeroDataError({ functionName });
+    return { result: veto };
+  }) };
+  function form(proposalFactory) {
+    const current = { ...topic, proposalFactory };
+    useGovernance.mockReturnValue({ account: alice, addresses: {}, topics: [current], client });
+    return <ProposalForm democracy={{ address }} topic={current} />;
+  }
+  let view;
+  await act(async () => { view = render(form(first)); });
+  return { client, replaceFactory: factory => view.rerender(form(factory)) };
 }
 
 it('lets the proposer retry a failed parameter lookup without reopening the form', async () => {
   const probe = vi.fn().mockRejectedValueOnce(Error('RPC offline')).mockResolvedValue(8n);
-  await showForm(probe);
+  const { client } = await showForm(probe);
   expect(screen.queryByRole('option', { name: 'Choose a parameter' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Retry parameter lookup' }));
   await screen.findByRole('option', { name: 'Choose a parameter' });
   expect(probe).toHaveBeenCalledTimes(2);
+  expect(client.simulateContract).toHaveBeenCalledWith(expect.objectContaining({
+    address: first, account: address, functionName: 'newInstance', blockNumber: 10n
+  }));
   expect(screen.queryByRole('button', { name: 'Retry parameter lookup' })).toBeNull();
 });
 
@@ -43,6 +58,28 @@ it('omits parameter controls on a legacy democracy without the getter', async ()
   expect(probe).toHaveBeenCalledOnce();
   expect(screen.queryByRole('option', { name: 'Choose a parameter' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Retry parameter lookup' })).toBeNull();
+});
+
+it.each(['predictInstanceAddress', 'newInstance'])('omits parameter controls if the topic factory lacks %s', async method => {
+  await showForm(() => 8n, method);
+  expect(screen.queryByRole('option', { name: 'Choose a parameter' })).toBeNull();
+  expect(screen.getByRole('option', { name: 'Advanced calldata' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Retry parameter lookup' })).toBeNull();
+});
+
+it('rechecks the selected action when the topic changes to a fixed-only factory', async () => {
+  const { client, replaceFactory } = await showForm(() => 8n);
+  const select = screen.getByRole('combobox', { name: 'Action' });
+  fireEvent.change(select, { target: { value: 'parameter' } });
+  const review = () => screen.getByRole('button', { name: 'Review proposal' });
+  expect(review().disabled).toBe(false);
+  client.simulateContract.mockRejectedValueOnce(new ContractFunctionZeroDataError({ functionName: 'newInstance' }));
+  await act(async () => replaceFactory(bob));
+  expect(client.simulateContract).toHaveBeenLastCalledWith(expect.objectContaining({ address: bob }));
+  expect(review().disabled).toBe(true);
+  fireEvent.change(select, { target: { value: 'advanced' } });
+  expect(review().disabled).toBe(false);
+  expect(screen.queryByRole('option', { name: 'Choose a parameter' })).toBeNull();
 });
 
 function setup({ final = false, optionResult = () => final ? 2 : 0, firstWeight = () => 3n,
