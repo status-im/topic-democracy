@@ -65,6 +65,12 @@ contract FactoryTest is DemocracyFixture {
         democracy.executeProposal(approval);
         assertEq(democracy.quorumExceptions().length, 0);
 
+        // A clone forwards all policy getters but cannot initialize another valid factory clone.
+        childFactory.setImplementation(approval);
+        vm.expectRevert("Invalid clone target");
+        democracy.executeProposal(approval);
+        assertEq(democracy.quorumExceptions().length, 0);
+
         childFactory.setImplementation(proposalFactory.base());
         democracy.executeProposal(approval);
         assertEq(democracy.quorumExceptions(), owners);

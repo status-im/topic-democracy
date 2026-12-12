@@ -417,6 +417,8 @@ abstract contract DemocracyCore is QuorumPolicy {
         address implementation = address(factory.base());
         // Unified proposal models initialize their own clones. Delegation models have no voting period.
         Proposal(implementation).voteBlockEnd();
+        // A clone forwards policy reads but cannot be the target of another fixed-target clone.
+        require(address(Proposal(implementation).base()) == address(0), "Invalid clone target");
         (bool ok, bytes memory result) = implementation.staticcall(abi.encodeCall(Proposal.validateSource, (source, quorum)));
         if (!ok && result.length != 0) checkCallResult(false, result);
         require(ok && result.length == 32 && bytes32(result) == bytes32(uint256(1)), "Factory lacks source validation");
