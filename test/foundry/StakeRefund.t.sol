@@ -4,7 +4,7 @@ pragma solidity 0.9.0;
 import {DemocracyFixture} from "./Democracy.t.sol";
 import {MiniMeToken} from "../../contracts/token/MiniMeToken.sol";
 import {TestToken} from "../../contracts/token/TestToken.sol";
-import {ProposalBase} from "../../contracts/democracy/proposal/ProposalBase.sol";
+import {Proposal} from "../../contracts/democracy/proposal/Proposal.sol";
 
 contract PausableAction {
     error Paused();
@@ -30,15 +30,15 @@ contract NoReturnAction {
 }
 
 contract StakeRefundTest is DemocracyFixture {
-    function _approvedAction() private returns (ProposalBase approval) {
-        ProposalBase veto;
+    function _approvedAction() private returns (Proposal approval) {
+        Proposal veto;
         (approval, veto) = _propose(bytes32(0), address(token), abi.encodeCall(token.approve, (delegate, 42)));
         _decide(approval, veto, false);
     }
 
     function testOutstandingProposalRefundsItsOriginalTokenAfterTokenChange() public {
         uint256 startingBalance = token.balanceOf(voter);
-        ProposalBase pending = _approvedAction();
+        Proposal pending = _approvedAction();
         MiniMeToken replacement = MiniMeToken(
             payable(deployCode(
                     "MiniMeToken.sol:MiniMeToken",
@@ -59,7 +59,7 @@ contract StakeRefundTest is DemocracyFixture {
 
     function testRetryAfterRefundReturnsFalse() public {
         uint256 startingBalance = token.balanceOf(voter);
-        ProposalBase pending = _approvedAction();
+        Proposal pending = _approvedAction();
         vm.mockCall(address(token), abi.encodeCall(token.transfer, (voter, STAKE)), abi.encode(false));
         vm.expectRevert("Stake refund failed");
         democracy.executeProposal(pending);
@@ -78,7 +78,7 @@ contract StakeRefundTest is DemocracyFixture {
 
     function testRetryAfterPaymentReturnsFalseRefundsStakeOnce() public {
         uint256 startingBalance = token.balanceOf(voter);
-        (ProposalBase approval, ProposalBase veto) =
+        (Proposal approval, Proposal veto) =
             _propose(0, address(token), abi.encodeCall(token.transfer, (delegate, 1)));
         _decide(approval, veto, false);
 
@@ -101,7 +101,7 @@ contract StakeRefundTest is DemocracyFixture {
     }
 
     function testRetryAfterTransferFromReturnsFalse() public {
-        (ProposalBase approval, ProposalBase veto) =
+        (Proposal approval, Proposal veto) =
             _propose(0, address(token), abi.encodeCall(token.transferFrom, (defaultVoter, delegate, 1)));
         _decide(approval, veto, false);
         _mint(defaultVoter, 1);
@@ -119,7 +119,7 @@ contract StakeRefundTest is DemocracyFixture {
 
     function testExternalTokenPaymentRequiresSuccessfulReturn() public {
         TestToken asset = new TestToken();
-        (ProposalBase approval, ProposalBase veto) =
+        (Proposal approval, Proposal veto) =
             _propose(0, address(asset), abi.encodeCall(asset.transfer, (delegate, 1)));
         _decide(approval, veto, false);
         vm.expectRevert("Token action failed");
@@ -139,7 +139,7 @@ contract StakeRefundTest is DemocracyFixture {
     }
 
     function testStakeTokenApprovalMustReturnTrue() public {
-        ProposalBase pending = _approvedAction();
+        Proposal pending = _approvedAction();
         bytes memory action = abi.encodeCall(token.approve, (delegate, 42));
         vm.mockCall(address(token), action, abi.encode(false));
         vm.expectRevert("Token action failed");
@@ -157,7 +157,7 @@ contract StakeRefundTest is DemocracyFixture {
     }
 
     function testZeroReturnFromAnUnrelatedCallIsValid() public {
-        (ProposalBase approval, ProposalBase veto) =
+        (Proposal approval, Proposal veto) =
             _propose(0, address(token), abi.encodeCall(token.balanceOf, (delegate)));
         _decide(approval, veto, false);
         (bool executed, bytes memory result) = democracy.executeProposal(approval);
@@ -168,7 +168,7 @@ contract StakeRefundTest is DemocracyFixture {
     function testRevertedActionCanExecuteAfterTheTargetResumes() public {
         PausableAction action = new PausableAction();
         uint256 startingBalance = token.balanceOf(voter);
-        (ProposalBase approval, ProposalBase veto) =
+        (Proposal approval, Proposal veto) =
             _propose(bytes32(0), address(action), abi.encodeCall(action.execute, ()));
         _decide(approval, veto, false);
         vm.expectRevert(PausableAction.Paused.selector);

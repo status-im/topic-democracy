@@ -1,0 +1,12 @@
+[package]
+name = "topic-tally"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+
+[dependencies]
+alloy-primitives = { version = "1", features = ["serde"] }
+alloy-sol-types = "1"
+k256 = { version = "0.13", features = ["ecdsa"] }
+serde = { version = "1", features = ["derive"] }
+risc0-steel = { git = "https://github.com/Wollac/steel", rev = "4cc27367913b712408c04e2facdfaf35b5146a8c" }

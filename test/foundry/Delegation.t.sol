@@ -2,19 +2,16 @@
 pragma solidity 0.9.0;
 
 import {Test} from "forge-std/Test.sol";
+import {IDelegation} from "../../contracts/democracy/delegation/IDelegation.sol";
 import {Delegation} from "../../contracts/democracy/delegation/Delegation.sol";
-import {DelegationAbstract} from "../../contracts/democracy/delegation/DelegationAbstract.sol";
-import {DelegationBase} from "../../contracts/democracy/delegation/DelegationBase.sol";
 import {DelegationFactory} from "../../contracts/democracy/delegation/DelegationFactory.sol";
-import {DelegationInit} from "../../contracts/democracy/delegation/DelegationInit.sol";
-import {Instance} from "../../contracts/deploy/Instance.sol";
-import {InstanceFactory} from "../../contracts/deploy/InstanceFactory.sol";
+import {GovernanceProxy} from "../../contracts/deploy/GovernanceInstance.sol";
+import {GovernanceInstanceFactory} from "../../contracts/deploy/GovernanceInstanceFactory.sol";
 
 contract DelegationTest is Test {
-    DelegationBase private implementation;
-    DelegationInit private initializer;
+    Delegation private implementation;
     DelegationFactory private factory;
-    DelegationAbstract private root;
+    Delegation private root;
     address private alice = makeAddr("alice");
     address private bob = makeAddr("bob");
     address private carol = makeAddr("carol");
@@ -22,13 +19,12 @@ contract DelegationTest is Test {
 
     function setUp() public {
         vm.roll(100);
-        implementation = new DelegationBase(Delegation(address(0)));
-        initializer = new DelegationInit();
-        factory = new DelegationFactory(implementation, initializer, DelegationAbstract(address(0)));
-        root = factory.createDelegation(Delegation(address(0)));
+        implementation = new Delegation();
+        factory = new DelegationFactory(implementation);
+        root = factory.createDelegation(IDelegation(address(0)));
     }
 
-    function childOf(Delegation parent, address defaultDelegate) private returns (DelegationAbstract) {
+    function childOf(IDelegation parent, address defaultDelegate) private returns (Delegation) {
         return factory.createDelegation(parent, address(this), defaultDelegate);
     }
 
@@ -42,8 +38,8 @@ contract DelegationTest is Test {
     function testFactoryCreatesChildWithDefaultDelegate() public {
         address predicted = vm.computeCreateAddress(address(factory), vm.getNonce(address(factory)));
         vm.expectEmit(address(factory));
-        emit InstanceFactory.InstanceCreated(DelegationAbstract(predicted));
-        DelegationAbstract child = childOf(root, bob);
+        emit GovernanceInstanceFactory.InstanceCreated(Delegation(predicted));
+        Delegation child = childOf(root, bob);
         assertEq(address(child), predicted);
         assertEq(address(child.parentDelegation()), address(root));
         assertEq(child.controller(), address(this));
@@ -51,24 +47,24 @@ contract DelegationTest is Test {
         assertEq(child.delegatedTo(alice), address(0));
     }
 
-    function setAndCheckDelegate(Delegation child, address from, address to) private {
+    function setAndCheckDelegate(IDelegation child, address from, address to) private {
         vm.expectEmit(address(child));
-        emit Delegation.Delegate(from, to);
+        emit IDelegation.Delegate(from, to);
         vm.prank(from);
         child.delegate(to);
         assertEq(child.delegatedTo(from), to);
     }
 
     function testDirectDelegationsEmitEachLinkInOrder() public {
-        DelegationAbstract child = childOf(root, dana);
+        Delegation child = childOf(root, dana);
         setAndCheckDelegate(child, alice, bob);
         setAndCheckDelegate(child, bob, carol);
         setAndCheckDelegate(child, carol, dana);
     }
 
     function testGrandchildInheritsThenOverridesParentDelegation() public {
-        DelegationAbstract child = childOf(root, bob);
-        DelegationAbstract grandchild = childOf(child, carol);
+        Delegation child = childOf(root, bob);
+        Delegation grandchild = childOf(child, carol);
         assertEq(address(grandchild.parentDelegation()), address(child));
         setAndCheckDelegate(child, alice, bob);
         assertEq(grandchild.delegatedTo(alice), bob);
@@ -77,15 +73,15 @@ contract DelegationTest is Test {
     }
 
     function testDefaultDelegateCanAlsoDelegate() public {
-        DelegationAbstract child = childOf(root, alice);
-        DelegationAbstract grandchild = childOf(child, bob);
+        Delegation child = childOf(root, alice);
+        Delegation grandchild = childOf(child, bob);
         setAndCheckDelegate(grandchild, alice, bob);
         assertEq(child.delegatedTo(address(0)), alice);
         assertEq(grandchild.delegatedTo(address(0)), bob);
     }
 
     function testSnapshotsUseParentOrZeroBeforeFirstLocalCheckpoint() public {
-        DelegationAbstract child = childOf(root, dana);
+        Delegation child = childOf(root, dana);
         vm.roll(101);
         setAndCheckDelegate(root, alice, bob);
         vm.roll(102);
@@ -115,14 +111,13 @@ contract DelegationTest is Test {
 
     function testDeterministicProxyUsesCurrentCreationCodeAndForwardsCalls() public {
         uint256 salt = 42;
-        bytes memory data =
-            abi.encodeWithSignature("createDelegation(address,address,address)", address(root), address(this), bob);
+        bytes memory data = abi.encodeCall(Delegation.initialize, (root, payable(address(this)), bob));
         bytes32 codeHash =
-            keccak256(abi.encodePacked(type(Instance).creationCode, abi.encode(implementation, initializer, data)));
+            keccak256(abi.encodePacked(type(GovernanceProxy).creationCode, abi.encode(implementation, data)));
         address predicted = vm.computeCreate2Address(bytes32(salt), codeHash, address(factory));
-        Instance clone = factory.newInstance(implementation, initializer, data, salt);
-        assertEq(address(clone), predicted);
-        DelegationBase child = DelegationBase(address(clone));
+        assertEq(factory.predictInstanceAddress(implementation, data, salt), predicted);
+        Delegation child = Delegation(address(factory.newInstance(implementation, data, salt)));
+        assertEq(address(child), predicted);
         assertEq(child.delegatedTo(address(0)), bob);
         (bool readOk, bytes memory raw) = address(child).staticcall(abi.encodeCall(child.delegatedTo, (address(0))));
         assertTrue(readOk);

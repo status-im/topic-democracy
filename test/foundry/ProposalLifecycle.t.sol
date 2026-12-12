@@ -1,12 +1,38 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity 0.9.0;
 
-import {GovernanceFixture, Proposal, ProposalBase} from "./GovernanceFixture.sol";
+import {GovernanceFixture, IProposal, Proposal} from "./GovernanceFixture.sol";
 
 contract ProposalLifecycleTest is GovernanceFixture {
+    function testSupplyQuorumsCanRejectWithoutASnapshotOnlyWithZeroApprovalWeight() public {
+        _mint(voter, 8);
+        _checkMissingSupply(IProposal.QuorumType.Absolute);
+        _checkMissingSupply(IProposal.QuorumType.Qualified);
+    }
+
+    function _checkMissingSupply(IProposal.QuorumType quorum) private {
+        Proposal empty = _newProposal(quorum, vm.getBlockNumber(), 5);
+        Proposal active = _newProposal(quorum, vm.getBlockNumber(), 5);
+        _vote(active, voter, YES);
+        _tabulation(active);
+        active.tabulateDirect(voter);
+        uint256 close = empty.voteBlockEnd();
+        vm.mockCallRevert(
+            address(token), abi.encodeCall(token.totalSupplyAt, (close)), abi.encodeWithSignature("MissingWeight()")
+        );
+        vm.expectRevert("Tabulation not ended");
+        empty.finalize();
+        vm.roll(close + 257);
+        empty.finalize();
+        assertTrue(empty.isFinalized());
+        assertFalse(empty.isApproved());
+        vm.expectRevert(bytes4(keccak256("MissingWeight()")));
+        active.finalize();
+    }
+
     function testFactorySetsControllerAndInclusivePeriodBoundaries() public {
         uint256 start = vm.getBlockNumber() + 3;
-        ProposalBase p = _newProposal(SIMPLE, start, 2);
+        Proposal p = _newProposal(SIMPLE, start, 2);
         assertEq(p.controller(), address(this));
         assertEq(p.dataHash(), keccak256("agenda"));
         assertEq(address(p.token()), address(token));
@@ -23,11 +49,11 @@ contract ProposalLifecycleTest is GovernanceFixture {
 
         vm.roll(start);
         vm.expectEmit(address(p));
-        emit Proposal.Voted(YES, voter);
+        emit IProposal.Voted(YES, voter);
         _vote(p, voter, YES);
         vm.roll(start + 5);
         vm.expectEmit(address(p));
-        emit Proposal.VoteSignatures(0, keccak256("root"));
+        emit IProposal.VoteSignatures(0, keccak256("root"));
         p.voteSigned(keccak256("root"));
         assertEq(p.signatures(0), keccak256("root"));
         vm.expectRevert("Voting not ended");
@@ -48,13 +74,13 @@ contract ProposalLifecycleTest is GovernanceFixture {
 
     function testLastBlockCountsAndEveryTabulationClosesBeforeFinalization() public {
         _mint(voter, 8);
-        ProposalBase p = _openProposal();
+        Proposal p = _openProposal();
         _vote(p, voter, YES);
         vm.roll(p.tabulationBlockEnd());
         vm.expectEmit(address(p));
-        emit Proposal.Claimed(YES, voter, voter);
+        emit IProposal.Claimed(YES, voter, voter);
         vm.expectEmit(address(p));
-        emit Proposal.PartialResult(YES, 8);
+        emit IProposal.PartialResult(YES, 8);
         p.tabulateDirect(voter);
         assertEq(p.lastTabulationBlock(), p.tabulationBlockEnd());
         vm.expectRevert("Tabulation not ended");
@@ -63,7 +89,7 @@ contract ProposalLifecycleTest is GovernanceFixture {
         vm.roll(p.tabulationBlockEnd() + 1);
         _assertTabulationClosed(p);
         vm.expectEmit(address(p));
-        emit Proposal.FinalResult(YES);
+        emit IProposal.FinalResult(YES);
         p.finalize();
         assertTrue(p.isApproved());
         assertTrue(p.isFinalized());
@@ -72,7 +98,7 @@ contract ProposalLifecycleTest is GovernanceFixture {
         p.finalize();
     }
 
-    function _assertTabulationClosed(ProposalBase p) private {
+    function _assertTabulationClosed(Proposal p) private {
         vm.expectRevert("Tabulation ended");
         p.tabulateDirect(voter);
         vm.expectRevert("Tabulation ended");
@@ -84,7 +110,7 @@ contract ProposalLifecycleTest is GovernanceFixture {
     }
 
     function testEmptyProposalWithZeroDelayHasOneTabulationBlock() public {
-        ProposalBase p = _newProposal(SIMPLE, vm.getBlockNumber(), 0);
+        Proposal p = _newProposal(SIMPLE, vm.getBlockNumber(), 0);
         assertEq(p.tabulationBlockEnd(), p.voteBlockEnd() + 1);
         _tabulation(p);
         vm.expectRevert("Tabulation not ended");
@@ -95,7 +121,7 @@ contract ProposalLifecycleTest is GovernanceFixture {
     }
 
     function testZeroDelayWithSignedRootsReservesOneCorrectionBlock() public {
-        ProposalBase p = _newProposal(SIMPLE, vm.getBlockNumber(), 0);
+        Proposal p = _newProposal(SIMPLE, vm.getBlockNumber(), 0);
         uint256 revealEnd = p.voteBlockEnd() + 1;
         assertEq(p.signedRevealBlockEnd(), revealEnd);
         p.voteSigned(keccak256("batch one"));
@@ -116,9 +142,9 @@ contract ProposalLifecycleTest is GovernanceFixture {
         _mint(voter, approvals);
         _mint(delegate, rejects);
         _mint(defaultVoter, abstentions);
-        ProposalBase[3] memory proposals;
+        Proposal[3] memory proposals;
         for (uint8 i; i < 3; ++i) {
-            proposals[i] = _newProposal(Proposal.QuorumType(i), vm.getBlockNumber(), 5);
+            proposals[i] = _newProposal(IProposal.QuorumType(i), vm.getBlockNumber(), 5);
             _vote(proposals[i], voter, YES);
             _vote(proposals[i], delegate, NO);
         }
@@ -133,14 +159,14 @@ contract ProposalLifecycleTest is GovernanceFixture {
         }
         vm.roll(proposals[0].tabulationBlockEnd() + 1);
         for (uint256 i; i < 3; ++i) proposals[i].finalize();
-        assertEq(proposals[uint8(Proposal.QuorumType.Qualified)].isApproved(), approvals > (supply * 3) / 5);
-        assertEq(proposals[uint8(Proposal.QuorumType.Absolute)].isApproved(), approvals > supply / 2);
+        assertEq(proposals[uint8(IProposal.QuorumType.Qualified)].isApproved(), approvals > (supply * 3) / 5);
+        assertEq(proposals[uint8(IProposal.QuorumType.Absolute)].isApproved(), approvals > supply / 2);
         assertEq(proposals[uint8(SIMPLE)].isApproved(), approvals > rejects);
     }
 
     function testFinalizedControllerCanWithdrawWithoutChangingHistory() public {
         _mint(voter, 2);
-        ProposalBase p = _openProposal();
+        Proposal p = _openProposal();
         vm.deal(address(p), 1 ether);
         vm.expectRevert("Not finalized");
         p.withdrawEther(payable(voter));
@@ -160,7 +186,7 @@ contract ProposalLifecycleTest is GovernanceFixture {
 
         uint256 oldBalance = voter.balance;
         vm.expectEmit(address(p));
-        emit Proposal.EtherWithdrawn(voter, 1 ether);
+        emit IProposal.EtherWithdrawn(voter, 1 ether);
         p.withdrawEther(payable(voter));
         assertEq(voter.balance, oldBalance + 1 ether);
         assertEq(address(p).balance, 0);

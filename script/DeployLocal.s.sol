@@ -4,17 +4,16 @@ pragma solidity 0.9.0;
 import {Script} from "forge-std/Script.sol";
 import {MiniMeToken, MiniMeTokenFactory} from "../contracts/token/MiniMeToken.sol";
 import {TestStatusNetwork} from "../contracts/status/TestStatusNetwork.sol";
+import {IDelegation} from "../contracts/democracy/delegation/IDelegation.sol";
 import {Delegation} from "../contracts/democracy/delegation/Delegation.sol";
-import {DelegationAbstract} from "../contracts/democracy/delegation/DelegationAbstract.sol";
-import {DelegationBase} from "../contracts/democracy/delegation/DelegationBase.sol";
-import {DelegationInit} from "../contracts/democracy/delegation/DelegationInit.sol";
 import {DelegationFactory} from "../contracts/democracy/delegation/DelegationFactory.sol";
+import {IProposal} from "../contracts/democracy/proposal/IProposal.sol";
 import {Proposal} from "../contracts/democracy/proposal/Proposal.sol";
-import {ProposalBase} from "../contracts/democracy/proposal/ProposalBase.sol";
-import {ProposalInit} from "../contracts/democracy/proposal/ProposalInit.sol";
 import {ProposalFactory} from "../contracts/democracy/proposal/ProposalFactory.sol";
-import {InstanceAbstract} from "../contracts/deploy/InstanceAbstract.sol";
-import {Democracy} from "../contracts/democracy/Democracy.sol";
+import {PackedProposalFactory, EnrolledProposalFactory} from "../contracts/democracy/proposal/PackedProposalFactory.sol";
+import {NativeETHWeight} from "../contracts/democracy/weight/NativeETHWeight.sol";
+import {ERC20StorageWeightFactory} from "../contracts/democracy/weight/ERC20StorageWeightFactory.sol";
+import {DemocracyFactory, DemocracyCore, DelegationChoice} from "../contracts/democracy/DemocracyFactory.sol";
 
 contract DeployLocal is Script {
     function run() external {
@@ -26,23 +25,27 @@ contract DeployLocal is Script {
         token.changeController(payable(address(status)));
         status.setOpen(true);
 
-        DelegationFactory delegations = new DelegationFactory(
-            new DelegationBase(Delegation(address(0))), new DelegationInit(), DelegationAbstract(address(0))
-        );
-        ProposalFactory proposals =
-            new ProposalFactory(new ProposalBase(), new ProposalInit(), InstanceAbstract(address(0)));
-        new Democracy(
+        DelegationFactory delegations = new DelegationFactory(new Delegation());
+        ProposalFactory proposals = new ProposalFactory(new Proposal());
+        DemocracyFactory democracies = new DemocracyFactory(delegations, proposals);
+        DelegationChoice memory fresh = DelegationChoice(IDelegation(address(0)), true, address(0));
+        democracies.spawn(
+            DemocracyCore(address(0)),
+            bytes32(0),
             token,
-            delegations,
-            proposals,
-            Delegation(address(0)),
-            Delegation(address(0)),
+            fresh,
+            fresh,
             0,
-            Proposal.QuorumType.Simple,
-            3,
-            7,
-            12
+            IProposal.QuorumType.Simple,
+            [uint256(3), 7, 12],
+            bytes32(0)
         );
+        new NativeETHWeight();
+        new ERC20StorageWeightFactory();
+        new PackedProposalFactory(
+            token, vm.envOr("TOPIC_TALLY_VERIFIER", address(0)), vm.envOr("TOPIC_TALLY_IMAGE_ID", bytes32(0))
+        );
+        new EnrolledProposalFactory();
         vm.stopBroadcast();
     }
 }

@@ -2,10 +2,10 @@
 pragma solidity 0.9.0;
 
 import {Vm} from "forge-std/Vm.sol";
-import {GovernanceFixture, ProposalBase, Delegation} from "./GovernanceFixture.sol";
-import {Democracy} from "../../contracts/democracy/Democracy.sol";
+import {GovernanceFixture, Proposal, IDelegation} from "./GovernanceFixture.sol";
+import {Democracy, DemocracyCore} from "../../contracts/democracy/Democracy.sol";
 import {MiniMeToken} from "../../contracts/token/MiniMeToken.sol";
-import {Controlled} from "../../contracts/common/Controlled.sol";
+import {Delegation} from "../../contracts/democracy/delegation/Delegation.sol";
 
 abstract contract DemocracyFixture is GovernanceFixture {
     uint256 internal constant STAKE = 3;
@@ -14,24 +14,17 @@ abstract contract DemocracyFixture is GovernanceFixture {
     uint256 internal constant TABULATION_DELAY = 12;
     Democracy internal democracy;
 
-    function setUp() public override {
+    function setUp() public virtual override {
         super.setUp();
-        democracy = _newDemocracy();
-        _mint(voter, 100);
-        vm.prank(voter);
-        token.approve(address(democracy), 100);
-    }
-
-    function _newDemocracy() internal returns (Democracy) {
-        return Democracy(
+        democracy = Democracy(
             deployCode(
                 "Democracy.sol:Democracy",
                 abi.encode(
                     token,
                     delegationFactory,
                     proposalFactory,
-                    Delegation(address(0)),
-                    Delegation(address(0)),
+                    IDelegation(address(0)),
+                    IDelegation(address(0)),
                     STAKE,
                     SIMPLE,
                     START_DELAY,
@@ -40,11 +33,14 @@ abstract contract DemocracyFixture is GovernanceFixture {
                 )
             )
         );
+        _mint(voter, 100);
+        vm.prank(voter);
+        token.approve(address(democracy), 100);
     }
 
     function _propose(bytes32 topic, address destination, bytes memory data)
         internal
-        returns (ProposalBase approval, ProposalBase veto)
+        returns (Proposal approval, Proposal veto)
     {
         uint256 start = vm.getBlockNumber() + START_DELAY;
         vm.recordLogs();
@@ -62,10 +58,10 @@ abstract contract DemocracyFixture is GovernanceFixture {
             }
         }
         assertEq(count, 2);
-        return (ProposalBase(instances[0]), ProposalBase(instances[1]));
+        return (Proposal(instances[0]), Proposal(instances[1]));
     }
 
-    function _decide(ProposalBase approval, ProposalBase veto, bool approveVeto) internal {
+    function _decide(Proposal approval, Proposal veto, bool approveVeto) internal {
         vm.roll(approval.blockStart());
         _vote(approval, voter, YES);
         vm.roll(veto.blockStart());
@@ -84,7 +80,7 @@ abstract contract DemocracyFixture is GovernanceFixture {
     }
 
     function _pass(bytes32 topic, address destination, bytes memory data) internal {
-        (ProposalBase approval, ProposalBase veto) = _propose(topic, destination, data);
+        (Proposal approval, Proposal veto) = _propose(topic, destination, data);
         _decide(approval, veto, false);
         (bool success,) = democracy.executeProposal(approval);
         assertTrue(success);
@@ -93,21 +89,18 @@ abstract contract DemocracyFixture is GovernanceFixture {
 
 contract DemocracyTest is DemocracyFixture {
     function testDemocracyControlsBothDelegationsForRootAndChildTopics() public {
-        vm.recordLogs();
-        Democracy fresh = _newDemocracy();
-        vm.prank(address(fresh));
-        fresh.addTopic(keccak256("child"), proposalFactory, 0, 0, SIMPLE,
+        bytes32 child = keccak256("child");
+        vm.prank(address(democracy));
+        democracy.addTopic(child, proposalFactory, 0, 0, SIMPLE,
             START_DELAY, VOTING_DELAY, TABULATION_DELAY, new address[](0), new bytes4[](0));
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        uint256 instances;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(delegationFactory) && logs[i].topics[0] == keccak256("InstanceCreated(address)")) {
-                address instance = abi.decode(logs[i].data, (address));
-                assertEq(Controlled(instance).controller(), address(fresh));
-                ++instances;
-            }
-        }
-        assertEq(instances, 4);
+        _assertDelegationControllers(bytes32(0));
+        _assertDelegationControllers(child);
+    }
+
+    function _assertDelegationControllers(bytes32 topicId) private view {
+        DemocracyCore.Topic memory topic = democracy.topicInfo(topicId);
+        assertEq(Delegation(address(topic.approveDelegation)).controller(), address(democracy));
+        assertEq(Delegation(address(topic.vetoDelegation)).controller(), address(democracy));
     }
 
     function testZeroDestinationIsRejectedBeforeCollectingStake() public {
@@ -118,9 +111,31 @@ contract DemocracyTest is DemocracyFixture {
         assertEq(token.balanceOf(voter), 100);
     }
 
+    function testRevokedActionSettlesWithoutExecutionAndRefundsLockedStake() public {
+        bytes32 topic = keccak256("payments");
+        address[] memory destinations = new address[](1);
+        destinations[0] = address(token);
+        bytes4[] memory selectors = new bytes4[](1);
+        selectors[0] = token.approve.selector;
+        vm.prank(address(democracy));
+        democracy.addTopicWithManifest(topic, proposalFactory, bytes32(0), STAKE, SIMPLE,
+            [START_DELAY, VOTING_DELAY, TABULATION_DELAY], destinations, selectors, keccak256("metadata"));
+        (Proposal approval, Proposal veto) =
+            _propose(topic, address(token), abi.encodeCall(token.approve, (delegate, 42)));
+        _decide(approval, veto, false);
+        vm.prank(address(democracy));
+        democracy.changeTopicAllowance(topic, destinations, selectors, new bool[](1));
+        vm.expectEmit(address(democracy));
+        emit DemocracyCore.ProposalSettled(address(approval), DemocracyCore.Settlement.PermissionRevoked);
+        (bool executed,) = democracy.executeProposal(approval);
+        assertFalse(executed);
+        assertEq(token.allowance(address(democracy), delegate), 0);
+        assertEq(token.balanceOf(voter), 100);
+    }
+
     function testApprovalAndVetoUseTheConfiguredDurations() public {
         uint256 start = vm.getBlockNumber() + START_DELAY;
-        (ProposalBase approval, ProposalBase veto) = _propose(0, delegate, "");
+        (Proposal approval, Proposal veto) = _propose(0, delegate, "");
         assertEq(approval.blockStart(), start);
         assertEq(approval.voteBlockEnd(), start + VOTING_DELAY);
         assertEq(veto.blockStart(), start + VOTING_DELAY);
@@ -131,7 +146,7 @@ contract DemocracyTest is DemocracyFixture {
 
     function testFundedProposalExecutesOnceAndItsFinalizedHistoryRemainsReadable() public {
         bytes memory action = abi.encodeCall(token.approve, (delegate, 42));
-        (ProposalBase approval, ProposalBase veto) = _propose(0, address(token), action);
+        (Proposal approval, Proposal veto) = _propose(0, address(token), action);
         assertEq(token.balanceOf(voter), 100 - STAKE);
         vm.deal(address(approval), 1 ether);
         vm.deal(address(veto), 2 ether);
@@ -160,7 +175,7 @@ contract DemocracyTest is DemocracyFixture {
     }
 
     function testVetoBlocksActionAndLeavesStakeLocked() public {
-        (ProposalBase approval, ProposalBase veto) =
+        (Proposal approval, Proposal veto) =
             _propose(0, address(token), abi.encodeCall(token.approve, (delegate, 42)));
         _decide(approval, veto, true);
         (bool executed,) = democracy.executeProposal(approval);

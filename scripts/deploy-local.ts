@@ -3,13 +3,17 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { createPublicClient, createWalletClient, getAddress, http, isAddress } from 'viem';
+import { createPublicClient, createWalletClient, getAddress, http, isAddress, isHex, parseAbiItem, zeroAddress, zeroHash } from 'viem';
+import { relayEndpoint } from '../app/config.ts';
+import { verifierDeployment } from '../utils/riscZeroVerifier.ts';
 import { foundry } from 'viem/chains';
-import type { Address } from 'viem';
+import type { Address, Hash } from 'viem';
 
 const run = promisify(execFile);
-const names = ['MiniMeTokenFactory', 'MiniMeToken', 'TestStatusNetwork', 'DelegationBase',
-  'DelegationInit', 'DelegationFactory', 'ProposalBase', 'ProposalInit', 'ProposalFactory', 'Democracy'] as const;
+const names = ['MiniMeTokenFactory', 'MiniMeToken', 'TestStatusNetwork', 'Delegation',
+  'DelegationFactory', 'Proposal', 'ProposalFactory', 'DemocracyFactory', 'NativeETHWeight', 'ERC20StorageWeightFactory',
+  'PackedProposalFactory', 'EnrolledProposalFactory'] as const;
+const spawned = parseAbiItem('event DemocracySpawned(address indexed democracy,address indexed parent,bytes32 indexed parentTopic,bytes32 manifestHash)');
 
 export async function deployLocal(rpcUrl: string, manifestPath: string) {
   const url = new URL(rpcUrl);
@@ -23,8 +27,27 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
   if (chainId !== foundry.id || !version.toLowerCase().includes('anvil')) {
     throw new Error('DeployLocal requires an Anvil node with chain ID 31337');
   }
-  const [sender] = await createWalletClient({ chain: foundry, transport }).getAddresses();
+  const wallet = createWalletClient({ chain: foundry, transport });
+  const [sender] = await wallet.getAddresses();
   if (!sender) throw new Error('Anvil has no unlocked deployer');
+  const env = { ...process.env };
+  delete env.RELAYER_PRIVATE_KEY;
+  const relayerUrl = env.RELAYER_PUBLIC_URL ? relayEndpoint(env.RELAYER_PUBLIC_URL) : undefined;
+  const viewWeightImageId = env.TOPIC_WEIGHT_IMAGE_ID;
+  const tallyImageId = env.TOPIC_TALLY_IMAGE_ID;
+  if (viewWeightImageId !== undefined && (!isHex(viewWeightImageId, { strict: true }) || viewWeightImageId.length !== 66 || viewWeightImageId === zeroHash)) {
+    throw Error('Invalid ERC-20 view program ID');
+  }
+  if (tallyImageId !== undefined && (!isHex(tallyImageId, { strict: true }) || tallyImageId.length !== 66)) {
+    throw Error('Invalid tally program ID');
+  }
+  if (tallyImageId && tallyImageId !== zeroHash && !env.TOPIC_TALLY_VERIFIER && env.TOPIC_VERIFIER_ARTIFACT) {
+    const artifact = verifierDeployment(await readFile(env.TOPIC_VERIFIER_ARTIFACT, 'utf8'));
+    const hash = await wallet.deployContract({ account: sender, ...artifact });
+    const receipt = await client.waitForTransactionReceipt({ hash });
+    if (receipt.status !== 'success' || !receipt.contractAddress) throw Error('Could not deploy the local tally verifier');
+    env.TOPIC_TALLY_VERIFIER = receipt.contractAddress;
+  }
 
   // Local nodes can share a chain ID. Keep each run's receipts and recovery files together.
   const runDir = await mkdtemp(join(tmpdir(), 'topic-democracy-deploy-'));
@@ -34,7 +57,7 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
       '--sender', sender, '--unlocked', '--broadcast', '--slow', '--non-interactive'],
     {
       env: {
-        ...process.env,
+        ...env,
         FOUNDRY_BROADCAST: broadcast,
         FOUNDRY_CACHE_PATH: join(runDir, 'cache'),
         FOUNDRY_OUT: join(runDir, 'out')
@@ -43,7 +66,7 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
     });
     const path = join(broadcast, 'DeployLocal.s.sol', String(chainId), 'run-latest.json');
     const { transactions } = JSON.parse(await readFile(path, 'utf8')) as {
-      transactions: { transactionType: string; contractName: string; contractAddress: string }[]
+      transactions: { transactionType: string; contractName: string; contractAddress: string; hash: Hash }[]
     };
     const addresses = {} as Record<typeof names[number], Address>;
     for (const name of names) {
@@ -54,7 +77,23 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
       if (!code || code === '0x') throw new Error(`No code for ${name} at ${address}`);
       addresses[name] = address;
     }
-    const manifest = { chainId, addresses };
+    const deployment = transactions.find(tx => tx.transactionType === 'CREATE' && tx.contractName === 'DemocracyFactory')!;
+    const { blockNumber } = await client.getTransactionReceipt({ hash: deployment.hash });
+    const originTx = transactions.find(tx => tx.transactionType === 'CALL' &&
+      tx.contractAddress.toLowerCase() === addresses.DemocracyFactory.toLowerCase());
+    if (!originTx) throw new Error('Missing local democracy launch');
+    const origin = await client.getTransactionReceipt({ hash: originTx.hash });
+    const events = await client.getLogs({ address: addresses.DemocracyFactory, event: spawned,
+      args: { parent: zeroAddress }, blockHash: origin.blockHash, strict: true });
+    const democracy = events.find(event => event.transactionHash === originTx.hash)?.args.democracy;
+    if (!democracy || (await client.getCode({ address: democracy }))?.length !== 92) {
+      throw new Error('Local democracy clone missing');
+    }
+    const manifest = { chainId, deploymentBlock: Number(blockNumber), rpcUrl, ...(viewWeightImageId ? { viewWeightImageId } : {}),
+      ...(relayerUrl ? { relayerUrl } : {}),
+      ...(tallyImageId && tallyImageId !== zeroHash ? { tallyImageId } : {}),
+      addresses: { ...addresses, Democracy: getAddress(democracy), ...(env.TOPIC_TALLY_VERIFIER && env.TOPIC_TALLY_VERIFIER !== zeroAddress
+        ? { TallyVerifier: getAddress(env.TOPIC_TALLY_VERIFIER) } : {}) } };
     await mkdir(dirname(manifestPath), { recursive: true });
     const draftDir = await mkdtemp(join(dirname(manifestPath), '.deployment-'));
     const draft = join(draftDir, 'manifest.json');

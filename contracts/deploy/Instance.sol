@@ -1,43 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity 0.9.0;
 
-import "./InstanceAbstract.sol";
-import "./DelegatedCall.sol";
+import {ERC1167} from "./ERC1167.sol";
+import {IInstance, InstanceStorage} from "./IInstance.sol";
 
-/**
- * @title Instance
- * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH) 
- * @dev Contract that forward everything through delegatecall to defined base
- */
-contract Instance is InstanceAbstract, DelegatedCall {
+/// @notice Deploys an ERC-1167 instance with a separate, construction-only initializer.
+contract Instance is InstanceStorage {
+    error MissingInitializer();
 
-    /**
-     * @notice delegatecall `_init` with `_initMsg` and set base as `_base` 
-     * @param _base base for delegatecall 
-     * @param _init constructor contract 
-     * @param _initMsg arguments to be passed for the single delegatecall on `_init` 
-     */
-    constructor(
-        InstanceAbstract _base,
-        InstanceAbstract _init,
-        bytes memory _initMsg
-    )
-        payable
-        DelegatedCall(address(_init), _initMsg)
-    {
-        base = _base;
+    constructor(IInstance implementation, IInstance initializer, bytes memory data) payable {
+        if (address(initializer) != address(0)) {
+            ERC1167.requireCode(address(initializer));
+            ERC1167.delegateInitialize(address(initializer), data);
+        } else if (data.length != 0) {
+            revert MissingInitializer();
+        }
+
+        // Split models reserve slot zero. Populate it after their constructor logic has run.
+        base = implementation;
+        ERC1167.install(address(implementation));
     }
-
-    /**
-     * @dev delegatecall everything (but declared functions) to `_target()`
-     * @notice Verify `base()` code to predict behavior
-     */
-    fallback()  
-        external 
-        payable 
-        delegateAndReturn(address(base)) 
-    { }
-
-    receive() external payable delegateAndReturn(address(base)) {}
-
 }
