@@ -15,7 +15,7 @@ Case numbers follow the `it` declarations in `test/proposal.js` and `test/democr
 | 46 | Signed choice, signer identity, chain, proposal address and sorted Merkle proof | `testMerkleProofBindsSignerChoiceChainAndProposal` |
 | 47 | Conflicts in either reveal order, direct-vote priority, reassignment of previously claimed indirect weight | `testConflictAfterApprove`, `testConflictAfterReject`, `testDirectVoteTakesPrecedenceOverSignaturesAndDelegates` |
 | 48–54, 56–62, 64–70 | Both signed choices through voting, reveal and finalization for qualified rejection, simple tie and simple approval | `testQualifiedSignedTieRejects`, `testSimpleSignedTieRejects`, `testSimpleSignedMajorityApproves` |
-| 72–77 | Precomputation gives the same recipient, reduces lookup gas, and counts the vote | `testPrecomputeShortensLookupWithoutChangingTheDelegate` |
+| 72–77 | Precomputation preserves the recipient and weight and reduces gas for both lookup and subsequent tabulation, excluding the cost of precomputation | `testPrecomputeShortensLookupWithoutChangingTheDelegate` |
 
 | Democracy case | Behavior | Forge test |
 | --- | --- | --- |
@@ -24,3 +24,7 @@ Case numbers follow the `it` declarations in `test/proposal.js` and `test/democr
 | 3 | An approved veto blocks the action | `testVetoBlocksActionAndLeavesStakeLocked` |
 
 Additional checks cover the strict qualified-majority threshold and fuzz all three quorums against voting-end snapshot balances and supply. Funded execution tests cover replay prevention, stake refunds, ETH recovery after execution, and the ability to execute after a recipient declines a withdrawal.
+
+The [ballot tests](foundry/ProposalBallots.t.sol) clear a child's default on the final voting block and verify that the tally retains the historical parent default and individual delegations. The [settlement tests](foundry/StakeRefund.t.sol) retry failed token payments, check the refund and recipient balances, and cover calls that legitimately return zero or no data.
+
+The [Anvil integration test](integration/governance.test.ts) verifies each proof and the total weight for batches of five and six signers. Both proposals request the same allowance starting from zero. A veto blocks the first action and the second succeeds without a veto.

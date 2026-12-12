@@ -57,7 +57,9 @@ Sub democracies can implement their own rules and become governed by the same tr
 
 Sign the EIP-712 message `Ballot(uint8 choice)` with choice 1 for Reject or 2 for Approve. The domain has name `Topic Democracy`, version `1`, the voting chain ID, and the proposal instance as `verifyingContract`. Pass the result of `ballot(chainId, proposal, choice)` to viem's `signTypedData`. [Ballot helpers](utils/signedVote.ts)
 
-Each Merkle leaf is `keccak256(0x00 || voteDigest || voter || signature)`, with the 32-byte digest from `getVoteHash(choice)`, the 20-byte voter address, and a canonical 65-byte signature. Use `voteLeaf` for each ballot and `ballotTree` to produce the root and inclusion proofs. Each internal node hashes its two children in ascending byte order. A direct vote takes precedence. If both signed choices from one voter are proven by `signedRevealBlockEnd`, their own and delegated weight goes into the neutral `Conflict` tally.
+Each Merkle leaf is `keccak256(0x00 || voteDigest || voter || signature)`, with the 32-byte digest from `getVoteHash(choice)`, the 20-byte voter address, and a canonical 65-byte signature. `getVotePrefixedHash(choice)` returns the same EIP-712 digest. Use `voteLeaf` for each ballot and `ballotTree` to produce the root and inclusion proofs. Keep the `0x` prefix and all leading zeros. The helpers reject inputs of the wrong width before hashing. Each internal node hashes its two children in ascending byte order.
+
+A direct vote takes precedence. If both signed choices from one voter are proven by `signedRevealBlockEnd`, their own and delegated weight goes into the neutral `Conflict` tally.
 
 Absolutely free to vote, outsourcing the cost to the execution of proposal.
 
@@ -133,6 +135,10 @@ npm test
 
 Start `anvil --hardfork cancun --chain-id 31337` in one terminal. Run `npm run deploy:local` in another. Set `ANVIL_RPC_URL` to use a different local port. The script deploys the token and governance factories, hands the token to the test mint controller, and writes the verified contract addresses to `deployments/31337.json`. The local root topic uses simple majority, zero stake, and start, voting and tabulation delays of 3, 7 and 12 blocks. [Deployment script](script/DeployLocal.s.sol)
 
-Finalized proposals keep their results on chain. Democracy consumes an action once, and a failed target call or stake refund reverts the transaction so execution can be retried. A finalized proposal's controller can recover its ETH separately with `withdrawEther(recipient)`.
+### Action execution
+
+Finalized proposals keep their results on chain. If the target reverts or the stake refund fails, the transaction rolls back. Anyone can retry `executeProposal` after the cause is resolved. A successful retry executes the action and refunds the stake once. A finalized proposal's controller can recover its ETH separately with `withdrawEther(recipient)`.
+
+For direct calls with the ERC-20 selectors `transfer`, `transferFrom` and `approve`, Democracy requires a returned value to be ABI-encoded `true`. The proposal's original stake token must always return this value. Other contracts with these selectors can omit the return value. A returned `false` rolls back the action and refund. Democracy passes through the return data of other calls without interpreting it as a boolean.
 
 The React delegation app is retained for a separate frontend migration. Commit `61136a9` contains its Embark environment and the Solidity 0.7.3 checkpoint.
