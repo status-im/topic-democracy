@@ -1,6 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { createPublicClient, encodeAbiParameters, getAddress, http, keccak256, parseAbi, parseAbiItem, parseAbiParameters, sha256, zeroAddress } from 'viem';
 import type { Address, PublicClient } from 'viem';
+import { legacyTrackFallback } from '../utils/legacyTrack.ts';
 import { allocateWeight, key, replayInbox, tallyKeys, type Election, type InboxEntry } from '../utils/referenceTally.ts';
 
 const rules = parseAbi([
@@ -92,9 +93,10 @@ export async function exportElection(client: PublicClient, track: Address, sugge
   if (!Number.isSafeInteger(height)) throw Error('Unsupported closing height');
   const blockHash = (await client.getBlock({ blockNumber: close })).hash;
   const query = { ...contract, blockNumber: close };
-  const [chainId, start, source, token, delegation, action, quorum, enrolled, pinned, digest, count, batches] = await Promise.all([
+  const [chainId, start, assetSource, reportedSource, delegation, action, quorum, enrolled, pinned, digest, count, batches] = await Promise.all([
     client.getChainId(), client.readContract({ ...query, functionName: 'blockStart' }),
-    client.readContract({ ...query, functionName: 'token' }), client.readContract({ ...query, functionName: 'tallySource' }),
+    client.readContract({ ...query, functionName: 'token' }),
+    client.readContract({ ...query, functionName: 'tallySource' }).catch(error => legacyTrackFallback(client, query, error)),
     client.readContract({ ...query, functionName: 'delegation' }),
     client.readContract({ ...query, functionName: 'dataHash' }), client.readContract({ ...query, functionName: 'quorum' }),
     client.readContract({ ...query, functionName: 'enrollmentRequired' }), client.readContract({ ...query, functionName: 'pinnedSource' }),
@@ -103,8 +105,9 @@ export async function exportElection(client: PublicClient, track: Address, sugge
   ]);
   // Discover holders on the original asset. The journal and guest use the track itself as
   // the weight source when it filters a frozen list of quorum exceptions.
-  if ((!enrolled || pinned !== zeroAddress) && pinned !== source) throw Error('Track is not configured for this weight source');
-  if (token !== source && key(token) !== key(track)) throw Error('Unexpected tally source');
+  const tallySource = reportedSource ?? assetSource;
+  if ((!enrolled || pinned !== zeroAddress) && pinned !== assetSource) throw Error('Track is not configured for this weight source');
+  if (tallySource !== assetSource && key(tallySource) !== key(track)) throw Error('Unexpected tally source');
   const inbox: InboxEntry[] = [], enrolledHolders = new Set<Address>();
   let nextBatch = 0n;
   for await (const log of logRanges(start, close, async (fromBlock, toBlock) => {
@@ -120,12 +123,12 @@ export async function exportElection(client: PublicClient, track: Address, sugge
   const replay = await replayInbox(chainId, track, inbox);
   if (replay.digest !== digest || replay.count !== count || nextBatch !== batches) throw Error('Reconstructed inbox does not match the sealed track');
   if (enrolled && BigInt(enrolledHolders.size) !== await client.readContract({ ...query, functionName: 'enrolledCount' })) throw Error('Incomplete enrollment history');
-  const candidates = enrolled ? enrolledHolders : suggestions ? new Set(suggestions.map(a => key(getAddress(a)))) : await discoverHolders(client, source, close);
+  const candidates = enrolled ? enrolledHolders : suggestions ? new Set(suggestions.map(a => key(getAddress(a)))) : await discoverHolders(client, assetSource, close);
   const balances = new Map<Address, bigint>();
   const snapshot = { abi: weight, account: track, blockNumber: close };
   await visit([...candidates], async holder => {
     if (enrolled && !await client.readContract({ ...query, functionName: 'enrolled', args: [holder] })) throw Error('Unexpected enrolled holder');
-    const value = await client.readContract({ ...snapshot, address: token, functionName: 'balanceOfAt', args: [holder, close] });
+    const value = await client.readContract({ ...snapshot, address: tallySource, functionName: 'balanceOfAt', args: [holder, close] });
     if (enrolled || value > 0n) balances.set(holder, value);
   });
   const holders = [...balances.keys()].sort(), edges = new Map<Address, Address>();
@@ -138,17 +141,17 @@ export async function exportElection(client: PublicClient, track: Address, sugge
     });
     frontier = [...next].filter(node => !edges.has(node) && !replay.choices.has(node));
   }
-  const supply = !enrolled || quorum !== 2 ? await client.readContract({ ...snapshot, address: token, functionName: 'totalSupplyAt', args: [close] }) : undefined;
+  const supply = !enrolled || quorum !== 2 ? await client.readContract({ ...snapshot, address: tallySource, functionName: 'totalSupplyAt', args: [close] }) : undefined;
   const eligible = enrolled ? [...balances.values()].reduce((sum, v) => sum + v, 0n) : supply!;
   const totals = allocateWeight(balances, edges, replay.choices, eligible);
   const approved = quorum === 2 ? totals.approve > totals.reject : totals.approve > (quorum === 0 ? (3n * supply!) / 5n : supply! / 2n);
   const journalDigest = sha256(encodeAbiParameters(
     parseAbiParameters('uint256,address,bytes32,address,address,uint256,bytes32,bytes32,uint256,uint256,uint256[5]'),
-    [BigInt(chainId), track, action, token, delegation, close, blockHash, digest, count, BigInt(quorum),
+    [BigInt(chainId), track, action, tallySource, delegation, close, blockHash, digest, count, BigInt(quorum),
       tallyKeys.map(k => totals[k]) as [bigint, bigint, bigint, bigint, bigint]]
   ));
   if ((await client.getBlock({ blockNumber: close })).hash !== blockHash) throw Error('Closing block reorganized during export. Retry.');
-  const election: Election = { chainId, track, action, token, delegation, close: height, quorum, inbox, holders, nodes: [...edges.keys()].sort() };
+  const election: Election = { chainId, track, action, token: tallySource, delegation, close: height, quorum, inbox, holders, nodes: [...edges.keys()].sort() };
   return { election, report: { blockHash, enrolled, digest, journalDigest, count, batches, voters: replay.choices.size, eligibleHolders: holders.length,
     nodes: edges.size, ...totals, supply, approved } };
 }

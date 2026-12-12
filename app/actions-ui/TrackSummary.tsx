@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { formatUnits, parseAbi, zeroHash } from 'viem';
 import type { Address, Hex, PublicClient } from 'viem';
+import { legacyTrackFallback } from '../../utils/legacyTrack.ts';
 import { useGovernance } from '../governance.tsx';
 import { explain } from './common.tsx';
 import { tokenAbi, track, unsupportedRead } from './contracts.ts';
-import { readERC20Source } from './erc20Proof.ts';
+import { readERC20Source, storageWeightAbi } from './erc20Proof.ts';
 import { ExceptionList } from './QuorumExceptions.tsx';
 import type { ViewPolicy } from './viewWeight.ts';
 import { cachedWeight } from './proofSnapshot.ts';
@@ -16,7 +17,7 @@ const progressAbi = parseAbi([
   'function processedBatches() view returns (uint256)', 'function coveredWeight() view returns (uint256)', 'function unrepresented() view returns (uint256)',
   'function countedHolders() view returns (uint256)', 'function enrolledCount() view returns (uint256)'
 ]);
-type Rules = { start: bigint; end: bigint; revealEnd: bigint; delegation: Address; token: Address; asset?: Address; weth?: boolean; view?: ViewPolicy; enrollment?: boolean; proofEnabled?: boolean; optimisticPolicy?: OptimisticPolicy; decimals: number; unit: string; quorum: number; exceptions: readonly Address[] };
+type Rules = { start: bigint; end: bigint; revealEnd: bigint; delegation: Address; token: Address; asset?: Address; weth?: boolean; view?: ViewPolicy; enrollment?: boolean; proofEnabled?: boolean; optimisticPolicy?: OptimisticPolicy; decimals: number; unit: string; quorum: number; exceptions: readonly Address[]; legacy: boolean };
 type State = { observedAt: bigint; last: bigint; result: number; approves: bigint; rejects: bigint; conflicts: bigint; total?: bigint; effective?: string; progress?: Awaited<ReturnType<typeof tallyProgress>>; optimistic?: OptimisticState };
 export type TrackState = Rules & State;
 export function acceptsVoteAt(state: Pick<Rules, 'start' | 'end'>, inclusionBlock: bigint) {
@@ -57,7 +58,7 @@ async function readRules(client: PublicClient, address: Address, blockNumber: bi
     client.readContract({ ...query, functionName: 'blockStart' }), client.readContract({ ...query, functionName: 'voteBlockEnd' }),
     client.readContract({ ...query, functionName: 'signedRevealBlockEnd' }), client.readContract({ ...query, functionName: 'delegation' }),
     client.readContract({ ...query, functionName: 'token' }), client.readContract({ ...query, functionName: 'quorum' }),
-    client.readContract({ ...query, functionName: 'quorumExceptions' }),
+    client.readContract({ ...query, functionName: 'quorumExceptions' }).catch(error => legacyTrackFallback(client, query, error)),
     client.readContract({ ...query, abi: progressAbi, functionName: 'enrollmentRequired' }).catch(unsupportedRead)
   ]);
   const [layout, imageId] = await Promise.all([
@@ -71,7 +72,8 @@ async function readRules(client: PublicClient, address: Address, blockNumber: bi
   ]);
   const [[decimals, symbol], optimisticPolicy] = await Promise.all([metadataReads, imageId !== zeroHash ? readOptimisticPolicy(client, address, blockNumber) : undefined]);
   const hasDecimals = decimals.status === 'fulfilled';
-  return { start, end, revealEnd, delegation, token, exceptions, optimisticPolicy, proofEnabled: imageId !== zeroHash, asset: layout?.asset, view: layout && 'verifier' in layout ? layout : undefined,
+  return { start, end, revealEnd, delegation, token, exceptions: exceptions ?? [], legacy: exceptions === undefined,
+    optimisticPolicy, proofEnabled: imageId !== zeroHash, asset: layout?.asset, view: layout && 'verifier' in layout ? layout : undefined,
     weth: !!layout && 'totalSupplySlot' in layout && layout.totalSupplySlot === undefined, enrollment, quorum, decimals: hasDecimals ? decimals.value : 0,
     unit: hasDecimals ? (symbol.status === 'fulfilled' ? symbol.value : 'tokens') : 'base units' };
 }
@@ -91,7 +93,9 @@ export function useTrackState(address: Address) {
       const canonical = previous && previous.client === client && previous.address === address && previous.height <= currentBlock &&
         (previous.height === currentBlock ? currentBlockHash : (await client.getBlock({ blockNumber: previous.height })).hash) === previous.hash;
       const r = canonical ? previous.rules : await readRules(client, address, currentBlock);
-      const readSupply = () => client.readContract({ ...query, functionName: 'quorumSupply' });
+      const readSupply = () => r.legacy
+        ? client.readContract({ address: r.token, abi: storageWeightAbi, functionName: 'totalSupplyAt', args: [r.end], blockNumber: currentBlock })
+        : client.readContract({ ...query, functionName: 'quorumSupply' });
       const progressRead = r.enrollment !== undefined ? tallyProgress(client, address, currentBlock, r.enrollment) : Promise.resolve(undefined);
       const [last, result, approves, rejects, conflicts, total, effective, progress, optimistic] = await Promise.all([
         client.readContract({ ...query, functionName: 'tabulationBlockEnd' }),
