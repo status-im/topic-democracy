@@ -39,6 +39,16 @@ type TopicKey = { democracy: Address; id: Hex; digest: Hex };
 function checkContext(value: JsonValue | undefined, expected: string, field: string) {
   if (value !== undefined && (typeof value !== 'string' || !same(value, expected))) throw new Error('Manifest ' + field + ' differs from the chain.');
 }
+function checkPolicy(value: JsonValue | undefined, topic: TopicItem | undefined) {
+  if (value === undefined) return;
+  // Only these terms are immutable. Governance can later change factories and permissions.
+  if (!topic || !value || typeof value !== 'object' || Array.isArray(value) ||
+      value.stake !== topic.stake.toString() || value.quorum !== topic.quorum ||
+      value.startDelay !== topic.startDelay.toString() || value.votingDelay !== topic.votingDelay.toString() ||
+      value.tabulationDelay !== topic.tabulationDelay.toString()) {
+    throw new Error('Manifest voting policy differs from the chain.');
+  }
+}
 function checkRole(value: JsonValue | undefined, role: TrustChoice) {
   if (value === undefined) return;
   if (!value || typeof value !== 'object' || Array.isArray(value) || value.specialize !== role.specialize) throw new Error('Manifest delegation relationship differs from the launch.');
@@ -113,7 +123,9 @@ export class GovernanceIndex {
     });
     if ((await client.getBlock({ blockNumber: head })).hash !== block.hash) throw new Error('Chain reorganized during sync. Refresh to retry.');
     this.checkpoint = { number: head, hash: block.hash }; this.democracies = democracies; this.keys = keys; this.proposals = proposals;
-    return { directory: { democracies, topics, proposals }, head, hash: block.hash, continued: valid };
+    const roots = new Map(topics.filter(t => t.id === zeroHash).map(t => [t.democracy, t]));
+    const directory = { democracies: democracies.map(d => ({ ...d, rootTopic: roots.get(d.address) })), topics, proposals };
+    return { directory, head, hash: block.hash, continued: valid };
   }
   async enrich<T extends DemocracyItem | TopicItem | ProposalItem>(item: T, kind: Manifest['kind']): Promise<T> {
       if (item.digest === zeroHash) return item;
@@ -126,6 +138,7 @@ export class GovernanceIndex {
         if ('parentTopic' in item) {
           checkContext(context.parent, item.parent, 'parent');
           checkContext(context.parentTopic, item.parentTopic, 'parent topic');
+          checkPolicy(context.policy, item.rootTopic);
           if (item.launch) {
             checkContext(context.token, item.launch.token, 'launch token');
             checkContext(context.bondAsset, item.launch.bondAsset ?? zeroAddress, 'configured bond asset');
@@ -133,7 +146,11 @@ export class GovernanceIndex {
             checkRole(context.approval, item.launch.approval); checkRole(context.veto, item.launch.veto);
           }
         }
-        if ('id' in item) { checkContext(context.topic, item.id, 'topic'); checkContext(context.parent, item.parent, 'parent'); }
+        if ('id' in item) {
+          checkContext(context.topic, item.id, 'topic');
+          checkContext(context.parent, item.parent, 'parent');
+          checkPolicy(context.policy, item);
+        }
         if ('approval' in item) {
           checkContext(context.topic, item.topic, 'topic');
           const a = manifest.action;

@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import {
   createPublicClient, createTestClient, custom, getContract, http, parseAbi, parseEventLogs,
-  publicActions, sha256, walletActions, zeroAddress, zeroHash,
+  publicActions, sha256, toHex, walletActions, zeroAddress, zeroHash,
 } from 'viem';
 import type { Address, EIP1193RequestFn, Hex } from 'viem';
 import { foundry } from 'viem/chains';
@@ -101,7 +101,8 @@ test('directory follows canonical logs and verifies metadata independently of wa
     ['Root democracy','Orphaned democracy','Orphaned grandchild']);
 
   await chain.revert({ id: snapshot });
-  const sibling = await launch(config.addresses.Democracy, 'Replacement child');
+  const rootPolicy = { stake: '0', quorum: 2, startDelay: '3', votingDelay: '7', tabulationDelay: '12' };
+  const sibling = await launch(config.addresses.Democracy, 'Replacement child', { policy: rootPolicy });
   assert.equal(sibling, child, 'A different history can reuse the same contract address');
   await chain.mine({ blocks: 2 });
   ranges.length = 0;
@@ -116,22 +117,30 @@ test('directory follows canonical logs and verifies metadata independently of wa
   const badVeto = await launch(child, 'Misstated veto role', { veto: { ...fresh, specialize: false } });
   const badParent = await launch(child, 'Misstated parent', { parent: config.addresses.Democracy });
   const misplaced = await launch(child, 'Misstated parent topic', { parentTopic: sha256('0xff') });
+  const badPolicy = await launch(child, 'Misstated quorum', { policy: { ...rootPolicy, quorum: 1 } });
   // Seed governed topics directly on the isolated fixture. The viem governance suite
   // independently exercises exactly this self-call through a passed proposal.
   await chain.setBalance({ address: child, value: 10n ** 18n });
   await chain.impersonateAccount({ address: child });
-  const topicIds = [sha256('0x01'), sha256('0x02'), sha256('0x03')];
+  const policy = { ...rootPolicy, stake: '100' };
+  const invalid: Manifest['context'][] = [
+    { democracy: config.addresses.Democracy }, { topic: zeroHash }, { parent: sha256('0xee') },
+    { policy: rootPolicy }, { policy: { ...policy, quorum: 1 } }, { policy: { ...policy, startDelay: '2' } },
+    { policy: { ...policy, votingDelay: '8' } }, { policy: { ...policy, tabulationDelay: '13' } }, { policy: null },
+  ];
+  const contexts = [...invalid, { policy }, {}];
+  const topicIds = contexts.map((_, i) => sha256(toHex(i + 1)));
   for (const [i, id] of topicIds.entries()) {
-    const context = { democracy: i === 0 ? config.addresses.Democracy : child,
-      topic: i === 1 ? zeroHash : id, parent: i === 2 ? id : zeroHash };
-    const digest = save({ version: 1, kind: 'topic', chainId: foundry.id, title: 'Incorrect topic context', description: '', context });
-    const hash = await democracy.write.addTopicWithManifest([id, config.addresses.ProposalFactory, zeroHash, 0n,
+    const context = { democracy: child, topic: id, parent: zeroHash, proposalFactory: config.addresses.ProposalFactory, ...contexts[i] };
+    const digest = save({ version: 1, kind: 'topic', chainId: foundry.id, title: 'Governed topic', description: '', context });
+    const hash = await democracy.write.addTopicWithManifest([id, config.addresses.ProposalFactory, zeroHash, 100n,
       2, [3n, 7n, 12n], [], [], digest], { account: child, gas: 1_500_000n });
     assert.equal((await chain.waitForTransactionReceipt({ hash })).status, 'success');
   }
   await chain.stopImpersonatingAccount({ address: child });
-  const amended = await index.hydrate((await index.scan()).directory);
-  for (const address of [authorities, badVeto, badParent, misplaced]) {
+  const raw = (await index.scan()).directory;
+  const amended = await index.hydrate(raw);
+  for (const address of [authorities, badVeto, badParent, misplaced, badPolicy]) {
     const launch = amended.democracies.find(d => d.address === address)!;
     assert.ok(launch.metadataError, 'Mismatched launch context must not supply trusted labels');
     assert.equal(launch.manifest, undefined);
@@ -139,11 +148,24 @@ test('directory follows canonical logs and verifies metadata independently of wa
     assert.deepEqual(launch.launch?.veto, fresh);
     assert.equal(launch.launch?.token, config.addresses.MiniMeToken);
   }
-  for (const id of topicIds) {
+  // Pruned transaction bodies still leave the root topic available to validate policy.
+  const withoutLaunch = (address: Address) => index.enrich({ ...raw.democracies.find(d => d.address === address)!, launch: undefined }, 'democracy');
+  assert.match((await withoutLaunch(badPolicy)).metadataError ?? '', /policy/);
+  assert.equal((await withoutLaunch(sibling)).manifest?.title, 'Replacement child');
+  for (const [i, id] of topicIds.entries()) {
     const topic = amended.topics.find(t => t.id === id)!;
+    assert.equal(topic.stake, 100n);
+    if (i >= invalid.length) {
+      assert.equal(topic.manifest?.title, 'Governed topic');
+      continue;
+    }
     assert.equal(topic.manifest, undefined);
+    assert.notEqual(topic.title, 'Governed topic');
     assert.ok(topic.metadataError, 'Mismatched governed topic context must remain unverified');
   }
+  const configured = raw.topics.find(t => t.id === topicIds[invalid.length])!;
+  assert.equal((await index.enrich({ ...configured, proposalFactory: account }, 'topic')).manifest?.title, 'Governed topic',
+    'A later factory change does not invalidate the original policy');
   const beforeProposals = await chain.snapshot();
   const blank: Manifest = { version: 1, kind: 'proposal', chainId: foundry.id, title: 'Mint budget', context: { democracy: child },
     description: 'A decision', action: { topic: zeroHash, destination: account, data: '0x1234' } };
