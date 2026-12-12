@@ -118,12 +118,17 @@ test('ERC-20 claims use the exception proof after tabulation while an unused vet
     const vetoClose = await client.readContract({ address: veto, abi, functionName: 'voteBlockEnd' });
     assert.equal(vetoClose, close + 8n);
     await advance(await client.readContract({ address: proposal, abi, functionName: 'blockStart' }));
-    await client.writeContract({ address: proposal, abi, functionName: 'voteDirect', args: [2], account: holder });
+    // Anvil can return a hash before mining the vote. Measuring the gap too early would
+    // advance one block too far and leave no slot for tabulation after the two proofs.
+    const vote = await client.writeContract({ address: proposal, abi, functionName: 'voteDirect', args: [2], account: holder });
+    assert.equal((await client.waitForTransactionReceipt({ hash: vote })).status, 'success');
     await advance(close + 1n);
+    assert.equal(await client.getBlockNumber(), close + 1n);
     await proposalLink.click();
     await page.getByLabel('Voter or token holder').fill(holder);
     await press('Prove ERC-20 balance');
     await expect(page.getByRole('status').filter({ hasText: /balance for.*100 base units/ })).toBeVisible(wait);
+    assert.equal(await client.getBlockNumber(), close + 3n);
     await press('Tabulate direct vote');
     await expect(page.getByText('Direct vote tabulated.')).toBeVisible(wait);
     assert.equal(await client.getBlockNumber(), close + 4n);
