@@ -103,7 +103,7 @@ function UnfinishedRecovery({ democracy, proposal, verified }: ActionProps) {
   </fieldset>;
 }
 function TrackActions({ democracy, proposal, verified, selected, window, otherResult }: ActionProps & { selected: Address; window?: TrackState; otherResult?: number }) {
-  const { account, addresses, client, currentBlock, transact } = useGovernance();
+  const { account, addresses, client, currentBlock, transact, privateFormRevision } = useGovernance();
   const [holder, setHolder] = useState('');
   const packed = window?.enrollment === undefined ? undefined : { enrollmentRequired: window.enrollment, proofEnabled: !!window.proofEnabled };
   const task = useAction();
@@ -150,7 +150,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
   return <>{!account && !done && <div className="vote-info"><Info size={18}/>
     {t('Connect a wallet to sign or send transactions.', 'Conecte uma carteira para assinar ou enviar transações.')}<WalletPrompt/></div>}
     {!verified && <p>{t('Signing requires verified proposal metadata and matching on-chain calldata.', 'Para assinar, verifique os dados da proposta e a correspondência da chamada na rede.')}</p>}
-    {window.privateImage && window.privateTrack ? <PrivateBallots key={account ?? 'reader'} state={window} data={window.privateTrack} admissionImageId={window.privateImage} verified={verified} settled={proposal.settled !== undefined} /> : <>
+    {window.privateImage && window.privateTrack ? <PrivateBallots key={privateFormRevision} state={window} data={window.privateTrack} admissionImageId={window.privateImage} verified={verified} settled={proposal.settled !== undefined} /> : <>
     <div className="ballot-grid">
       <div className="direct-vote">
         <h3>{t('Vote directly on-chain', 'Voto direto na rede')}</h3>

@@ -14,7 +14,7 @@ import { createPublisher } from '../../relayer/publisher.ts';
 import { relayServer } from '../../relayer/server.ts';
 import { RelayStore } from '../../relayer/store.ts';
 import { ballot } from '../../utils/signedVote.ts';
-import { dashboardFixture } from './fixture.ts';
+import { dashboardFixture, holdWalletResponse } from './fixture.ts';
 
 test('a voter signs without paying gas and a collector with no wallet submits a batch and verifies its on-chain receipt', { timeout: 120_000 }, async t => {
   const { browser, url, rpcUrl, client, installWallet, deployment } = await dashboardFixture(t);
@@ -85,6 +85,23 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   const signApproval = page.getByRole('button', { name: 'Sign and send to relayer', exact: true });
   await expect(signApproval).toBeEnabled(wait);
   const nonce = await client.getTransactionCount({ address: voter });
+  const signature = await holdWalletResponse(page, rpcUrl, 'eth_signTypedData_v4');
+  let downloads = 0;
+  page.on('download', () => { downloads++; });
+  await signApproval.click();
+  try {
+    await expect.poll(signature.pending, wait).toBe(true);
+    await page.locator('.top-controls .connected').click();
+    await press(page, 'Disconnect wallet');
+  } finally {
+    signature.release();
+  }
+  await expect(page.getByText('Processing…', { exact: true })).toHaveCount(0, wait);
+  assert.equal(downloads, 0);
+  assert.equal(store.next(chainId, proposal, 10).length, 0);
+  await expect(page.getByRole('alert')).toContainText('Wallet account or network changed');
+  await page.getByRole('button', { name: 'Connect wallet', exact: true }).first().click();
+  await expect(signApproval).toBeEnabled(wait);
   const [download] = await Promise.all([page.waitForEvent('download'), signApproval.click()]);
   await status(page, /Relayer accepted 1 signed ballot/);
   assert.equal(await client.getTransactionCount({ address: voter }), nonce);

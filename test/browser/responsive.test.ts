@@ -4,7 +4,7 @@ import test from 'node:test'
 import { expect, type Page } from '@playwright/test'
 import { encodeFunctionData, parseAbi, toFunctionSelector, zeroHash } from 'viem'
 import { createManifestStore } from '../../storage/manifest.ts'
-import { dashboardFixture } from './fixture.ts'
+import { dashboardFixture, holdWalletResponse } from './fixture.ts'
 
 const abi = parseAbi([
   'function mint(uint256)', 'function generateTokens(address,uint256)',
@@ -139,6 +139,22 @@ test('Portuguese navigation, read-only search and connected voting at desktop an
   }
   await expect(page.getByRole('alert')).toContainText('A conta ou a rede mudou', wait)
   assert.equal(await client.getTransactionCount({ address: account }), nonce)
+  await page.unroute(deployment.rpcUrl + '*')
+  await page.getByRole('button', { name: 'Conectar carteira' }).first().click()
+  await expect(page.locator('.top-controls .connected')).toBeVisible(wait)
+  // viem checks the chain once more after the two application checks.
+  const chainCheck = await holdWalletResponse(page, deployment.rpcUrl, 'eth_chainId', 3)
+  await page.getByRole('button', { name: 'Votar a favor', exact: true }).click()
+  try {
+    await expect.poll(chainCheck.pending, wait).toBe(true)
+    await page.locator('.top-controls .connected').click()
+    await page.getByRole('button', { name: 'Desconectar carteira' }).click()
+  } finally {
+    chainCheck.release()
+  }
+  await expect(page.getByText('Processando…', { exact: true })).toHaveCount(0, wait)
+  assert.equal(await client.getTransactionCount({ address: account }), nonce)
+  await expect(page.getByRole('alert')).toBeVisible()
   await page.getByRole('button', { name: 'Conectar carteira' }).first().click()
   await expect(page.locator('.top-controls .connected')).toBeVisible(wait)
   await page.getByRole('link', { name: 'Gerenciar delegação' }).click()

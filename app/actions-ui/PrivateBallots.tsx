@@ -16,7 +16,7 @@ import { ViewWeightReceipt } from './ViewWeightReceipt.tsx';
 export function PrivateBallots({ state, data, admissionImageId, verified, settled }: {
   state: TrackState; data: NonNullable<TrackState['privateTrack']>; admissionImageId: Hex; verified: boolean; settled: boolean
 }) {
-  const { account, chainId, client, currentBlock, privateRelayerUrl, sign, transact } = useGovernance();
+  const { account, chainId, client, currentBlock, privateRelayerUrl, sign, transact, assertSession } = useGovernance();
   const [key, setKey] = useState(''), [holder, setHolder] = useState('');
   const [pairing, setPairing] = useState(''), [choice, setChoice] = useState<1 | 2>(2), [kind, setKind] = useState<0 | 1>(0);
   const [ballot, setBallot] = useState<PrivateEnvelope>(), [id, setId] = useState(''), [position, setPosition] = useState('');
@@ -39,6 +39,7 @@ export function PrivateBallots({ state, data, admissionImageId, verified, settle
     const typed = privateCommand(chainId, track, data.config, choice, salt);
     const signature = kind === 0 ? await sign(typed) : '0x';
     if (kind === 0 && getAddress(await recoverTypedDataAddress({ ...typed, signature })) !== getAddress(account)) throw Error(t('The signing account changed.', 'A conta usada para assinar mudou.'));
+    assertSession();
     setPairing(''); setProving(true);
     try {
       const reply = await fetch(url, { method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',

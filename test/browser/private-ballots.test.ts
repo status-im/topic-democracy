@@ -120,8 +120,18 @@ test('a private track uses the local voter prover, publishes ciphertext, verifie
   await page.getByRole('button', { name: 'Disconnect wallet' }).click();
   await expect(pairing).toHaveValue('');
   await expect(privateChoice).toHaveValue('2');
+  await privateChoice.selectOption('1');
+  await pairing.fill('reader-pairing');
+  const imported = { version: 1, chainId: 31337, proposal: track, envelope: toHex(7, { size: 166 }), seal: toHex(3, { size: 260 }) };
+  await page.getByLabel('Import encrypted ballot or inclusion receipt').setInputFiles({
+    name: 'reader.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(imported)),
+  });
+  await expect(page.getByText('Encrypted ballot loaded.')).toBeVisible(wait);
   await page.getByRole('button', { name: 'Connect wallet', exact: true }).first().click();
   await expect(page.locator('.top-controls .connected')).toBeVisible(wait);
+  await expect(privateChoice).toHaveValue('1');
+  await expect(pairing).toHaveValue('reader-pairing');
+  await expect(page.getByLabel('Ciphertext hash', { exact: true })).toHaveValue(sha256(imported.envelope));
   assert.equal(await page.getByRole('button', { name: 'Vote approve' }).count(), 0);
   assert.equal(await page.getByText('Portable signed ballots', { exact: true }).count(), 0);
   const read = { address: track, abi: privateAbi };

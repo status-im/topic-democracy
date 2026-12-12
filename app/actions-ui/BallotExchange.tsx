@@ -23,7 +23,7 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
   proposal: Address; voting: boolean; tabulating: boolean; verified: boolean;
   mode?: { enrollmentRequired: boolean; proofEnabled: boolean }; canCount: boolean
 }) {
-  const { account, chainId, client, sign, transact, relayerUrl } = useGovernance();
+  const { account, chainId, client, sign, transact, relayerUrl, assertSession } = useGovernance();
   const [votes, setVotes] = useState<SignedBallot[]>([]);
   const [choice, setChoice] = useState<1 | 2>(2);
   const [position, setPosition] = useState('');
@@ -39,6 +39,7 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
     const signature = await sign(ballot(chainId, proposal, choice));
     const file = makeFile(chainId, proposal, [{ choice, voter: account, signature }]);
     const { votes: checked } = await readBallotFile(JSON.stringify(file), chainId, proposal);
+    assertSession();
     const merged = mergeBallots(chainId, proposal, [...votes, ...checked]);
     setVotes(merged); if (merged.length !== votes.length) setPosition('');
     downloadBallot(prefix + '-' + account + '.json', file);

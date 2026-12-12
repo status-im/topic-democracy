@@ -6,12 +6,30 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { preview } from 'vite'
-import { chromium, type BrowserContext } from '@playwright/test'
+import { chromium, type BrowserContext, type Page, type Route } from '@playwright/test'
 import { createTestClient, http, publicActions, walletActions } from 'viem'
 import { foundry } from 'viem/chains'
 import { deployLocal } from '../../scripts/deploy-local.ts'
 import { createPublisher, publisherConfig } from '../../storage/server.ts'
 import { startKubo } from '../storage/kubo.ts'
+
+// Delay the test wallet's RPC without blocking the dashboard's polling requests.
+export async function holdWalletResponse(page: Page, rpcUrl: string, method: string, occurrence = 1) {
+  let pending = false
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  async function handle(route: Route) {
+    const body = route.request().method() === 'POST' && route.request().postDataJSON()
+    if (body.method !== method || !String(body.id).startsWith('wallet-') || --occurrence !== 0) {
+      return route.fallback()
+    }
+    pending = true
+    await gate
+    await route.continue()
+  }
+  await page.route(rpcUrl + '*', handle)
+  return { pending: () => pending, release }
+}
 
 export async function dashboardFixture(t: TestContext) {
   const temp = await mkdtemp(join(tmpdir(), 'topic-democracy-browser-'))
@@ -73,7 +91,7 @@ export async function dashboardFixture(t: TestContext) {
         async request({ method, params }: { method: string; params?: unknown[] }) {
           const rpcMethod = method === 'eth_requestAccounts' ? 'eth_accounts' : method
           const response = await fetch(rpcUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ jsonrpc: '2.0', id: ++sequence, method: rpcMethod, params: params ?? [] }) })
+            body: JSON.stringify({ jsonrpc: '2.0', id: 'wallet-' + ++sequence, method: rpcMethod, params: params ?? [] }) })
           const result = await response.json()
           if (result.error) throw Object.assign(new Error(result.error.message), result.error)
           return rpcMethod === 'eth_accounts' ? result.result.slice(accountIndex, accountIndex + 1) : result.result
