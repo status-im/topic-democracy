@@ -49,7 +49,7 @@ export function OptimisticTally({ track, policy, state, end, verified, settled, 
   }
   return <fieldset><legend>Optimistic tally</legend>
     <dl>
-      <dt>Tally status</dt><dd>{optimisticStatus(state, policy, currentBlock)}</dd>
+      <dt>Tally status</dt><dd>{optimisticStatus(state, policy, currentBlock, end)}</dd>
       <dt>Assertion bond / challenge bond</dt><dd>{bondUnits(policy.assertionBond)} / {bondUnits(policy.challengeBond)}</dd>
       {!native && <><dt>Bond token</dt><dd><code>{policy.collateral}</code></dd></>}
       <dt>Dispute treasury</dt><dd><code>{policy.treasury}</code></dd>

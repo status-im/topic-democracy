@@ -140,7 +140,7 @@ export function TrackSummary({ name, address, state, error, retry }: { name: str
     {state.conflicts > 0n && <><dt>Conflicting ballots</dt><dd>{amount(state.conflicts)}</dd></>}
     {p && <>
       <dt>Electorate</dt><dd>{state.enrollment ? `${p.enrolled} enrolled holder${p.enrolled === 1n ? '' : 's'}` : 'Complete token electorate'}</dd>
-      {state.optimistic && state.optimisticPolicy && <><dt>Tally status</dt><dd>{optimisticStatus(state.optimistic, state.optimisticPolicy, currentBlock)}</dd></>}
+      {state.optimistic && state.optimisticPolicy && <><dt>Tally status</dt><dd>{optimisticStatus(state.optimistic, state.optimisticPolicy, currentBlock, state.end)}</dd></>}
       {p.proven && !state.optimistic && <><dt>Tally verification</dt><dd>Validity proof accepted</dd></>}
       {!p.proven && !acceptedClaim && <><dt>Batches processed</dt><dd>{String(p.replayed)} / {String(p.batches)}</dd>
         <dt>Holders counted</dt><dd>{String(p.counted)}</dd></>}

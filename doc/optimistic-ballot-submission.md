@@ -17,6 +17,8 @@ node scripts/export-election.ts "$RPC_URL" "$TRACK" election.json
 npm run tally:check -- "$RPC_URL" "$TRACK"
 ```
 
+The checker reports the effective `phase` at `block`, the numeric contract value in `storedPhase` and the track’s collateral, bonds, windows, treasury and recovery block in `policy`. A deadline can pass before a transaction changes the stored phase. Use `canChallengeNextBlock` to check the next inclusion block. An ERC-20 challenge also needs sufficient allowance by then.
+
 For complete coverage of a regular ERC-20 with allocations outside its transfer history, append a JSON file of candidate addresses to either command. Missing positive balances prevent a complete reconstruction. Enrolled tracks reconstruct the admission list from on-chain events. [Exporter](../scripts/export-election.ts) · [Independent checker](../scripts/check-optimistic-tally.ts)
 
 If the track misses its 256-block pinning window, it can no longer accept an assertion or a receipt. A full on-chain recount can still finish the election if the weight source can supply the required historical balances and any required supply. Otherwise the proposal can reach the cancellation deadline. [Snapshot pinning and recount](../contracts/democracy/proposal/PackedProposal.sol)

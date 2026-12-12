@@ -1,31 +1,28 @@
 import { readFile } from 'node:fs/promises';
 import { createPublicClient, getAddress, http, zeroHash, type Address, type PublicClient } from 'viem';
-import { optimisticAbi, Phase, phaseNames } from '../app/actions-ui/optimistic.ts';
+import { optimisticStatus, Phase, readOptimisticPolicy, readOptimisticState } from '../app/actions-ui/optimistic.ts';
+import { tallyKeys } from '../utils/referenceTally.ts';
 import { exportElection } from './export-election.ts';
-
-const buckets = ['approve', 'reject', 'conflict', 'unrepresented', 'eligibleWeight'] as const;
 
 /** Independently replay the public election. Read the assertion after the replay, at one canonical block. */
 export async function checkOptimisticTally(client: PublicClient, track: Address, holders?: Address[]) {
   const { election, report } = await exportElection(client, track, holders);
   const head = await client.getBlock({ blockTag: 'latest' });
-  const query = { address: track, abi: optimisticAbi, blockNumber: head.number };
-  const [id, phase, pinned, reviewEnd, responseEnd, claimed] = await Promise.all([
-    client.readContract({ ...query, functionName: 'claimId' }), client.readContract({ ...query, functionName: 'phase' }),
-    client.readContract({ ...query, functionName: 'snapshotHash' }), client.readContract({ ...query, functionName: 'reviewEnd' }),
-    client.readContract({ ...query, functionName: 'responseEnd' }),
-    Promise.all(buckets.map((_, i) => client.readContract({ ...query, functionName: 'assertedTotals', args: [BigInt(i)] })))
-  ]);
-  if (pinned !== zeroHash && pinned !== report.blockHash) throw Error('The assertion and recount use different closing blocks.');
+  const policy = await readOptimisticPolicy(client, track, head.number);
+  if (!policy) throw Error('This track does not expose an optimistic tally policy.');
+  const state = await readOptimisticState(client, track, head.number, policy);
+  const { claim, snapshotHash } = state;
+  if (snapshotHash !== zeroHash && snapshotHash !== report.blockHash) throw Error('The assertion and recount use different closing blocks.');
   if ((await client.getBlock({ blockNumber: head.number })).hash !== head.hash ||
       (await client.getBlock({ blockNumber: BigInt(election.close) })).hash !== report.blockHash) throw Error('Chain reorganized during comparison. Retry.');
-  const hasClaim = id !== zeroHash;
   return {
-    chainId: election.chainId, track, block: head.number, closingHash: report.blockHash, claimId: hasClaim ? id : null,
-    phase: phaseNames[phase], reviewEnd, responseEnd, canChallengeNextBlock: phase === Phase.Asserted && head.number < reviewEnd,
-    expected: Object.fromEntries(buckets.map(k => [k, report[k]])),
-    claimed: hasClaim ? Object.fromEntries(buckets.map((k, i) => [k, claimed[i]])) : null,
-    matches: hasClaim ? buckets.every((k, i) => report[k] === claimed[i]) : null
+    chainId: election.chainId, track, block: head.number, closingHash: report.blockHash, claimId: claim?.id ?? null,
+    phase: optimisticStatus(state, policy, head.number, BigInt(election.close)), storedPhase: state.phase, policy,
+    reviewEnd: claim?.reviewEnd ?? 0n, responseEnd: claim?.responseEnd ?? 0n,
+    canChallengeNextBlock: state.phase === Phase.Asserted && !!claim && head.number < claim.reviewEnd,
+    expected: Object.fromEntries(tallyKeys.map(k => [k, report[k]])),
+    claimed: claim ? Object.fromEntries(tallyKeys.map((k, i) => [k, claim.totals[i]])) : null,
+    matches: claim ? tallyKeys.every((k, i) => report[k] === claim.totals[i]) : null
   };
 }
 

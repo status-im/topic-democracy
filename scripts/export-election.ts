@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { createPublicClient, encodeAbiParameters, getAddress, http, keccak256, parseAbi, parseAbiItem, parseAbiParameters, sha256, zeroAddress } from 'viem';
 import type { Address, PublicClient } from 'viem';
-import { allocateWeight, key, replayInbox, type Election, type InboxEntry } from '../utils/referenceTally.ts';
+import { allocateWeight, key, replayInbox, tallyKeys, type Election, type InboxEntry } from '../utils/referenceTally.ts';
 
 const rules = parseAbi([
   'function voteBlockEnd() view returns (uint256)', 'function blockStart() view returns (uint256)',
@@ -138,7 +138,7 @@ export async function exportElection(client: PublicClient, track: Address, sugge
   const journalDigest = sha256(encodeAbiParameters(
     parseAbiParameters('uint256,address,bytes32,address,address,uint256,bytes32,bytes32,uint256,uint256,uint256[5]'),
     [BigInt(chainId), track, action, token, delegation, close, blockHash, digest, count, BigInt(quorum),
-      [totals.approve, totals.reject, totals.conflict, totals.unrepresented, totals.eligibleWeight]]
+      tallyKeys.map(k => totals[k]) as [bigint, bigint, bigint, bigint, bigint]]
   ));
   if ((await client.getBlock({ blockNumber: close })).hash !== blockHash) throw Error('Closing block reorganized during export. Retry.');
   const election: Election = { chainId, track, action, token, delegation, close: height, quorum, inbox, holders, nodes: [...edges.keys()].sort() };
