@@ -49,6 +49,7 @@ export const track = parseAbi([
   'function tabulateSigned(uint8,uint256,bytes32[],bytes)',
   'function signatures(uint256) view returns (bytes32)', 'function finalize()',
   'function blockStart() view returns (uint256)', 'function voteBlockEnd() view returns (uint256)',
+  'function signedRevealBlockEnd() view returns (uint256)',
   'function tabulationBlockEnd() view returns (uint256)', 'function result() view returns (uint8)',
   'function delegateOf(address) view returns (address)', 'function voteMap(address) view returns (uint8)',
   'function token() view returns (address)', 'function delegation() view returns (address)',

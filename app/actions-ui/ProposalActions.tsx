@@ -66,6 +66,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
   const nextBlock = currentBlock + 1n;
   const voting = !!window && acceptsVoteAt(window, nextBlock);
   const tabulating = !!window && nextBlock > window.end && nextBlock <= window.last;
+  const revealing = tabulating && nextBlock <= window.revealEnd;
   const locked = !verified || proposal.settled !== undefined || !account || task.busy;
   const canProve = !!window && window.result === 0 && currentBlock > window.end && (!!packed || tabulating);
   async function send(functionName: string, args: readonly unknown[], message: string) {
@@ -93,7 +94,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [2], 'Approval vote recorded.'))}>Vote approve</button>
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [1], 'Rejection vote recorded.'))}>Vote reject</button>
     </div>
-    <BallotExchange proposal={selected} voting={voting} tabulating={tabulating} verified={verified && proposal.settled === undefined}
+    <BallotExchange proposal={selected} voting={voting} tabulating={revealing} verified={verified && proposal.settled === undefined}
       mode={packed} canCount={!!window && currentBlock > window.end && window.result === 0 && !window.progress?.proven} />
     <fieldset><legend>Tabulation</legend>
       <label>Voter or token holder<input value={holder} placeholder={account || '0x…'} onChange={e => setHolder(e.target.value)} /></label>
