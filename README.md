@@ -147,6 +147,8 @@ For a static preview, run `npm run build` after deploying, then `npm run preview
 
 The form creates standalone delegations. Democracy creates its own approval and veto delegations for each topic. The example editors and chat poll helper are tested separately. `TopicPoll` accepts a connected client with `joinChat(topic)` and `sendGroupMessage(topic, text)`.
 
+Each poll creation message carries its own random 32-byte `nonce`. Recompute the ID with `getPollId(timestamp, getDataHash(data), nonce)` using the fields from that message. Omitting the nonce reproduces IDs from older messages. Votes reference the resulting `pollId`.
+
 ### Factories and snapshots
 
 A typed factory needs a deployed implementation and initializer. Switch the active implementation before removing its prototype. Existing upgrade and extension approvals remain until explicitly revoked.

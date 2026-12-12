@@ -121,10 +121,44 @@ describe('TopicPoll', () => {
     expect(topic).toBe('dates')
     expect(poll).toMatchObject({ data, pollId: id })
     expect(id).toMatch(/^0x[0-9a-f]{64}$/)
-    expect(id).toBe(polls.getPollId(poll.timestamp, polls.getDataHash(poll.data)))
+    expect(id).toBe(polls.getPollId(poll.timestamp, polls.getDataHash(poll.data), poll.nonce))
     await polls.vote(topic, id, 0)
     expect(JSON.parse(client.sendGroupMessage.mock.lastCall[1])).toEqual({ pollId: id, vote: 0 })
     expect(client.joinChat).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps identical polls created in the same millisecond independently addressable', async () => {
+    const messages = []
+    const polls = new TopicPoll({
+      joinChat: async () => {},
+      sendGroupMessage: async (_topic, text) => messages.push(JSON.parse(text)),
+    })
+    const data = { question: 'Which day?', options: ['Monday', 'Tuesday'] }
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1700000000000)
+    const [first, second] = await Promise.all([
+      polls.create('dates', data),
+      polls.create('dates', data),
+    ]).finally(() => now.mockRestore())
+
+    expect(first).not.toBe(second)
+    expect(messages).toHaveLength(2)
+    expect(messages.map(poll => poll.pollId)).toEqual(expect.arrayContaining([first, second]))
+    expect(messages[0].nonce).not.toBe(messages[1].nonce)
+    for (const poll of messages) {
+      expect(poll).toMatchObject({ timestamp: 1700000000000, data })
+      expect(poll.nonce).toMatch(/^0x[0-9a-f]{64}$/)
+      expect(poll.pollId).toBe(polls.getPollId(poll.timestamp, polls.getDataHash(poll.data), poll.nonce))
+    }
+
+    await polls.vote('dates', first, 0)
+    await polls.vote('dates', second, 1)
+    expect(messages.slice(2)).toEqual([{ pollId: first, vote: 0 }, { pollId: second, vote: 1 }])
+  })
+
+  it('recomputes IDs for older poll messages without a nonce', () => {
+    const polls = new TopicPoll()
+    expect(polls.getPollId(1700000000000, polls.getDataHash(['yes', 'no'])))
+      .toBe('0xe813a78b0c5a820916823a21b98ed0c56066fdf11980623b4b6815113ed9bd44')
   })
 
   it('retries a failed join and reports a failed vote delivery', async () => {

@@ -1,4 +1,4 @@
-import { encodePacked, keccak256, stringToHex } from 'viem'
+import { bytesToHex, encodePacked, keccak256, stringToHex } from 'viem'
 
 /**
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
@@ -14,8 +14,9 @@ export default class TopicPoll {
 
   async create(topic, data) {
     const timestamp = Date.now()
-    const pollId = this.getPollId(timestamp, this.getDataHash(data))
-    await this.topicSend(topic, JSON.stringify({ pollId, timestamp, data }))
+    const nonce = bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(32)))
+    const pollId = this.getPollId(timestamp, this.getDataHash(data), nonce)
+    await this.topicSend(topic, JSON.stringify({ pollId, timestamp, nonce, data }))
     return pollId
   }
 
@@ -27,8 +28,12 @@ export default class TopicPoll {
     return keccak256(stringToHex(JSON.stringify(pollData)))
   }
 
-  getPollId(timestamp, dataHash) {
-    return keccak256(encodePacked(['uint256', 'bytes32'], [BigInt(timestamp), dataHash]))
+  getPollId(timestamp, dataHash, nonce) {
+    // Older chat messages used only the timestamp and data hash.
+    if (nonce === undefined) {
+      return keccak256(encodePacked(['uint256', 'bytes32'], [BigInt(timestamp), dataHash]))
+    }
+    return keccak256(encodePacked(['uint256', 'bytes32', 'bytes32'], [BigInt(timestamp), dataHash, nonce]))
   }
 
   async checkTopic(topic) {
