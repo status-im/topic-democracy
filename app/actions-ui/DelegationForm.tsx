@@ -1,5 +1,5 @@
 import { Representative, title as recordTitle } from '../records.tsx';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, CircleCheck, Info, Plus, Search, UserRound, UsersRound } from 'lucide-react';
 import { isAddress, parseEventLogs, zeroAddress, type Address, type Hash } from 'viem';
 import { useGovernance } from '../governance.tsx';
@@ -13,6 +13,7 @@ import './delegation.css';
 
 type Role = 'approval' | 'veto' | 'custom';
 type Mode = 'delegate' | 'reset' | 'self';
+type Trace = { chainRevision: number; wallet?: Address; path?: DelegationPath & { block: bigint } };
 
 function focusButton(button: HTMLButtonElement | null) {
   button?.focus({ preventScroll: true });
@@ -35,6 +36,21 @@ function CurrentChoices({ topic }: { topic: TopicItem }) {
     <h3>{t('Current choices at block', 'Escolhas no bloco')} #{String(currentBlock)}</h3>
     <dl><dt>{t('Approval', 'Aprovação')}</dt><dd>{display(topic.approveDelegation)}</dd>
       <dt>Veto</dt><dd>{display(topic.vetoDelegation)}</dd></dl>
+  </div>;
+}
+
+function SharedContract({ topic, contract }: { topic: TopicItem; contract: string }) {
+  const { topics, democracies } = useGovernance();
+  const uses = topics.filter(item => same(item.approveDelegation, contract) || same(item.vetoDelegation, contract));
+  if (!uses.some(item => !same(item.democracy, topic.democracy) || !same(item.id, topic.id))) return null;
+  return <div className="notice" role="status">
+    {t('This change affects every topic that uses this contract directly.',
+      'Esta alteração afeta todos os tópicos que usam este contrato diretamente.')}
+    <ul>{uses.map(item => {
+      const community = democracies.find(d => same(d.address, item.democracy));
+      const roles = [same(item.approveDelegation, contract) && t('Approval', 'Aprovação'), same(item.vetoDelegation, contract) && 'Veto'];
+      return <li key={item.democracy + item.id}>{community ? recordTitle(community) : item.democracy} / {recordTitle(item)} · {roles.filter(Boolean).join(', ')}</li>;
+    })}</ul>
   </div>;
 }
 
@@ -120,18 +136,24 @@ function Standalone({ onClose, onCreated }: {
 }
 
 export function DelegationForm({ democracy, topic }: TopicProps) {
-  const { account, client, transact } = useGovernance();
+  const { account, chainRevision, client, refresh, transact } = useGovernance();
   const [role, setRole] = useState<Role>('approval');
   const [custom, setCustom] = useState('');
   const [mode, setMode] = useState<Mode>('delegate');
   const [delegate, setDelegate] = useState('');
-  const [path, setPath] = useState<DelegationPath & { block: bigint }>();
+  const [trace, setTrace] = useState<Trace>();
   const [creating, setCreating] = useState(false);
   const [confirmation, setConfirmation] = useState<{ block: bigint; hash: Hash; message: string; owner: Address }>();
   const [operation, setOperation] = useState<'trace' | 'update'>();
   const holder = useRef<HTMLInputElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef(false);
+  useLayoutEffect(() => {
+    setTrace(active => {
+      if (active?.chainRevision !== chainRevision || (active.wallet && active.wallet !== account)) return undefined;
+      return active;
+    });
+  }, [account, chainRevision]);
   useEffect(() => {
     if (creating || !restoreFocus.current) return;
     restoreFocus.current = false;
@@ -156,7 +178,7 @@ export function DelegationForm({ democracy, topic }: TopicProps) {
     self: t('End the chain at your account and vote directly.', 'Encerre o percurso na sua conta e vote diretamente.'),
   };
   function clearResult() {
-    setPath(undefined);
+    setTrace(undefined);
     setOperation(undefined);
     setConfirmation(undefined);
   }
@@ -188,15 +210,25 @@ export function DelegationForm({ democracy, topic }: TopicProps) {
   }
   async function lookup(form: FormData) {
     const contract = address(selected, t('delegation contract', 'do contrato de delegação'));
-    const owner = address(field(form, 'holder') || account || '', t('holder', 'do titular'), true);
+    const specified = field(form, 'holder');
+    const owner = address(specified || account || '', t('holder', 'do titular'), true);
+    const request = { chainRevision, wallet: specified ? undefined : account };
+    setTrace(request);
     const when = field(form, 'snapshot');
-    const latest = await client.getBlockNumber();
-    const block = when ? uint(when, t('snapshot block', 'bloco histórico')) : latest;
-    if (block > latest) throw Error(t('Choose a block that has already been mined.', 'Escolha um bloco que já tenha sido minerado.'));
+    const latest = await client.getBlock({ blockTag: 'latest' });
+    const block = when ? uint(when, t('snapshot block', 'bloco histórico')) : latest.number;
+    if (block > latest.number) throw Error(t('Choose a block that has already been mined.', 'Escolha um bloco que já tenha sido minerado.'));
+    const hash = block === latest.number ? latest.hash : (await client.getBlock({ blockNumber: block })).hash;
     const result = await traceDelegation(owner, from => client.readContract({
-      abi: delegation, address: contract, functionName: 'delegatedToAt', args: [from, block],
+      abi: delegation, address: contract, functionName: 'delegatedToAt', args: [from, block], blockNumber: block,
     }));
-    setPath({ block, ...result });
+    if ((await client.getBlock({ blockNumber: block })).hash !== hash) {
+      refresh();
+      throw Error(t('The chain reorganized during the lookup. Trace the delegation again.',
+        'A rede foi reorganizada durante a consulta. Consulte o percurso novamente.'));
+    }
+    // A wallet change or a new chain revision can invalidate the request while the RPC is pending.
+    setTrace(active => active === request ? { ...request, path: { block, ...result } } : active);
   }
   if (creating) return <div className="delegation-editor"><Standalone onClose={() => { restoreFocus.current = true; setCreating(false); }}
     onCreated={(instance, block, hash, owner) => {
@@ -259,6 +291,7 @@ export function DelegationForm({ democracy, topic }: TopicProps) {
         </dl>
         {same(topic.approveDelegation, topic.vetoDelegation) && same(selected, topic.approveDelegation) &&
           <p className="notice">{t('Approval and veto share this contract. This change affects both.', 'Aprovação e veto usam o mesmo contrato. A alteração afeta ambos.')}</p>}
+        {validContract && <SharedContract topic={topic} contract={selected}/>}
         <p className="delegation-hint"><Info size={17}/>{account
           ? t('Sign with ', 'Assine com ') + shorten(account) + t(' on ', ' na rede ') + client.chain?.name
           : t('Connect your wallet to sign this change.', 'Conecte sua carteira para assinar a alteração.')}</p>
@@ -276,8 +309,8 @@ export function DelegationForm({ democracy, topic }: TopicProps) {
         'Consulte as escolhas em um bloco específico. Uma proposta pode contar o voto de um participante anterior no percurso.')}</p>
       <form onSubmit={e => {
         e.preventDefault(); const data = new FormData(e.currentTarget);
-        setPath(undefined); setOperation('trace'); void task.run(() => lookup(data));
-      }} onChange={() => setPath(undefined)}>
+        setTrace(undefined); setOperation('trace'); void task.run(() => lookup(data));
+      }} onChange={() => setTrace(undefined)}>
         <fieldset disabled={task.busy}>
           <label>{t('Delegation contract', 'Contrato de delegação')}
             <select value={role} onChange={e => select(e.target.value as Role)}>
@@ -294,7 +327,7 @@ export function DelegationForm({ democracy, topic }: TopicProps) {
         </fieldset>
       </form>
       {operation === 'trace' && task.notice}
-      {path && <ChainResult path={path}/>}
+      {trace?.path && <ChainResult path={trace.path}/>}
     </section>
   </div>;
 }

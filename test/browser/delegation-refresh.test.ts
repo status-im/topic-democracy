@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import { expect, type Route } from '@playwright/test';
-import { getAddress, parseAbi, toFunctionSelector, zeroHash, type Address } from 'viem';
+import test, { type TestContext } from 'node:test';
+import { expect, type Page, type Route } from '@playwright/test';
+import { getAddress, parseAbi, toFunctionSelector, toHex, zeroHash, type Address } from 'viem';
 import { delegation } from '../../app/actions-ui/contracts.ts';
 import { dashboardFixture } from './fixture.ts';
 
@@ -11,7 +11,7 @@ const topic = parseAbi([
 const selector = toFunctionSelector('delegatedToAt(address,uint256)');
 const wait = { timeout: 12_000 };
 
-test('delegation list refreshes on a replacement chain and after partial reads', { timeout: 90_000 }, async t => {
+test('delegation choices and traces follow the canonical chain', { timeout: 120_000 }, async t => {
   const { url, rpcUrl, browser, client, manifest: { addresses }, installWallet } = await dashboardFixture(t);
   const [account, first, replacement] = await client.getAddresses();
   const { approveDelegation } = await client.readContract({
@@ -110,5 +110,108 @@ test('delegation list refreshes on a replacement chain and after partial reads',
       await expect(page.getByTitle(getAddress(replacement))).toHaveCount(0);
     } finally { release(); }
     await expect(page.getByTitle(getAddress(replacement))).toBeVisible(wait);
+    await page.close();
+  });
+
+  async function openTrace(step: TestContext) {
+    const page = await context.newPage();
+    step.after(() => page.close());
+    await page.goto(url + '/#/democracy/' + addresses.Democracy + '/delegate');
+    await page.getByRole('button', { name: 'Connect wallet', exact: true }).first().click();
+    await expect(page.getByTitle(getAddress(first))).toBeVisible(wait);
+    return page;
+  }
+  async function whileTracing(page: Page, change: () => Promise<void>) {
+    let pending = false;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route(rpcUrl + '*', async route => {
+      const body = route.request().method() === 'POST' && route.request().postDataJSON();
+      if (pending || body.method !== 'eth_call' || !body.params[0].data.startsWith(selector)) return route.continue();
+      const response = await route.fetch();
+      pending = true;
+      await gate;
+      await route.fulfill({ response });
+    });
+    const trace = page.getByRole('button', { name: 'Trace delegation' });
+    await trace.click();
+    try {
+      await expect.poll(() => pending, wait).toBe(true);
+      await change();
+    } finally { release(); }
+    await expect(trace).toBeEnabled(wait);
+  }
+
+  await t.test('pins every hop to the requested block and removes the result after a reorganization', async step => {
+    const id = await client.snapshot();
+    await delegate(first);
+    const block = await client.getBlockNumber();
+    await client.mine({ blocks: 1 });
+    const page = await openTrace(step);
+    const tags: string[] = [];
+    page.on('request', req => {
+      if (req.url() !== rpcUrl + '/' || req.method() !== 'POST') return;
+      const body = req.postDataJSON();
+      if (body.method === 'eth_call' && body.params[0].data.startsWith(selector)) tags.push(body.params[1]);
+    });
+    await page.getByLabel('Snapshot block').fill(String(block));
+    await page.getByRole('button', { name: 'Trace delegation' }).click();
+    const result = page.locator('.delegation-result');
+    await expect(result).toContainText(getAddress(first), wait);
+    assert.ok(tags.length > 1);
+    assert.ok(tags.every(tag => tag === toHex(block)), 'Unexpected block tags: ' + tags);
+    await client.revert({ id });
+    await delegate(replacement);
+    await expect(page.getByTitle(getAddress(replacement))).toBeVisible(wait);
+    await expect(result).toHaveCount(0);
+  });
+
+  await t.test('rejects a replaced snapshot during a trace', async step => {
+    const id = await client.snapshot();
+    await delegate(first);
+    const page = await openTrace(step);
+    await whileTracing(page, async () => {
+      await client.revert({ id });
+      await delegate(replacement);
+    });
+    await expect(page.locator('.delegation-trace [role=alert]')).toContainText(/chain reorganized/i);
+    await expect(page.locator('.delegation-result')).toHaveCount(0);
+  });
+
+  await t.test('discards a late trace from an old revision even when the historical block survived', async step => {
+    await delegate(first);
+    const block = await client.getBlockNumber();
+    const id = await client.snapshot();
+    await client.mine({ blocks: 1 });
+    const page = await openTrace(step);
+    await page.getByLabel('Snapshot block').fill(String(block));
+    await whileTracing(page, async () => {
+      await client.revert({ id });
+      await delegate(replacement);
+      await expect(page.getByTitle(getAddress(replacement))).toBeVisible(wait);
+    });
+    await expect(page.locator('.delegation-result')).toHaveCount(0);
+  });
+
+  await t.test('wallet changes invalidate only implicit holders, including pending traces', async step => {
+    await delegate(first);
+    const page = await openTrace(step);
+    async function switchWallet(index: number) {
+      await page.evaluate(detail => window.dispatchEvent(new CustomEvent('fixture:select-account', { detail })), index);
+      await expect(page.getByLabel('Token holder')).toHaveAttribute('placeholder', getAddress(index ? first : account), wait);
+    }
+    const result = page.locator('.delegation-result');
+    const trace = page.getByRole('button', { name: 'Trace delegation' });
+    await whileTracing(page, () => switchWallet(1));
+    await expect(result).toHaveCount(0);
+    await trace.click();
+    await expect(result).toContainText(getAddress(first), wait);
+    await switchWallet(0);
+    await expect(result).toHaveCount(0);
+    await page.getByLabel('Token holder').fill(account);
+    await trace.click();
+    await expect(result).toContainText(getAddress(account), wait);
+    await switchWallet(1);
+    await expect(result).toContainText(getAddress(account));
   });
 });
