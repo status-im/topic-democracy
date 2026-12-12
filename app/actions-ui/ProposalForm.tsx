@@ -1,4 +1,4 @@
-import { title as recordTitle } from '../records.tsx';
+import { title as recordTitle, topicPath } from '../records.tsx';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, CircleCheck } from 'lucide-react';
 import { t } from '../locale.ts';
@@ -56,7 +56,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
   useEffect(() => {
     if (review || created) result.current?.focus();
   }, [review, created]);
-  const task = useAction();
+  const task = useAction({ focusError: true });
   const children = topics.filter(t => t.democracy.toLowerCase() === democracy.address.toLowerCase());
   async function prepare(form: FormData) {
     setReview(undefined); setCreated(undefined);
@@ -65,25 +65,25 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     let topicManifest: Manifest | undefined;
     const topicCid = field(form, 'topicCid');
     if (mode === 'advanced') {
-      destination = address(field(form, 'destination'), 'destination');
-      data = hex(field(form, 'calldata'), 'calldata');
+      destination = address(field(form, 'destination'), t('destination', 'de destino'));
+      data = hex(field(form, 'calldata'), t('calldata', 'os dados da chamada'));
     } else if (mode === 'bond') {
-      data = encodeFunctionData({ abi: governance, functionName: 'setBondAsset', args: [address(field(form, 'bondAsset') || zeroAddress, 'bond asset', true)] });
+      data = encodeFunctionData({ abi: governance, functionName: 'setBondAsset', args: [address(field(form, 'bondAsset') || zeroAddress, t('bond asset', 'do ativo de garantia'), true)] });
     } else if (mode === 'allowance') {
       data = encodeFunctionData({ abi: governance, functionName: 'changeTopicAllowance', args: [
-        hex(field(form, 'targetTopic'), 'topic', 32), [address(field(form, 'destination'), 'permission destination', true)],
-        [hex(field(form, 'selector'), 'selector', 4)], [field(form, 'allowed') === 'true']
+        hex(field(form, 'targetTopic'), t('topic', 'o tópico'), 32), [address(field(form, 'destination'), t('permission destination', 'de destino da permissão'), true)],
+        [hex(field(form, 'selector'), t('selector', 'o seletor de função'), 4)], [field(form, 'allowed') === 'true']
       ] });
     } else {
       const label = field(form, 'topicTitle');
-      const parent = hex(field(form, 'parent'), 'parent topic', 32);
+      const parent = hex(field(form, 'parent'), t('parent topic', 'o tópico de origem'), 32);
       const id = keccak256(encodePacked(['bytes32','string'], [parent, label]));
       const policy = readPolicy(form);
-      const proposalFactory = address(field(form, 'proposalFactory') || topic.proposalFactory, 'proposal factory');
+      const proposalFactory = address(field(form, 'proposalFactory') || topic.proposalFactory, t('proposal factory', 'da fábrica de propostas'));
       const dests: Address[] = [], sigs: Hex[] = [];
       if (field(form, 'destination') || field(form, 'selector')) {
-        dests.push(address(field(form, 'destination'), 'permission destination', true));
-        sigs.push(hex(field(form, 'selector'), 'selector', 4));
+        dests.push(address(field(form, 'destination'), t('permission destination', 'de destino da permissão'), true));
+        sigs.push(hex(field(form, 'selector'), t('selector', 'o seletor de função'), 4));
       }
       topicManifest = { version: 1, kind: 'topic', chainId, title: label, description: field(form, 'topicDescription'),
         context: { democracy: democracy.address, topic: id, parent, proposalFactory, policy, destinations: dests, selectors: sigs } };
@@ -102,7 +102,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     const allowance = topic.stake && account ? await client.readContract({ abi: tokenAbi, address: bond, functionName: 'allowance', args: [account, democracy.address] }) : 0n;
     const fixedStart = field(form, 'start');
     const height = await client.getBlockNumber({ cacheTime: 0 });
-    const start = fixedStart ? uint(fixedStart, 'voting start', 1n) : policy ? height + topic.startDelay + 16n : undefined;
+    const start = fixedStart ? uint(fixedStart, t('voting start', 'o bloco inicial da votação'), 1n) : policy ? height + topic.startDelay + 16n : undefined;
     if (start !== undefined && start < height + topic.startDelay + 1n) throw Error(t('Choose a later voting start block.', 'Escolha um bloco inicial de votação posterior.'));
     if (policy && !account) throw Error(t('Connect the proposer wallet to prepare a private key request.', 'Conecte a carteira do proponente para solicitar chaves para a votação privada.'));
     const privateKeys = policy ? await creationKeys(client, chainId, topic, policy, account!, destination, data, start!) : undefined;
@@ -208,7 +208,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
           </div>
         </div>
         <div className="creation-actions">
-          <a href={'#/democracy/' + democracy.address + '/topic/' + topic.id}>{t('Cancel', 'Cancelar')}</a>
+          <a href={topicPath(topic)}>{t('Cancel', 'Cancelar')}</a>
           <button className="primary" type="submit">{t('Review proposal', 'Revisar proposta')} <ArrowRight size={16}/></button>
         </div>
       </fieldset>

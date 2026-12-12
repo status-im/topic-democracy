@@ -1,4 +1,4 @@
-import { title as recordTitle } from '../records.tsx';
+import { title as recordTitle, topicPath } from '../records.tsx';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, CircleCheck, Landmark } from 'lucide-react';
 import { t } from '../locale.ts';
@@ -46,9 +46,9 @@ function TrustSelector({ role, topic, topics }: { role: 'approval' | 'veto'; top
 function readTrust(data: FormData, role: string) {
   const source = field(data, role + 'Source');
   return {
-    source: source === 'fresh' ? zeroAddress : address(source === 'custom' ? field(data, role + 'Custom') : source, 'delegation'),
+    source: source === 'fresh' ? zeroAddress : address(source === 'custom' ? field(data, role + 'Custom') : source, t('delegation', 'do contrato de delegação')),
     specialize: field(data, role + 'Mode') === 'specialize',
-    defaultDelegate: address(field(data, role + 'Default') || zeroAddress, 'default delegate', true)
+    defaultDelegate: address(field(data, role + 'Default') || zeroAddress, t('default delegate', 'do representante padrão'), true)
   };
 }
 type Launch = { approval: ReturnType<typeof readTrust>; veto: ReturnType<typeof readTrust>; policy: ReturnType<typeof readPolicy>; token: Address; instance: ReturnType<typeof readSpawnPolicy>; title: string; description: string; cid: string;
@@ -63,7 +63,7 @@ function relationship(role: Launch['approval']) {
 const coverageAbi = parseAbi(['function base() view returns (address)', 'function parentToken() view returns(address)', 'function pinnedSource() view returns (address)']);
 export function SpawnForm({ democracy, topic }: TopicProps) {
   const { account, addresses, chainId, client, storage, tallyImageId, privateAdmissionImageId, privateTallyImageId, privateBatchImageId, topics, transact } = useGovernance();
-  const task = useAction();
+  const task = useAction({ focusError: true });
   const { token: parentToken, error: tokenError } = useVotingToken(democracy.address);
   const [assetMode, setAssetMode] = useState('parent');
   const [separateBond, setSeparateBond] = useState(false);
@@ -108,20 +108,20 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
     setReview(undefined); setCreated(undefined);
     if (assetMode === 'erc20' && !erc20Adapter) throw Error(t('Find or deploy the ERC-20 adapter before reviewing the democracy.', 'Localize ou implante o adaptador ERC-20 antes da revisão.'));
     const launch: Launch = { approval: readTrust(data, 'approval'), veto: readTrust(data, 'veto'), policy: readPolicy(data),
-      token: address(weightSource ?? '', 'voting weight source'), instance: readSpawnPolicy(data), title: field(data, 'title'), description: field(data, 'description'), cid: field(data, 'cid') };
+      token: address(weightSource ?? '', t('voting weight source', 'da fonte de peso de voto')), instance: readSpawnPolicy(data), title: field(data, 'title'), description: field(data, 'description'), cid: field(data, 'cid') };
     const at = await client.getBlockNumber();
     const factoryMode = field(data, 'tallyFactory');
     if (factoryMode === 'receipt' || factoryMode === 'whole' || factoryMode === 'private') {
       const isPrivate = factoryMode === 'private';
       const enrolled = factoryMode === 'receipt' || (isPrivate && field(data, 'privateElectorate') === 'enrolled');
-      const privatePolicy = isPrivate && privateAdmissionImageId ? { batchImageId: privateBatchImageId, admissionImageId: privateAdmissionImageId, coordinator: address(field(data, 'keyCoordinator'), 'coordinator') } : undefined;
+      const privatePolicy = isPrivate && privateAdmissionImageId ? { batchImageId: privateBatchImageId, admissionImageId: privateAdmissionImageId, coordinator: address(field(data, 'keyCoordinator'), t('coordinator', 'do coordenador')) } : undefined;
       if (isPrivate && (!privatePolicy || !addresses.TallyVerifier || !privateTallyImageId)) throw Error(t('Configure the private verifier and its programs in the network manifest.', 'Configure o verificador privado e os programas no manifesto da rede.'));
       if (!enrolled && !(isPrivate ? allowPrivateComplete : allowComplete)) throw Error(t('Select a reviewed ERC-20 adapter with snapshot supply.', 'Selecione um adaptador ERC-20 validado com histórico de oferta.'));
       const image = isPrivate ? privateTallyImageId : tallyImageId;
       const hasVerifier = addresses.TallyVerifier && image;
       if (enrolled && !hasVerifier) throw Error(t('The deployment manifest has no enrolled tally verifier or program.', 'Verificador ou programa de apuração de inscritos ausente no manifesto da rede.'));
       const settings = { source: launch.token, enrolled, verifier: hasVerifier ? addresses.TallyVerifier! : zeroAddress, imageId: hasVerifier ? image : zeroHash, privatePolicy };
-      const model = address(field(data, 'receiptModel'), 'proposal implementation');
+      const model = address(field(data, 'receiptModel'), t('proposal implementation', 'da implementação da proposta'));
       const checked = await checkReceiptFactory(client, launch.instance.proposalFactory, settings, model, at);
       launch.receiptFactory = { ...checked, ...settings };
     }
@@ -221,7 +221,7 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
             enrolledFactory={addresses.EnrolledProposalFactory} source={source} allowComplete={allowComplete} allowPrivateComplete={allowPrivateComplete} />
         </div>
         <div className="creation-actions">
-          <a href={'#/democracy/' + democracy.address + '/topic/' + topic.id}>{t('Cancel', 'Cancelar')}</a>
+          <a href={topicPath(topic)}>{t('Cancel', 'Cancelar')}</a>
           <button className="primary" type="submit">{t('Review sub-democracy', 'Revisar subdemocracia')} <ArrowRight size={16}/></button>
         </div>
       </fieldset>
@@ -233,7 +233,8 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
         <dt>{t('Origin', 'Origem')}</dt><dd>{recordTitle(democracy)} · {recordTitle(topic)}</dd>
         <dt>{t('Majority', 'Maioria')}</dt><dd>{[t('Qualified', 'Qualificada'), t('Absolute', 'Absoluta'), t('Simple', 'Simples')][summary.policy.quorum]}</dd>
         <dt>{t('Periods in blocks', 'Prazos em blocos')}</dt>
-        <dd>{t('Start delay', 'Atraso inicial')} {summary.policy.startDelay} · {t('Voting', 'Votação')} {summary.policy.votingDelay} · {t('Tabulation', 'Apuração')} {summary.policy.tabulationDelay}</dd>
+        <dd>{t('Start delay', 'Atraso inicial')} {summary.policy.startDelay} · {t('Voting', 'Votação')} {summary.policy.votingDelay} · {t('Tabulation', 'Apuração')} {summary.policy.tabulationDelay}
+          {summary.policy.tabulationDelay === '0' && t(' (the network applies a 1-block minimum)', ' (a rede aplica o mínimo de 1 bloco)')}</dd>
       <dt>{t('Voting asset', 'Ativo de voto')}</dt><dd>{nativeETH && t('Native ETH · ', 'ETH nativo · ')}{summary.token}</dd><dt>{t('Approval', 'Aprovação')}</dt><dd>{relationship(summary.approval)}</dd><dt>{t('Veto', 'Veto')}</dt><dd>{relationship(summary.veto)}</dd>
       {layout && <><dt>{t('Underlying ERC-20', 'Token ERC-20')}</dt><dd>{layout.asset}</dd></>}
       {layout && 'verifier' in layout && <><dt>{t('ERC-20 view verifier', 'Verificador de consulta ERC-20')}</dt><dd>{layout.verifier}</dd><dt>{t('ERC-20 view program', 'Programa de consulta ERC-20')}</dt><dd>{layout.imageId}</dd></>}

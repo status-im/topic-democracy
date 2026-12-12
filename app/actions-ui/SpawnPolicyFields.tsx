@@ -137,7 +137,7 @@ export function readSpawnPolicy(data: FormData) {
   if (factory === 'private' && !field(data, 'receiptFactory')) throw Error(t('Enter a coordinator and deploy the private factory before reviewing the democracy.', 'Informe o coordenador e implante a fábrica privada antes da revisão.'));
   const prepared = factory === 'receipt' || factory === 'whole' || factory === 'private';
   return {
-    bondAsset: bond ? address(bond, 'ERC-20 bond asset') : zeroAddress,
-    proposalFactory: factory ? address(prepared ? field(data, 'receiptFactory') : factory === 'custom' ? field(data, 'customTallyFactory') : factory, 'proposal factory') : zeroAddress
+    bondAsset: bond ? address(bond, t('ERC-20 bond asset', 'do ativo de garantia ERC-20')) : zeroAddress,
+    proposalFactory: factory ? address(prepared ? field(data, 'receiptFactory') : factory === 'custom' ? field(data, 'customTallyFactory') : factory, t('proposal factory', 'da fábrica de propostas')) : zeroAddress
   };
 }

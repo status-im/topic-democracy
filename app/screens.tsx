@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { AlertTriangle, ArrowRight, ChevronLeft, ChevronRight, Info, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { zeroAddress, zeroHash } from 'viem';
 import { useGovernance } from './governance.tsx';
@@ -73,6 +73,8 @@ export function Browse({ page }: { page: string }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
   const [offset, setOffset] = useState(0);
+  const summary = useRef<HTMLParagraphElement>(null);
+  const paging = useRef(false);
   const isDem = page === 'democracies', isProp = page === 'proposals', delegate = page === 'delegations';
   const { choices, block, loading: readingDelegations } = useDelegations(delegate ? ctx.topics : [], true);
   const root = ctx.democracies.find(d => same(d.address, ctx.addresses.Democracy));
@@ -107,8 +109,16 @@ export function Browse({ page }: { page: string }) {
   });
   const count = isDem ? democracies.length : isProp ? proposals.length : subjects.length;
   const start = Math.min(offset, Math.max(0, Math.ceil(count / size) - 1) * size);
+  const range = number(start + 1) + '–' + number(Math.min(start + size, count));
+  const loading = ctx.loading || readingDelegations;
   const clear = () => { setQuery(''); setFilter('all'); setOffset(0); };
-  const flip = (value: number) => { setOffset(value); window.scrollTo(0, 0); };
+  const flip = (value: number) => { paging.current = true; setOffset(value); };
+  useLayoutEffect(() => {
+    if (!paging.current || !summary.current) return;
+    paging.current = false;
+    summary.current.focus({ preventScroll: true });
+    summary.current.scrollIntoView({ block: 'start' });
+  }, [offset, loading]);
   return <>
     <div className="breadcrumbs"><a href="#/overview">{t('Overview', 'Visão geral')}</a> / {name}
       {delegate && ctx.account && ' · ' + shorten(ctx.account)}</div>
@@ -131,8 +141,9 @@ export function Browse({ page }: { page: string }) {
       {(!delegate || ctx.account) && <Choices label={t('Filter results', 'Filtrar resultados')} options={options}
         value={selected} onChange={value => { setFilter(value); setOffset(0); }}/>}
     </div>
-    {ctx.loading || readingDelegations ? <Loading/> : <>
-      <p className="result-count" role="status">{number(count)} {count === 1 ? t('result', 'resultado') : t('results', 'resultados')}
+    {loading ? <Loading/> : <>
+      <p className="result-count" role="status" ref={summary} tabIndex={-1}>
+        {count > size && range + t(' of ', ' de ')}{number(count)} {count === 1 ? t('result', 'resultado') : t('results', 'resultados')}
         {block !== undefined && t(' · Block #', ' · Bloco #') + number(block)}</p>
       {delegate && [...choices.values()].includes(undefined) && <p className="notice" role="status">
         {t('Some delegation contracts could not be read. Filtered results may be incomplete.', 'Alguns contratos de delegação estão indisponíveis. Os resultados filtrados podem estar incompletos.')}
@@ -146,7 +157,7 @@ export function Browse({ page }: { page: string }) {
           <TopicRows expanded items={subjects.slice(start, start + size)} choices={delegate ? choices : undefined}/>}
       {count > size && <div className="pagination">
         <button disabled={!start} onClick={() => flip(start - size)}><ChevronLeft size={16}/>{t('Previous', 'Anterior')}</button>
-        {number(start + 1)}–{number(Math.min(start + size, count))} / {number(count)}
+        {range} / {number(count)}
         <button disabled={start + size >= count} onClick={() => flip(start + size)}>{t('Next', 'Próxima')}<ChevronRight size={16}/></button>
       </div>}
     </>}

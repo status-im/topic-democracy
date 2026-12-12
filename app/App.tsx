@@ -10,12 +10,13 @@ import { language, number, setLanguage, t } from './locale.ts';
 
 function links() {
   return [
-    ['overview', t('Overview', 'Visão geral')], ['democracies', t('Democracies', 'Democracias')],
-    ['topics', t('Topics', 'Tópicos')], ['proposals', t('Proposals', 'Propostas')],
-    ['delegations', t('Delegations', 'Delegações')],
-  ];
+    ['overview', t('Overview', 'Visão geral'), Home],
+    ['democracies', t('Democracies', 'Democracias'), NetworkIcon],
+    ['topics', t('Topics', 'Tópicos'), BookOpen],
+    ['proposals', t('Proposals', 'Propostas'), FileText],
+    ['delegations', t('Delegations', 'Delegações'), UsersRound],
+  ] as const;
 }
-const destinations = [Home, NetworkIcon, BookOpen, FileText, UsersRound];
 function readHash() { return window.location.hash.replace(/^#\/?/, '').split('/').filter(Boolean); }
 function activeSection(parts: string[]) {
   if (parts[0] !== 'democracy') return parts[0] ?? 'overview';
@@ -42,19 +43,20 @@ interface FrameProps {
   parts: string[];
   switchLanguage: () => void;
 }
-function Frame({ networks, network, select, parts, wallet, switchLanguage, block, children }: FrameProps & {
-  wallet?: ReactNode; block?: bigint; children: ReactNode;
+function Frame({ networks, network, select, parts, walletEnabled, switchLanguage, block, children }: FrameProps & {
+  walletEnabled?: boolean; block?: bigint; children: ReactNode;
 }) {
   const menu = useRef<HTMLDialogElement>(null);
   const page = activeSection(parts);
-  const name = links().find(([id]) => id === page)?.[1] ?? 'GOV.BLOCK';
+  const items = links();
+  const name = items.find(([id]) => id === page)?.[1];
   const close = () => menu.current?.close();
   useEffect(() => {
     close();
-    document.title = name + ' · Topic Democracy';
+    document.title = name ? name + ' · GOV.BLOCK' : 'GOV.BLOCK';
   }, [parts, name]);
   const nav = <nav aria-label={t('Main navigation', 'Navegação principal')}>
-    {links().map(([id, label]) => <a key={id} href={'#/' + id} aria-current={id === page ? 'page' : undefined} onClick={close}>{label}</a>)}
+    {items.map(([id, label]) => <a key={id} href={'#/' + id} aria-current={id === page ? 'page' : undefined} onClick={close}>{label}</a>)}
   </nav>;
   const networkPicker = <label className="network-switch">
     <span className={block === undefined ? 'signal muted' : 'signal'}/>
@@ -76,9 +78,12 @@ function Frame({ networks, network, select, parts, wallet, switchLanguage, block
       <div className="bar-inner">
         <Brand/>{nav}
         <div className="mobile-tools">{localeButton}<button className="icon-button" aria-haspopup="dialog"
-          aria-label={t('Open navigation', 'Abrir menu')} onClick={() => menu.current?.showModal()}><Menu/></button></div>
+          aria-label={t('Open navigation', 'Abrir menu')} onClick={e => {
+            e.currentTarget.focus();
+            menu.current?.showModal();
+          }}><Menu/></button></div>
         <div className="top-controls">
-          {networkPicker}{blockLabel}{wallet ?? <button disabled><Wallet size={15}/>{t('Connect wallet', 'Conectar carteira')}</button>}{localeButton}
+          {networkPicker}{blockLabel}{walletEnabled ? <WalletButton/> : <button disabled><Wallet size={15}/>{t('Connect wallet', 'Conectar carteira')}</button>}{localeButton}
         </div>
       </div>
     </header>
@@ -90,17 +95,16 @@ function Frame({ networks, network, select, parts, wallet, switchLanguage, block
           aria-label={t('Close navigation', 'Fechar menu')} onClick={close}><X/></button></header>
         {nav}
         <section><h2>{t('Network and account', 'Rede e conta')}</h2>
-          {networkPicker}{blockLabel}<div onClick={close}>{wallet}</div>
+          {networkPicker}{blockLabel}{walletEnabled && <WalletButton beforeOpen={close}/>}
         </section>
       </div>
     </dialog>
     <main id="main" tabIndex={-1}>{children}</main>
     {parts.length > 0 && page !== 'overview' && parts.at(-1) !== 'new' && parts.at(-1) !== 'spawn' &&
       <nav className="mobile-destinations" aria-label={t('Quick access', 'Acesso rápido')}>
-        {links().map(([id, label], i) => {
-          const Icon = destinations[i];
-          return <a key={id} href={'#/' + id} aria-current={id === page ? 'page' : undefined}><Icon size={18}/>{label}</a>;
-        })}
+        {items.map(([id, label, Icon]) => <a key={id} href={'#/' + id} aria-current={id === page ? 'page' : undefined}>
+          <Icon size={18}/>{label}
+        </a>)}
       </nav>}
   </>;
 }
@@ -108,7 +112,7 @@ function Frame({ networks, network, select, parts, wallet, switchLanguage, block
 function Connected(props: FrameProps) {
   const ctx = useGovernance();
   const page = props.parts[0] ?? 'overview';
-  return <WalletProvider><Frame {...props} wallet={<WalletButton/>} block={ctx.loading || ctx.error ? undefined : ctx.currentBlock}>
+  return <WalletProvider><Frame {...props} walletEnabled block={ctx.loading || ctx.error ? undefined : ctx.currentBlock}>
     {ctx.walletError && <div className="notice" role="status">{ctx.walletError}</div>}
     {ctx.error && <div className="notice" role="alert">{ctx.error}
       <button onClick={ctx.refresh}><RefreshCw size={14}/>{t('Retry', 'Tentar novamente')}</button></div>}

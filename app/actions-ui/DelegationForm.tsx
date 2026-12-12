@@ -1,5 +1,5 @@
-import { title as recordTitle } from '../records.tsx';
-import { useRef, useState } from 'react';
+import { Representative, title as recordTitle } from '../records.tsx';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, CircleCheck, Info, Plus, Search, UserRound, UsersRound } from 'lucide-react';
 import { isAddress, parseEventLogs, zeroAddress, type Address, type Hash } from 'viem';
 import { useGovernance } from '../governance.tsx';
@@ -7,12 +7,21 @@ import { t } from '../locale.ts';
 import { same, shorten, type TopicItem } from '../model.ts';
 import { delegation } from './contracts.ts';
 import { address, field, uint, useAction, WalletPrompt, type TopicProps } from './common.tsx';
-import { traceDelegation, type DelegationPath } from './delegationPath.ts';
+import { delegationLimit, traceDelegation, type DelegationPath } from './delegationPath.ts';
 import { useDelegations } from './useDelegations.ts';
 import './delegation.css';
 
 type Role = 'approval' | 'veto' | 'custom';
 type Mode = 'delegate' | 'reset' | 'self';
+
+function focusButton(button: HTMLButtonElement | null) {
+  button?.focus({ preventScroll: true });
+  button?.scrollIntoView({ block: 'center' });
+}
+
+function validAddress(value: string) {
+  return isAddress(value) && value !== zeroAddress;
+}
 
 function CurrentChoices({ topic }: { topic: TopicItem }) {
   const { account, currentBlock } = useGovernance();
@@ -20,11 +29,7 @@ function CurrentChoices({ topic }: { topic: TopicItem }) {
   if (!account) return null;
   function display(contract: Address) {
     if (!choices.has(contract)) return '…';
-    const value = choices.get(contract);
-    if (!value) return t('Unavailable', 'Indisponível');
-    if (value === zeroAddress) return t('No direct choice', 'Sem escolha direta');
-    if (account && same(value, account)) return t('Own account', 'Própria conta');
-    return <span title={value}>{shorten(value)}</span>;
+    return <Representative address={choices.get(contract)} owner={account}/>;
   }
   return <div className="delegation-current">
     <h3>{t('Current choices at block', 'Escolhas no bloco')} #{String(currentBlock)}</h3>
@@ -40,8 +45,8 @@ function ChainResult({ path }: { path: DelegationPath & { block: bigint } }) {
     unset: t('No default delegate.', 'Não há representante padrão.'),
     cycle: t('This delegation chain contains a cycle. A participant must change their choice to break it.',
       'Ciclo detectado. Um participante precisa alterar sua escolha para encerrar o ciclo.'),
-    limit: t('Reached the display limit of 32 steps. The last address may delegate further.',
-      'Limite de 32 passos atingido. O último endereço ainda pode delegar a outra conta.'),
+    limit: t(`Reached the display limit of ${delegationLimit} steps. The last address may delegate further.`,
+      `Limite de ${delegationLimit} passos atingido. O último endereço ainda pode delegar a outra conta.`),
   };
   return <div className="delegation-result" data-end={end}>
     <h3>{t('Chain at block', 'Percurso no bloco')} {String(block)}</h3>
@@ -83,7 +88,7 @@ function Standalone({ onClose, onCreated }: {
     onCreated(instance, receipt.blockNumber, receipt.transactionHash, account);
   }
   return <>
-    <button type="button" onClick={onClose} disabled={task.busy}><ArrowLeft size={15}/>{t('Back to choices', 'Voltar às escolhas')}</button>
+    <button type="button" ref={focusButton} onClick={onClose} disabled={task.busy}><ArrowLeft size={15}/>{t('Back to choices', 'Voltar às escolhas')}</button>
     <h2>{t('Create a standalone delegation', 'Criar delegação independente')}</h2>
     <form className="delegation-columns" onSubmit={e => { e.preventDefault(); void task.run(create); }}>
       <fieldset className="panel" disabled={task.busy}>
@@ -125,9 +130,18 @@ export function DelegationForm({ democracy, topic }: TopicProps) {
   const [confirmation, setConfirmation] = useState<{ block: bigint; hash: Hash; message: string; owner: Address }>();
   const [operation, setOperation] = useState<'trace' | 'update'>();
   const holder = useRef<HTMLInputElement>(null);
+  const launcher = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  useEffect(() => {
+    if (creating || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    focusButton(launcher.current);
+  }, [creating]);
   const task = useAction();
   const selected = role === 'approval' ? topic.approveDelegation : role === 'veto' ? topic.vetoDelegation : custom.trim();
-  const validDelegate = isAddress(delegate.trim()) && delegate.trim() !== zeroAddress;
+  const validContract = validAddress(selected);
+  const validDelegate = validAddress(delegate.trim());
+  const invalidAddress = t('Enter a valid nonzero address.', 'Informe um endereço válido diferente de zero.');
   const scopes = {
     approval: t('Approval', 'Aprovação'), veto: 'Veto', custom: t('Custom contract', 'Personalizado'),
   };
@@ -145,6 +159,16 @@ export function DelegationForm({ democracy, topic }: TopicProps) {
     setPath(undefined);
     setOperation(undefined);
     setConfirmation(undefined);
+  }
+  function customField(id: string, label: string) {
+    if (role !== 'custom') return null;
+    const invalid = !!custom && !validContract;
+    return <label>
+      <span id={id + '-label'}>{label}</span>
+      <input value={custom} onChange={e => { setCustom(e.target.value); clearResult(); }} required spellCheck={false}
+        aria-labelledby={id + '-label'} aria-invalid={invalid} aria-describedby={invalid ? id + '-error' : undefined}/>
+      {invalid && <small className="delegation-invalid" id={id + '-error'}>{invalidAddress}</small>}
+    </label>;
   }
   function select(next: Role) {
     if (role === next) return;
@@ -174,7 +198,7 @@ export function DelegationForm({ democracy, topic }: TopicProps) {
     }));
     setPath({ block, ...result });
   }
-  if (creating) return <div className="delegation-editor"><Standalone onClose={() => setCreating(false)}
+  if (creating) return <div className="delegation-editor"><Standalone onClose={() => { restoreFocus.current = true; setCreating(false); }}
     onCreated={(instance, block, hash, owner) => {
       setCreating(false);
       select('custom');
@@ -196,8 +220,7 @@ export function DelegationForm({ democracy, topic }: TopicProps) {
           {(Object.keys(scopes) as Role[]).map(key => <button type="button" key={key} aria-pressed={role === key}
             onClick={() => select(key)}>{scopes[key]}</button>)}
         </div>
-        {role === 'custom' && <label>{t('Contract address', 'Endereço do contrato')}
-          <input value={custom} onChange={e => { setCustom(e.target.value); clearResult(); }} required spellCheck={false}/></label>}
+        {customField('custom-delegation', t('Contract address', 'Endereço do contrato'))}
         <p>{t('Choose how to exercise your voting power.', 'Escolha como exercer seu poder de voto.')}</p>
         {(Object.keys(settings) as Mode[]).map(key => <div className="delegation-option" key={key} data-active={mode === key}>
           <label>
@@ -206,14 +229,15 @@ export function DelegationForm({ democracy, topic }: TopicProps) {
           </label>
           {key === 'delegate' && mode === key && <label className="delegation-address">{t('Delegate address', 'Endereço do representante')}
             <input required value={delegate} onChange={e => { setDelegate(e.target.value); setConfirmation(undefined); }}
-              placeholder="0x…" spellCheck={false} autoComplete="off" aria-invalid={!!delegate.trim() && !validDelegate}/>
+              placeholder="0x…" spellCheck={false} autoComplete="off" aria-invalid={!!delegate.trim() && !validDelegate}
+              aria-describedby={delegate.trim() ? 'delegate-validation' : undefined}/>
           </label>}
-          {key === 'delegate' && mode === key && delegate.trim() && <small className={validDelegate ? 'delegation-valid' : 'delegation-invalid'}>
-            {validDelegate ? t('Valid address', 'Endereço válido') : t('Enter a valid nonzero address.', 'Informe um endereço válido diferente de zero.')}
+          {key === 'delegate' && mode === key && delegate.trim() && <small id="delegate-validation" className={validDelegate ? 'delegation-valid' : 'delegation-invalid'}>
+            {validDelegate ? t('Valid address', 'Endereço válido') : invalidAddress}
           </small>}
         </div>)}
         <div className="delegation-tools">
-          <button type="button" onClick={() => { clearResult(); setCreating(true); }}><Plus size={15}/>{t('Create a standalone delegation', 'Criar delegação independente')}</button>
+          <button type="button" ref={launcher} onClick={() => { clearResult(); setCreating(true); }}><Plus size={15}/>{t('Create a standalone delegation', 'Criar delegação independente')}</button>
           <button type="button" onClick={() => holder.current?.focus()}><UsersRound size={15}/>{t('Inspect representation', 'Consultar representação')}</button>
         </div>
       </fieldset>
@@ -240,7 +264,7 @@ export function DelegationForm({ democracy, topic }: TopicProps) {
           : t('Connect your wallet to sign this change.', 'Conecte sua carteira para assinar a alteração.')}</p>
         <WalletPrompt/>
         <button type="submit" className="primary"
-          disabled={!account || task.busy || (mode === 'delegate' && !validDelegate) || !isAddress(selected) || selected === zeroAddress}>
+          disabled={!account || task.busy || (mode === 'delegate' && !validDelegate) || !validContract}>
           {task.busy && operation === 'update' ? t('Confirming…', 'Confirmando…') : t('Update delegation', 'Confirmar e assinar alteração')}</button>
         {operation === 'update' && task.notice}
         <CurrentChoices topic={topic}/>
@@ -262,11 +286,10 @@ export function DelegationForm({ democracy, topic }: TopicProps) {
               <option value="custom">{t('Custom address', 'Endereço personalizado')}</option>
             </select>
           </label>
-          {role === 'custom' && <label>{t('Contract to inspect', 'Contrato para consulta')}
-            <input value={custom} onChange={e => { setCustom(e.target.value); clearResult(); }} required spellCheck={false}/></label>}
+          {customField('inspect-delegation', t('Contract to inspect', 'Contrato para consulta'))}
           <label>{t('Token holder', 'Endereço do titular')}<input ref={holder} name="holder" spellCheck={false} placeholder={account || '0x…'} required={!account}/></label>
           <label>{t('Snapshot block', 'Bloco histórico (opcional)')}<input name="snapshot" inputMode="numeric" placeholder={t('Latest block', 'Último bloco')}/></label>
-          <button type="submit" className="primary"><Search size={16}/>{task.busy && operation === 'trace' ?
+          <button type="submit" className="primary" disabled={role === 'custom' && !validContract}><Search size={16}/>{task.busy && operation === 'trace' ?
             t('Tracing…', 'Consultando…') : t('Trace delegation', 'Consultar percurso')}</button>
         </fieldset>
       </form>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getAddress, isAddress, isHex, zeroAddress } from 'viem';
 import type { Address, Hex } from 'viem';
 import { useGovernance } from '../governance.tsx';
@@ -42,17 +42,27 @@ export function useVotingToken(democracy: Address) {
   }, [client, democracy, currentBlockHash]);
   return { token, error };
 }
-export function useAction() {
+export function useAction({ focusError = false } = {}) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<{ message: string }>();
+  const alert = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (!focusError || !error) return;
+    alert.current?.focus({ preventScroll: true });
+    alert.current?.scrollIntoView({ block: 'center' });
+  }, [error, focusError]);
   const [message, setMessage] = useState('');
   async function run(action: () => Promise<string | void>) {
     if (busy) return;
-    setBusy(true); setError(''); setMessage('');
-    try { setMessage(await action() || ''); } catch (e) { setError(explain(e)); }
+    setBusy(true); setError(undefined); setMessage('');
+    try { setMessage(await action() || ''); } catch (e) { setError({ message: explain(e) }); }
     finally { setBusy(false); }
   }
-  return { busy, run, notice: <>{busy && <p role="status" className="pending">{t('Processing…', 'Processando…')}</p>}{error && <p role="alert" className="error">{error}</p>}{message && <p role="status">{message}</p>}</> };
+  return { busy, run, notice: <>
+    {busy && <p role="status" className="pending">{t('Processing…', 'Processando…')}</p>}
+    {error && <p role="alert" className="error" ref={alert} tabIndex={focusError ? -1 : undefined}>{error.message}</p>}
+    {message && <p role="status">{message}</p>}
+  </> };
 }
 export function WalletPrompt() {
   const { account } = useGovernance();
@@ -78,7 +88,7 @@ export async function publishOrImport(storage: ManifestStore, manifest: Manifest
   const imported = await storage.importCid(cid);
   for (const key of Object.keys(manifest) as (keyof Manifest)[]) {
     if (JSON.stringify(ordered(imported.manifest[key])) !== JSON.stringify(ordered(manifest[key]))) {
-      throw Error(`Pinned manifest differs from the form in “${key}”.`);
+      throw Error(t(`Pinned manifest differs from the form in “${key}”.`, `O manifesto publicado difere do formulário no campo “${key}”.`));
     }
   }
   return imported;
@@ -99,10 +109,10 @@ export function PeriodFields({ topic, nativeETH = false, proofWeight = false, se
 }
 export function readPolicy(form: FormData) {
   return {
-    stake: uint(field(form, 'stake'), 'stake').toString(),
-    quorum: Number(uint(field(form, 'quorum'), 'quorum')),
-    startDelay: uint(field(form, 'startDelay'), 'start delay').toString(),
-    votingDelay: uint(field(form, 'votingDelay'), 'voting period', 1n).toString(),
-    tabulationDelay: uint(field(form, 'tabulationDelay'), 'tabulation period').toString()
+    stake: uint(field(form, 'stake'), t('stake', 'a garantia')).toString(),
+    quorum: Number(uint(field(form, 'quorum'), t('quorum', 'o quórum'))),
+    startDelay: uint(field(form, 'startDelay'), t('start delay', 'o prazo até o início')).toString(),
+    votingDelay: uint(field(form, 'votingDelay'), t('voting period', 'o período de votação'), 1n).toString(),
+    tabulationDelay: uint(field(form, 'tabulationDelay'), t('tabulation period', 'o período de apuração')).toString()
   };
 }

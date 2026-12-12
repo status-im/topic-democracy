@@ -50,10 +50,14 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   </WalletUI.Provider>;
 }
 
-export function WalletButton({ inline = false }: { inline?: boolean }) {
+export function WalletButton({ inline = false, beforeOpen }: { inline?: boolean; beforeOpen?: () => void }) {
   const { account } = useGovernance();
   const ui = useContext(WalletUI)!;
-  return <button type="button" disabled={ui.busy} title={account} onClick={ui.open}
+  return <button type="button" disabled={ui.busy} title={account} onClick={() => {
+    // Close the drawer before showModal saves the active element for focus restoration.
+    beforeOpen?.();
+    ui.open();
+  }}
     className={inline ? 'link-button' : account ? 'wallet connected' : 'wallet primary'}>
     {!inline && (account ? <span className="signal"/> : <Wallet size={15}/>)}
     {ui.busy ? t('Connecting…', 'Conectando…') : account ? shorten(account) : t('Connect wallet', 'Conectar carteira')}

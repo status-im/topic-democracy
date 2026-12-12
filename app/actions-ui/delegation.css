@@ -12,7 +12,7 @@
 .delegation-editor h3 { font-size: .93rem }
 .delegation-editor :is(p,small) { color: var(--muted); font-weight: 400 }
 .delegation-editor label { display: grid; gap: 6px; margin: 0; min-width: 0; font-weight: 600 }
-.delegation-editor :is(input:not([type=radio]),select) { display: block; width: 100%; min-width: 0; min-height: 38px; margin: 0; padding: 7px 10px; background: var(--paper); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; font-weight: 400 }
+.delegation-editor :is(input:not([type=radio]),select) { display: block; width: 100%; min-width: 0; min-height: 38px; margin: 0; padding: 7px 10px; background: var(--paper); color: var(--ink); border: 1px solid var(--field-border); border-radius: 6px; font-weight: 400 }
 .delegation-columns { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); align-items: start; gap: 18px }
 .delegation-columns > fieldset { display: grid; gap: 12px }
 .delegation-columns > fieldset > small { margin: -7px 0 9px }
@@ -80,7 +80,7 @@
   .delegation-review dl { grid-template-columns: 37% minmax(0,1fr) }
 }
 .delegation-option .delegation-valid { color: var(--green) }
-.delegation-option .delegation-invalid { color: var(--red) }
+.delegation-editor .delegation-invalid { color: var(--red) }
 @media(min-width: 961px) {
   .delegation-trace fieldset:has(> label:nth-of-type(4)) { grid-template-columns: 1fr 1.2fr 1.2fr 1fr auto }
 }

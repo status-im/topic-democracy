@@ -2,6 +2,7 @@
   --ink: #101a30;
   --muted: #46556b;
   --line: #d8dfe9;
+  --field-border: #73819c;
   --blue: #2253d8;
   --blue-bg: #eaf2ff;
   --paper: #fff;
@@ -106,7 +107,7 @@ button:disabled, button.primary:disabled { color: #59667c; background: #eff3f8; 
   white-space: nowrap;
 }
 .block svg { color: var(--muted) }
-.network-switch { position: relative; min-width: 0; padding: 0; }
+.network-switch { position: relative; min-width: 0; padding: 0; border-color: var(--field-border) }
 .network-switch select {
   appearance: none;
   border: none;
@@ -240,7 +241,7 @@ main:focus { outline: none }
 .pill.info { background: var(--blue-bg); color: #1544ac }
 .filters, .search, .choices, .pagination { display: flex; align-items: center; gap: 10px }
 .filters { flex-wrap: wrap; margin-top: 26px }
-.search { padding-inline: 12px; background: white; border: 1px solid var(--line); border-radius: 7px; flex: 1 1 260px; color: var(--muted) }
+.search { padding-inline: 12px; background: white; border: 1px solid var(--field-border); border-radius: 7px; flex: 1 1 260px; color: var(--muted) }
 .search input { border: 0; width: 100%; min-height: 38px; color: var(--ink); padding: 0 }
 .search:focus-within { outline: 2px solid var(--blue); outline-offset: 1px }
 .search input:focus { outline: none }
@@ -249,7 +250,7 @@ main:focus { outline: none }
 .choices { border: 1px solid var(--line); padding: 3px; border-radius: 7px; background: #eff3f8; flex-wrap: wrap; gap: 3px }
 .choices button { background: transparent; min-height: 32px; font-weight: 480; font-size: .79rem; padding: 5px 13px; border: none; flex: auto }
 .choices button[aria-pressed=true] { background: var(--blue); color: white; font-weight: 600 }
-.result-count { color: var(--muted); margin: 13px 0 18px; font-size: .82rem }
+.result-count { color: var(--muted); margin: 13px 0 18px; scroll-margin-top: 14px; font-size: .82rem }
 .pagination { margin-top: 20px; justify-content: center }
 main > .ledger .ledger-row, .topic-grid .ledger-row { padding: 20px; min-height: 92px }
 main > .ledger .row-main { gap: 8px }
@@ -284,7 +285,7 @@ dd { margin: 0; overflow-wrap: anywhere; min-width: 0 }
   width: 100%;
   min-height: 39px;
   margin-top: 5px;
-  border: 1px solid #bac6d7;
+  border: 1px solid var(--field-border);
   border-radius: 6px;
   background: white;
   padding: 7px 10px;
@@ -322,11 +323,10 @@ dd { margin: 0; overflow-wrap: anywhere; min-width: 0 }
   .top-controls { width: 100%; padding: 8px var(--gutter); justify-content: space-between; border-top: 1px solid var(--line) }
   .wallet, .top-controls > button { flex: none }
   .top-controls .network-switch { min-width: 0; flex: 0 1 auto }
-  .block, .top-controls .network-switch { border: none; background: none }
-  .block { padding-inline: 0 }
-  .top-controls .network-switch .signal { left: 0 }
-  .top-controls .network-switch select { padding-left: 14px }
-  .top-controls .network-switch svg { right: 0 }
+  .block { border: none; background: none; padding-inline: 0 }
+  .top-controls .network-switch .signal { left: 5px }
+  .top-controls .network-switch select { padding-inline: 16px 19px }
+  .top-controls .network-switch svg { right: 3px }
   .top-controls button { padding-inline: 9px; font-size: .76rem }
   .readonly { margin-bottom: 15px }
   main { padding-block: 18px 42px }
