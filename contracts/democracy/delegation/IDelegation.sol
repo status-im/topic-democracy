@@ -22,6 +22,10 @@ interface IDefaultChain {
 
     /// @notice Whether a topic on this path named the account as its default at the snapshot.
     function isDefaultAt(address who, uint256 atBlock) external view returns (bool);
+
+    /// @notice Follow only default links from start, ignoring personal choices.
+    /// @dev Zero starts the active chain. An address with no default successor is its own tail.
+    function defaultTailAt(address start, uint256 atBlock) external view returns (address);
 }
 
 /// @notice Optional local reads for resolving a hierarchy in one pass.

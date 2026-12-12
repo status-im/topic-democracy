@@ -63,38 +63,39 @@ contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChai
         return _probe(target, abi.encodeCall(Delegation.supportsInterface, (id))) == 1;
     }
 
-    /// @dev Pin capabilities once. Follow only topic parents, stopping at a missing or cyclic link.
+    /// @dev Pin capabilities once. A missing ancestor would freeze an incomplete default chain.
     function _configureParent(IDelegation parent) private {
-        ERC1167.requireCode(address(parent));
         parentDelegation = parent;
         IDelegation topic = parent;
         for (uint256 span = 1;; span *= 2) {
             IDelegation checkpoint = topic;
             for (uint256 i; i < span; ++i) {
-                if (
-                    _supports(topic, this.supportsInterface.selector)
-                        && _probe(topic, abi.encodeCall(Delegation.supportsInterface, (0xffffffff))) == 0
-                ) {
-                    if (_supports(topic, type(IDelegationLevels).interfaceId)) {
-                        parentLevels = IDelegationLevels(address(topic)).parentLevels() + 1;
-                        if (address(topic) != address(parent)) {
-                            hasDefaultSource = true;
-                            inheritedDefaults = IDefaultChain(address(topic));
-                        }
-                        return;
-                    }
-                    if (_supports(topic, type(IDefaultChain).interfaceId)) {
-                        hasDefaultSource = true;
-                        inheritedDefaults = IDefaultChain(address(topic));
-                        return;
-                    }
-                }
+                ERC1167.requireCode(address(topic));
+                if (_pinSource(topic)) return;
                 uint256 word = _probe(topic, abi.encodeWithSelector(this.parentDelegation.selector));
-                if (word == 0 || word > type(uint160).max) return;
+                // An old contract with a permissive fallback can return the same word for every selector.
+                if (word == 0 || word > type(uint160).max || word == _probe(topic, hex"ffffffff")) return;
                 topic = IDelegation(address(uint160(word)));
-                if (address(topic) == address(checkpoint)) return;
+                require(address(topic) != address(checkpoint), "Cyclic topic hierarchy");
             }
         }
+    }
+
+    function _pinSource(IDelegation topic) private returns (bool) {
+        if (
+            !_supports(topic, this.supportsInterface.selector)
+                || _probe(topic, abi.encodeCall(Delegation.supportsInterface, (0xffffffff))) != 0
+        ) return false;
+
+        if (_supports(topic, type(IDelegationLevels).interfaceId)) {
+            parentLevels = IDelegationLevels(address(topic)).parentLevels() + 1;
+            if (address(topic) == address(parentDelegation)) return true;
+        } else if (!_supports(topic, type(IDefaultChain).interfaceId)) {
+            return false;
+        }
+        hasDefaultSource = true;
+        inheritedDefaults = IDefaultChain(address(topic));
+        return true;
     }
 
     function delegate(address to) external override {
@@ -215,13 +216,14 @@ contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChai
         return address(path.prefix) != address(0) && path.prefix.isDefaultAt(who, atBlock);
     }
 
-    /// @dev Index zero means empty. Index one represents the optional external chain.
+    /// @dev A parent can retain several disconnected sequences. Use each sequence's last
+    /// default as its key. Index zero denotes an empty chain.
     function _node(DefaultChains memory chains, address name) private view returns (uint256 index) {
+        if (address(chains.prefix) != address(0)) name = chains.prefix.defaultTailAt(name, chains.atBlock);
         if (name == address(0)) return 0;
-        if (address(chains.prefix) != address(0) && chains.prefix.isDefaultAt(name, chains.atBlock)) return 1;
-        index = 2 + uint256(keccak256(abi.encode(name))) % (chains.names.length - 2);
+        index = 1 + uint256(keccak256(abi.encode(name))) % (chains.names.length - 1);
         while (chains.names[index] != address(0) && chains.names[index] != name) {
-            if (++index == chains.names.length) index = 2;
+            if (++index == chains.names.length) index = 1;
         }
         chains.names[index] = name;
     }
@@ -249,27 +251,46 @@ contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChai
             if (i == path.entries.length) return (address(0), true);
         }
 
+        (address next, bool atTail,) = _compose(path, who, atBlock, head);
+        return (next, atTail);
+    }
+
+    function defaultTailAt(address start, uint256 atBlock) external view override returns (address) {
+        (, DefaultPath memory path) = _collect(address(0), atBlock, true);
+        (,, address terminal) = _compose(path, start, atBlock, address(0));
+        return terminal;
+    }
+
+    /// @dev Join distinct sequences, leaving personal choices out of structural membership.
+    function _compose(DefaultPath memory path, address who, uint256 atBlock, address knownHead)
+        private
+        view
+        returns (address next, bool atTail, address terminal)
+    {
         // At most one native default and one legacy head per level, plus the queried account.
         uint256 size = 4 * path.entries.length + 4;
         DefaultChains memory chains = DefaultChains(new address[](size), new uint256[](size), path.prefix, atBlock);
-        uint256 tail = address(path.prefix) == address(0) ? 0 : 1;
-        uint256 query = _node(chains, who);
+        uint256 tail = _node(chains, address(0));
+        uint256 query = who == address(0) ? 0 : _node(chains, who);
         for (uint256 i; i < path.entries.length; ++i) {
             address candidate = path.entries[i];
             if (candidate != address(0)) {
                 uint256 end = _tail(chains, _node(chains, candidate));
                 if (end != tail) {
-                    if (tail == query) return (candidate, false);
+                    if (tail == query) next = candidate;
                     if (tail != 0) chains.tails[tail] = end;
                     tail = end;
                 }
             }
-            if (i <= last && address(path.bridges[i]) != address(0)) {
-                address start = i == last ? head : path.bridges[i].delegatedToAt(address(0), atBlock);
+            if (i < path.bridges.length && address(path.bridges[i]) != address(0)) {
+                address start = i + 1 == path.bridges.length && knownHead != address(0)
+                    ? knownHead
+                    : path.bridges[i].delegatedToAt(address(0), atBlock);
                 tail = _tail(chains, _node(chains, start));
             }
         }
-        return (address(0), tail == query);
+        atTail = tail == query;
+        terminal = chains.names[query == 0 ? tail : _tail(chains, query)];
     }
 
     function _inheritedAt(address who, uint256 atBlock) private view returns (address next, bool atTail) {
@@ -278,8 +299,10 @@ contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChai
         if (path.bridges.length != 0) return _mixedStep(path, who, atBlock);
         atTail = who == address(0);
         if (address(path.prefix) != address(0)) {
-            (next, atTail) = path.prefix.delegationStepAt(who, atBlock);
+            (next,) = path.prefix.delegationStepAt(who, atBlock);
             if (next != address(0)) return (next, false);
+            (next, atTail,) = _compose(path, who, atBlock, address(0));
+            return (next, atTail);
         }
         for (uint256 i; i < path.entries.length; ++i) {
             address candidate = path.entries[i];

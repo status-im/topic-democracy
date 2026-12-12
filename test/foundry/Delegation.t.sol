@@ -120,6 +120,9 @@ contract DelegationTest is Test {
     function testPermissiveFallbackCannotAdvertiseChainSupport() public {
         Delegation parent = childOf(IDelegation(address(0)), alice);
         vm.mockCall(address(parent), abi.encodeWithSelector(Delegation.supportsInterface.selector), abi.encode(true));
+        // Returning the same word for every selector must not invent a parent at address(1).
+        vm.mockCall(address(parent), abi.encodeWithSignature("parentDelegation()"), abi.encode(true));
+        vm.mockCall(address(parent), abi.encodeWithSelector(0xffffffff), abi.encode(true));
         vm.mockCallRevert(address(parent), abi.encodeWithSelector(IDefaultChain.delegationStepAt.selector), "");
         vm.mockCallRevert(address(parent), abi.encodeWithSelector(IDelegationLevels.localChoicesAt.selector), "");
         Delegation child = childOf(parent, bob);

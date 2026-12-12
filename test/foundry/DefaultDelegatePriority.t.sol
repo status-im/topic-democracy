@@ -3,6 +3,8 @@ pragma solidity 0.9.0;
 
 import {GovernanceFixture, IDelegation, IProposal, Proposal, ProposalFactory} from "./GovernanceFixture.sol";
 import {Delegation} from "../../contracts/democracy/delegation/Delegation.sol";
+import {IDelegationLevels} from "../../contracts/democracy/delegation/IDelegation.sol";
+import {ERC1167} from "../../contracts/deploy/ERC1167.sol";
 import {PackedProposal} from "../../contracts/democracy/proposal/PackedProposal.sol";
 
 // The previous implementation forwarded unset account and default reads without ERC-165.
@@ -173,6 +175,28 @@ contract DefaultDelegatePriorityTest is GovernanceFixture {
         return IDelegation(address(new LegacyTopic(parent, nominee)));
     }
 
+    function testLegacyTopicCannotHideAnUndeployedAncestor() public {
+        address predicted = vm.computeCreateAddress(address(delegationFactory), vm.getNonce(address(delegationFactory)));
+        IDelegation bridge = _legacyChild(IDelegation(predicted), address(0));
+        vm.expectRevert(abi.encodeWithSelector(ERC1167.MissingCode.selector, predicted));
+        delegationFactory.createDelegation(bridge, address(this), curator);
+
+        Delegation middle = delegationFactory.createDelegation(root, address(this), swarm);
+        assertEq(address(middle), predicted);
+        Delegation leaf = delegationFactory.createDelegation(bridge, address(this), curator);
+        assertEq(leaf.delegatedTo(ceo), swarm);
+        assertEq(leaf.delegatedTo(swarm), curator);
+    }
+
+    function testLegacyParentCycleIsRejectedAtCreation() public {
+        address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)));
+        IDelegation first = _legacyChild(IDelegation(predicted), address(0));
+        assertEq(address(first), predicted);
+        IDelegation bridge = _legacyChild(first, address(0));
+        vm.expectRevert("Cyclic topic hierarchy");
+        delegationFactory.createDelegation(bridge, address(this), curator);
+    }
+
     function testLegacyTopicForwardingTwoDefaultsDoesNotHideTheChild() public {
         IDelegation middle = Delegation(address(delegation)).parentDelegation();
         delegation = delegationFactory.createDelegation(_legacyChild(middle, address(0)), address(this), curator);
@@ -217,6 +241,39 @@ contract DefaultDelegatePriorityTest is GovernanceFixture {
         rejoin.setDefaultDelegate(address(0));
         assertEq(delegation.delegatedTo(delegate), curator);
         _checkBoth(curator, YES);
+    }
+
+    function testChainOnlyParentCanReintroduceADisconnectedDefault() public {
+        IDelegation middle = Delegation(address(delegation)).parentDelegation();
+        IDelegation legacy = _legacyChild(middle, delegate);
+        Delegation parent = delegationFactory.createDelegation(legacy, address(this), address(0));
+        vm.mockCall(
+            address(parent),
+            abi.encodeCall(Delegation.supportsInterface, (type(IDelegationLevels).interfaceId)),
+            abi.encode(false)
+        );
+        vm.mockCallRevert(address(parent), abi.encodeWithSelector(IDelegationLevels.localChoicesAt.selector), "");
+        delegation = delegationFactory.createDelegation(parent, address(this), ceo);
+        delegation = delegationFactory.createDelegation(delegation, address(this), curator);
+        uint256 snapshot = vm.getBlockNumber();
+        assertEq(parent.defaultTailAt(address(0), snapshot), delegate);
+        assertEq(parent.defaultTailAt(ceo, snapshot), swarm);
+        assertEq(parent.defaultTailAt(voter, snapshot), voter);
+        assertEq(Delegation(address(delegation)).defaultTailAt(address(0), snapshot), curator);
+        _openPair();
+        _voteBoth(swarm, YES);
+        _voteBoth(curator, NO);
+        assertEq(delegation.delegatedTo(address(0)), delegate);
+        assertEq(delegation.delegatedTo(delegate), ceo);
+        assertEq(delegation.delegatedTo(ceo), swarm);
+        assertEq(delegation.delegatedTo(swarm), curator);
+        _tabulation(individual);
+        vm.prank(ceo);
+        root.delegate(ceo);
+        assertEq(delegation.delegatedTo(ceo), ceo);
+        assertEq(parent.defaultTailAt(ceo, vm.getBlockNumber()), swarm);
+        assertEq(Delegation(address(delegation)).defaultTailAt(ceo, vm.getBlockNumber()), curator);
+        _checkBoth(swarm, YES);
     }
 
     function testReintroducingForwardedDefaultsInReverseCannotCreateACycle() public {
