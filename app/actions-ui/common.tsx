@@ -40,20 +40,23 @@ export function useVotingToken(democracy: Address) {
   }, [client, democracy, currentBlockHash]);
   return { token, error };
 }
+type FeedbackScope = 'account' | 'chain';
 export type ActionTask = ReturnType<typeof useAction>;
 export function useAction(account?: Address) {
   const { chainRevision } = useGovernance();
   const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<{ account?: Address; chainRevision: number; error?: string; message?: string }>();
-  async function run(action: () => Promise<string | void>) {
+  const [feedback, setFeedback] = useState<{ scope: FeedbackScope; account?: Address; chainRevision: number; error?: string; message?: string }>();
+  async function run(action: () => Promise<string | void>, scope: FeedbackScope = 'account') {
     if (busy) return;
+    const context = { scope, account, chainRevision };
     setBusy(true); setFeedback(undefined);
-    try { setFeedback({ account, chainRevision, message: await action() || '' }); }
-    catch (e) { setFeedback({ account, chainRevision, error: explain(e) }); }
+    try { setFeedback({ ...context, message: await action() || '' }); }
+    catch (e) { setFeedback({ ...context, error: explain(e) }); }
     finally { setBusy(false); }
   }
-  // The wallet or canonical history can change while the receipt is pending.
-  const { error, message } = feedback && feedback.account === account && feedback.chainRevision === chainRevision ? feedback : {};
+  // Wallet-independent actions share the lock, but their feedback survives an account change.
+  const current = feedback && feedback.chainRevision === chainRevision && (feedback.scope === 'chain' || feedback.account === account);
+  const { error, message } = current ? feedback : {};
   return { busy, run, notice: <>{error && <p role="alert" className="error">{error}</p>}{message && <p role="status">{message}</p>}</> };
 }
 export function WalletPrompt() {

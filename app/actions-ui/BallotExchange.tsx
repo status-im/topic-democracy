@@ -122,7 +122,10 @@ export function BallotExchange({ batch, proposal, voting, tabulating, verified, 
         <small>Request gas sponsorship from {new URL(relay).host}.</small></>}
     </fieldset>
     <fieldset disabled={task.busy}><legend>Collect and publish</legend>
-      <label>Import ballot files<input type="file" multiple accept=".json,application/json" onChange={e => { const files = Array.from(e.target.files ?? []); e.target.value = ''; void task.run(() => load(files)); }} /></label>
+      <label>Import ballot files<input type="file" multiple accept=".json,application/json" onChange={e => {
+        const files = Array.from(e.target.files ?? []); e.target.value = '';
+        void task.run(() => load(files), 'chain');
+      }} /></label>
       {tree && <><p>{votes.length} distinct ballots</p><p>{mode ? 'Inbox batch hash' : 'Batch root'} <code>{mode ? keccak256(packBallots(votes)) : tree.root}</code></p>
         <button type="button" onClick={() => download(prefix + '-batch.json', makeFile(chainId, proposal, votes, position))}>Export batch</button>
         <button type="button" onClick={() => { setVotes([]); setPosition(''); setSelected(0); }}>Clear batch</button></>}
