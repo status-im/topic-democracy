@@ -1,19 +1,29 @@
-import ERC20Token from '../../embarkArtifacts/contracts/ERC20Token';
-import { actions as accountActions } from '../reducers/accounts'
+import { actions } from '../reducers/accounts.js'
 
-const { receiveAccounts } = accountActions
-export const fetchAndDispatchAccountsWithBalances = (web3, dispatch) => {
-  web3.eth.getAccounts((err, addresses) => {
-    if (addresses) {
-      const defaultAccount = web3.eth.defaultAccount || addresses[0]
-      const accounts = addresses.map(async address => {
-        const balance = await web3.eth.getBalance(address, 'latest')
-        const ERC20TokenBalance = await ERC20Token.methods.balanceOf(address).call()
-        return { address, balance, ERC20TokenBalance }
-      })
-      Promise.all(accounts).then(accounts => {
-        dispatch(receiveAccounts(defaultAccount, accounts))
-      })
-    }
+// Web3 clients can expose callback-based or promise-based account discovery.
+function listAccounts(eth) {
+  return new Promise((resolve, reject) => {
+    const result = eth.getAccounts((error, accounts) => error ? reject(error) : resolve(accounts))
+    if (result?.then) result.then(resolve, reject)
+    else if (Array.isArray(result)) resolve(result)
   })
+}
+
+// Pass the configured Web3 token contract explicitly instead of loading an Embark artifact.
+export async function fetchAndDispatchAccountsWithBalances(web3, dispatch, token) {
+  let accounts
+  try {
+    const addresses = await listAccounts(web3.eth)
+    accounts = await Promise.all(addresses.map(async address => {
+      const [balance, ERC20TokenBalance] = await Promise.all([
+        web3.eth.getBalance(address, 'latest'),
+        token.methods.balanceOf(address).call(),
+      ])
+      return { address, balance: balance.toString(), ERC20TokenBalance: ERC20TokenBalance.toString() }
+    }))
+  } catch (error) {
+    dispatch(actions.accountsFailed(error?.message ?? String(error)))
+    return
+  }
+  dispatch(actions.receiveAccounts(web3.eth.defaultAccount || accounts[0]?.address, accounts))
 }

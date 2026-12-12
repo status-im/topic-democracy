@@ -1,120 +1,66 @@
-import React from 'react';
-import PropTypes from 'prop-types';
-import EthAddress from './EthAddress';
-import Breadcrumbs from '@material-ui/lab/Breadcrumbs';
+import React, { useEffect, useMemo, useState } from 'react';
+import DelegationModel from '../models/DelegationModel.js';
+import EthAddress from './EthAddress.jsx';
+import TransactionSendButton from './TransactionSendButton.jsx';
 
-class DelegationUI extends React.Component {
-	static propTypes = {
-		className: PropTypes.string,
-        Delegation: PropTypes.object.isRequired,
-        account: PropTypes.string.isRequired,
-	};
-
-	static defaultProps = {
-		className: 'delegation',
-	};
-
-	constructor(props) {
-		super(props);
-		this.state = {
-            delegate: null,
-            delegateChain: [],
-            editDelegate: null,
-            editDelegation: [],
-
-		};
-	}
-
-
-	componentDidMount() {
-        this.delegateChainOf(this.props.account);
-    }
-
-
-    delegation() {
-        const delegateChain = this.state.delegateChain;
-        if(!delegateChain.includes(delegate)){
-            delegateChain.push(delegate);
-            this.setState({delegateChain});
-            this.props.Delegation.methods.delegatedTo(delegate).call().then((delegatedTo) => {
-                this.delegateChainOf(delegatedTo);
-            });
-        }
-    }
-
-    delegateChainOf(delegate) {
-        const delegateChain = this.state.delegateChain;
-        if(!delegateChain.includes(delegate)){
-            delegateChain.push(delegate);
-            this.setState({delegateChain});
-            this.props.Delegation.methods.delegatedTo(delegate).call().then((delegatedTo) => {
-                this.delegateChainOf(delegatedTo);
-            });
-        }
-    }
-
-    editDelegationOf(delegate) {
-        const editDelegation = this.state.editDelegation;
-        if(!editDelegation.includes(delegate)){
-            editDelegation.push(delegate);
-            this.setState({editDelegation});
-            this.props.Delegation.methods.delegatedTo(delegate).call().then((delegatedTo) => {
-                this.editDelegationOf(delegatedTo);
-            });
-        }
-    }
-
-
-
-	render() {
-		const {
-            Delegation,
-			className,
-		} = this.props;
-        const {delegate, delegateChain,  editDelegate, editDelegation } = this.state;
-        
-		return (
-			<div className={className} >
-                <div>
-                    <p>Delegation:</p>
-                    <EthAddress value={Delegation.address} />
-                </div>
-                <div>
-                    <small>Delegate Chain:</small>
-                    <Breadcrumbs arial-label="Breadcrumb" maxItems={5}>
-                    {
-                        delegateChain.map((value, i) => {
-                            return <EthAddress key={i} value={value} />
-                        })
-                    }
-                    </Breadcrumbs>
-                </div>
-                <div>
-                    <p>Delegate Set</p>
-                    <EthAddress defaultValue={editDelegate} control={true} onChange={(e) => {
-                        let editDelegate = e.target.value;
-                        this.setState({editDelegate});
-                        if(editDelegate != delegateChain[0]) {
-                            this.setState({editDelegation : []});
-                            this.editDelegationOf(editDelegate);
-                        }
-                    }} />
-                    
-                    {editDelegation.length > 0 &&
-                        <Breadcrumbs arial-label="Breadcrumb" maxItems={5}>
-                        {
-                            editDelegation.map((value, i) => {
-                                return <EthAddress key={i} value={value} />
-                            })
-                        }
-                        </Breadcrumbs>
-                    }
-                </div>
-
-			</div>
-		)
-	}
-	
+function useChain(model, account, firstHop) {
+  const [result, setResult] = useState({});
+  useEffect(() => {
+    if (firstHop === null) return;
+    let current = true;
+    model.delegationOf(account, firstHop).then(
+      chain => { if (current) setResult({ model, firstHop, chain }); },
+      error => { if (current) setResult({ model, firstHop, error: error.shortMessage || error.message }); },
+    );
+    return () => { current = false; };
+  }, [model, account, firstHop]);
+  return result.model === model && result.firstHop === firstHop ? result : {};
 }
 
-export default DelegationUI;
+function Chain({ title, result, ens }) {
+  return <>
+    <h2>{title}</h2>
+    {result.error ? <p role="alert">{result.error}</p>
+      : !result.chain ? <p role="status">Loading chain…</p>
+      : <ol aria-label={title}>
+        {result.chain.map(address => <li key={address}>
+          <EthAddress value={address} label={address} control={false} ens={ens} />
+        </li>)}
+      </ol>}
+  </>;
+}
+
+export default function DelegationUI({ address, connection }) {
+  const { account, ens } = connection;
+  const [revision, setRevision] = useState(0);
+  const model = useMemo(() => new DelegationModel(address, connection), [address, connection, revision]);
+  const [text, setText] = useState('');
+  const [target, setTarget] = useState(null);
+  const [pending, setPending] = useState(false);
+  const current = useChain(model, account);
+  const preview = useChain(model, account, target);
+
+  return <>
+    <h1>Delegation</h1>
+    <EthAddress value={address} control={false} label="Delegation contract" ens={ens} />
+    <Chain title="Delegate chain" result={current} ens={ens} />
+    {current.error && <button type="button" onClick={() => setRevision(revision + 1)}>Retry</button>}
+    <h2>Change delegate</h2>
+    <p>Use your own address to end the chain, or zero to inherit from the parent.</p>
+    <EthAddress label="Delegate" value={text} disabled={pending} allowZero ens={ens}
+      onChange={event => { setTarget(null); setText(event.target.value); }}
+      onLoad={setTarget}
+    />
+    {target && <Chain title="Preview" result={preview} ens={ens} />}
+    <TransactionSendButton account={account} text="Set delegate"
+      disabled={!current.chain || !target || !preview.chain}
+      onPending={setPending}
+      sendTransaction={({ account, onSend }) => model.delegate(account, target, onSend)}
+      onResult={() => {
+        setText('');
+        setTarget(null);
+        setRevision(revision + 1);
+      }}
+    />
+  </>;
+}

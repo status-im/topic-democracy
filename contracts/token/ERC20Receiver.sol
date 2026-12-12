@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: CC0-1.0
-pragma solidity >=0.6.0 <0.8.0;
+pragma solidity 0.9.0;
 
 import "./ERC20Token.sol";
 
@@ -67,10 +67,9 @@ contract ERC20Receiver {
         private 
     {
         require(_amount > 0, "Bad argument");
-        if (_token.transferFrom(_from, address(this), _amount)) {
-            tokenBalances[address(_token)][_from] += _amount;
-            emit TokenDeposited(address(_token), _from, _amount);
-        }
+        require(_token.transferFrom(_from, address(this), _amount), "Deposit failed");
+        tokenBalances[address(_token)][_from] += _amount;
+        emit TokenDeposited(address(_token), _from, _amount);
     }
 
     function _withdrawToken(

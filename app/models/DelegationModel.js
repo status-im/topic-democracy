@@ -1,64 +1,97 @@
-import EmbarkJS from '../../embarkArtifacts/embarkjs';
-import Delegation from '../../embarkArtifacts/contracts/Delegation';
-import DelegationFactory from '../../embarkArtifacts/contracts/DelegationFactory';
+import { isAddressEqual, parseEventLogs, zeroAddress } from 'viem'
+import delegation from '../../out/Delegation.sol/Delegation.json' with { type: 'json' }
+import factory from '../../out/DelegationFactory.sol/DelegationFactory.json' with { type: 'json' }
 
-class DelegationModel {
+export default class DelegationModel {
+  constructor(address, connection) {
+    this.address = address
+    this.connection = connection
+  }
 
-    static async deploy(parent, controller, defaultDelegate, from) {
-        var parentAddress;
-        if(parent) {
-            if(parent instanceof DelegationModel) {
-                parentAddress = parent.contract._address;
-            } else if (parent instanceof EmbarkJS.Blockchain.Contract){
-                parentAddress = parent._address;
-            } else {
-                parentAddress = parent;
-            }            
-        }
-        let result = await DelegationFactory.methods.createDelegation(parentAddress, controller, defaultDelegate).send({from: from});
-        return new DelegationModel(result.events.InstanceCreated.instance);
+  static async deploy(parent, controller, defaultDelegate, from, connection, onSend) {
+    const parentAddress = parent?.address ?? parent?.options?.address ?? parent?._address ?? parent
+    const args = [parentAddress || zeroAddress]
+    if (controller || defaultDelegate) {
+      args.push(controller || zeroAddress, defaultDelegate || zeroAddress)
     }
 
-    constructor(address) {
-        this.contract = new EmbarkJS.Blockchain.Contract({ abi: Delegation._jsonInterface, address: address});
+    const receipt = await connection.send({
+      address: connection.factory,
+      abi: factory.abi,
+      functionName: 'createDelegation',
+      args,
+      account: from,
+      onSend,
+    })
+    const [created] = parseEventLogs({
+      abi: factory.abi,
+      eventName: 'InstanceCreated',
+      logs: receipt.logs.filter(log => isAddressEqual(log.address, connection.factory)),
+    })
+    if (!created || created.args.instance === zeroAddress) {
+      throw new Error('No delegation instance in the factory receipt')
     }
+    const model = new DelegationModel(created.args.instance, connection)
+    model.receipt = receipt
+    return model
+  }
 
-    delegate(from, to) {
-        console.log(this.contract.options.address +".delegate("+to+").send({from: " + from + "})");
-        return this.contract.methods.delegate(to).send({from: from});
-    }
-    
-    async createSubDelegationAsync(controller, defaultDelegate, from) {
-        let result = await DelegationFactory.methods.createDelegation(this.contract._address,controller,defaultDelegate).send({from: from});
-        return new DelegationModel(result.events.InstanceCreated.instance);
-    }
+  createSubDelegationAsync(controller, defaultDelegate, from, onSend) {
+    return DelegationModel.deploy(this, controller, defaultDelegate, from, this.connection, onSend)
+  }
 
-    async getParent() {
-        if(this.parent == null) {
-            parentAddress = await this.contract.methods.parentDelegation().call();
-            this.parent = new DelegationModel(parentAddress);
-        }
-        return this.parent;
-    }
+  delegate(from, to, onSend) {
+    return this.connection.send({
+      address: this.address,
+      abi: delegation.abi,
+      functionName: 'delegate',
+      args: [to],
+      account: from,
+      onSend,
+    })
+  }
 
-    delegatedTo(who) {
-        return this.contract.methods.delegatedTo(who).call()
-    }
+  read(functionName, ...args) {
+    return this.connection.client.readContract({
+      address: this.address,
+      abi: delegation.abi,
+      functionName,
+      args,
+    })
+  }
 
-    delegatedToAt(who, block) {
-        return this.contract.methods.delegatedToAt(who, block).call()
+  async getParent() {
+    if (this.parent === undefined) {
+      const address = await this.read('parentDelegation')
+      this.parent = address === zeroAddress ? null : new DelegationModel(address, this.connection)
     }
+    return this.parent
+  }
 
-    async delegationOf(influenceSrc) {
-        let delegation = [];
-        var curDelegate = influenceSrc;
-        do {
-            delegation.push(curDelegate)
-            curDelegate = await this.delegatedTo(curDelegate).call();
-        }while(!delegation.includes(curDelegate));
-        return delegation;
+  delegatedTo(who) {
+    return this.read('delegatedTo', who)
+  }
+
+  delegatedToAt(who, block) {
+    return this.read('delegatedToAt', who, BigInt(block))
+  }
+
+  async delegationOf(who, firstHop) {
+    const chain = [who]
+    const seen = new Set([who.toLowerCase()])
+    let next = firstHop
+    if (next === undefined) {
+      next = await this.delegatedTo(who)
+    } else if (next === zeroAddress) {
+      // A reset inherits this account's choice. Subsequent hops still use the child.
+      const parent = await this.getParent()
+      next = parent ? await parent.delegatedTo(who) : zeroAddress
     }
-    
+    while (!seen.has(next.toLowerCase())) {
+      seen.add(next.toLowerCase())
+      chain.push(next)
+      next = await this.delegatedTo(next)
+    }
+    return chain
+  }
 }
-
-export default DelegationModel;

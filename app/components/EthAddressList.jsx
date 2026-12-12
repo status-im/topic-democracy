@@ -1,157 +1,77 @@
-import React from 'react';
-import PropTypes from 'prop-types';
-import EthAddress from './EthAddress';
-import './EthAddressList.css';
-import TrashIcon from "./icon/Trash";
-const nullAddress = "0x0000000000000000000000000000000000000000"
+import React, { useEffect, useRef, useState } from 'react'
+import EthAddress from './EthAddress'
+import './EthAddressList.css'
 
-class EthAddressList extends React.Component {
+export default function EthAddressList({
+  className = 'eth-address-list', values = [], control = false, disabled = false,
+  allowAdd = true, allowRemove = true, allowZero = false, onChange, onLoad,
+  onError = () => {}, ...addressProps
+}) {
+  const [newItem, setNewItem] = useState('')
+  const [resolved, setResolved] = useState([])
+  const last = useRef(null)
+  const editable = control && !disabled
 
-    static propTypes = {
-		className: PropTypes.string,
-		values: PropTypes.array,
-		defaultValue: PropTypes.array,
-		colors: PropTypes.bool,
-		blocky: PropTypes.bool,
-        allowZero: PropTypes.bool,
-		blockySize: PropTypes.number,
-		blockyScale: PropTypes.number,
-		control: PropTypes.bool,
-        disabled: PropTypes.bool,
-        allowAdd: PropTypes.bool,
-        allowRemove: PropTypes.bool,
-        onChange: PropTypes.func,
-		onLoad: PropTypes.func
-	};
+  useEffect(() => {
+    setResolved(previous => previous.length > values.length ? previous.slice(0, values.length) : previous)
+  }, [values.length])
 
-	static defaultProps = {
-		className: 'eth-address-list',
-        values: [],
-		colors: true,
-		control: false,
-		allowZero: false,
-		blocky: true,
-		blockySize: 8,
-		blockyScale: 4,
-        disabled: false,
-        allowAdd: true,
-        allowRemove: true,
-        onChange: () => {},
-        onLoad: () => {}
-	};
+  function resolve(index, value, address) {
+    setResolved(previous => {
+      const entry = previous[index]
+      if (entry?.value === value && entry?.address === address) return previous
+      const next = previous.slice()
+      next[index] = { value, address }
+      return next
+    })
+  }
 
-    constructor(props) {
-        super(props);
-        this.state = { 
-            newItem: "",
-            addresses: []
-        };
+  useEffect(() => {
+    // Compare source text as well as position so edits cannot reuse a stale lookup.
+    const addresses = Array.from(values, (value, index) => {
+      const entry = resolved[index]
+      return entry && entry.value === value ? entry.address : null
+    })
+    if (addresses.some(address => !address)) {
+      last.current = null
+      return
     }
-
-    
-    setAddress(address, ensReverse, i) {
-        const addresses = this.state.addresses.slice(0);
-        if(addresses[i] == address){
-            return;
-        }
-        addresses[i]=address;
-        this.setState({addresses});
-        this.props.onLoad(addresses);
+    const key = JSON.stringify([values, addresses])
+    if (last.current !== key) {
+      last.current = key
+      onLoad?.(addresses)
     }
+  }, [values, resolved, onLoad])
 
-    setValue(value, i) {
-        const values = this.props.values.slice(0);
-        const addresses = this.state.addresses.slice(0);
-        values[i]=value;
-        addresses[i]=nullAddress;
-        this.setState({addresses});
-        this.props.onLoad(addresses);
-        this.props.onChange(values);
-    }
-
-    newItem(address) {
-        const values = this.props.values.slice(0);
-        const addresses = this.state.addresses.slice(0);
-        values.push(this.state.newItem);
-        addresses.push(address);
-        this.setState({addresses, newItem: ''});
-        this.props.onLoad(addresses);
-        this.props.onChange(values);
-    }
-
-    removeAddress(i) {
-        const values = this.props.values.filter((item, j) => i !== j);
-        const addresses = this.state.addresses.filter((item, j) => i !== j);
-        this.setState({addresses});
-        this.props.onLoad(addresses);
-        this.props.onChange(values);
-    }
-
-
-    render() {
-        const {newItem} = this.state;
-        const {values, control, disabled, allowZero, blocky, blockySize, blockyScale, colors, allowAdd, allowRemove} = this.props;
-        var list = values.map(
-            (value, index, array) => {
-                return(
-                    <li className="d-flex" key={index}>
-                        <EthAddress
-                            control={control}
-                            value={value}
-                            allowZero={allowZero}
-                            disabled={disabled}
-                            blocky={blocky}
-                            blockySize={blockySize}
-                            blockyScale={blockyScale}
-                            colors={colors}  
-                            toolBarActions={
-                                (control && allowRemove) ? [
-                                    {
-                                        action: (event) => { this.removeAddress(index)},
-                                        text: (<><TrashIcon/> Remove</>) 
-                                    }
-                                ] : [] }
-                            onChange={(event) => {
-                                this.setValue(event.target.value, index);
-                            }}
-                            onLoad={(address, ensReverse) => {
-                                this.setAddress(address, ensReverse, index);
-                            }}
-                            onError={(error) => {
-                                this.props.onError(error);
-                            }}
-                             />
-                    </li>
-                );
-                }
-        );
-        return (
-            <ul className="eth-address-list">
-                {list}
-                {control && !disabled && allowAdd && <li className="d-flex new-item">
-                    <EthAddress
-                        control={true}
-                        enableToolBar={false}
-                        ENSReverseLookup={false}
-                        value={newItem}
-                        allowZero={allowZero}
-                        blocky={blocky}
-                        blockySize={blockySize}
-                        blockyScale={blockyScale}
-                        colors={colors}
-                        onChange={(event) => {this.setState({newItem: event.target.value})}}  
-                        onLoad={async (address, ensReverse) => {
-                            if(address != nullAddress){
-                                this.newItem(address);
-                            }
-                        }} />
-                    </li>}
-            </ul>
-        );
-    }
-
-
-
+  const shared = { ...addressProps, allowZero, control, disabled, onError }
+  return (
+    <ul className={className}>
+      {values.map((value, index) => (
+        <li className="d-flex" key={index}>
+          <EthAddress {...shared} value={value}
+            onLoad={address => resolve(index, value, address)}
+            onChange={event => {
+              const text = event.target.value
+              onChange?.(values.map((item, i) => i === index ? text : item))
+            }} />
+          {editable && allowRemove && (
+            <button type="button" onClick={() => onChange?.(values.filter((_, i) => i !== index))}>
+              Remove
+            </button>
+          )}
+        </li>
+      ))}
+      {editable && allowAdd && (
+        <li className="d-flex new-item">
+          <EthAddress {...shared} enableToolBar={false} ENSReverseLookup={false}
+            value={newItem} onChange={event => setNewItem(event.target.value)}
+            onLoad={address => {
+              if (!address || !newItem) return
+              onChange?.([...values, newItem])
+              setNewItem('')
+            }} />
+        </li>
+      )}
+    </ul>
+  )
 }
-
-export default EthAddressList;

@@ -1,11 +1,7 @@
-import { createStore, applyMiddleware } from 'redux';
-import rootReducer from '../reducers/rootReducer';
-import thunk from 'redux-thunk';
+import { applyMiddleware, compose, createStore } from 'redux'
+import { thunk } from 'redux-thunk'
+import rootReducer from '../reducers/rootReducer.js'
 
-const store = createStore(
-  rootReducer,
-  window.__REDUX_DEVTOOLS_EXTENSION__ && window.__REDUX_DEVTOOLS_EXTENSION__(),
-  applyMiddleware(thunk)
-);
+const composeEnhancers = globalThis.__REDUX_DEVTOOLS_EXTENSION_COMPOSE__ ?? compose
 
-export default store;
+export default createStore(rootReducer, composeEnhancers(applyMiddleware(thunk)))

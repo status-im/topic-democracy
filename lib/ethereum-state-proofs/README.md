@@ -1,0 +1,7 @@
+# Ethereum state proofs
+
+These three Solidity libraries come from Aave Governance V3 at commit `497226efad1ca3723074034c8341fb90931fc2b2`. The local change updates the compiler pragma from `^0.8.0` to the project's `0.9.0`. [Pinned upstream sources](https://github.com/aave-dao/aave-governance-v3/tree/497226efad1ca3723074034c8341fb90931fc2b2/src/contracts/voting/libs)
+
+- `StateProofVerifier.sol` parses an Ethereum block header and extracts accounts and storage values from proofs. The caller must authenticate the expected header hash. The upstream file is MIT licensed. [Source](https://github.com/aave-dao/aave-governance-v3/blob/497226efad1ca3723074034c8341fb90931fc2b2/src/contracts/voting/libs/StateProofVerifier.sol) · [MIT license](LICENSE-MIT)
+- `MerklePatriciaProofVerifier.sol` verifies inclusion and exclusion under a supplied trie root. It carries the MIT license and derives from the Proveth verifier through the Curve Merkle oracle. The accompanying license preserves the Proveth authors' copyright notice. [Proveth source](https://github.com/lorenzb/proveth/blob/c74b20eac1f5f14a82ab1e8bb63fdd20a64309c5/onchain/ProvethVerifier.sol) · [MIT license](LICENSE-MIT)
+- `RLPReader.sol` is derived from Hamdi Allam's Solidity-RLP and licensed under Apache-2.0. [Solidity-RLP](https://github.com/hamdiallam/Solidity-RLP/tree/da526be21b744d427d796a1cba6cfbc94934eaf3) · [Apache license](LICENSE-APACHE)

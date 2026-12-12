@@ -43,7 +43,18 @@ coverage.json
 node_modules/
 npm-debug.log
 
+# Foundry and local Anvil deployments
+/out/
+/cache/
+/broadcast/
+/deployments/
+/.relayer/
+/prover/target/
+/prover/methods/guest/target/
+
 # other
 .vs/
 bin/
+!/prover/host/src/bin/
+!/prover/methods/guest/src/bin/
 .trash/

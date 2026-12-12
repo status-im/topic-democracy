@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: CC0-1.0
-pragma solidity >=0.6.0 <0.8.0;
+pragma solidity 0.9.0;
 
 abstract contract Controlled {
     /// @notice The address of the controller is the only address that can call
@@ -12,7 +12,7 @@ abstract contract Controlled {
     address payable public controller;
 
     constructor() { 
-        controller = msg.sender; 
+        controller = payable(msg.sender);
     }
 
     /// @notice Changes the controller of the contract
