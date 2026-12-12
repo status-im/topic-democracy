@@ -47,12 +47,13 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
     }
     const manifest = { chainId, addresses };
     await mkdir(dirname(manifestPath), { recursive: true });
-    const draft = `${manifestPath}.${process.pid}.tmp`;
+    const draftDir = await mkdtemp(join(dirname(manifestPath), '.deployment-'));
+    const draft = join(draftDir, 'manifest.json');
     try {
       await writeFile(draft, JSON.stringify(manifest, null, 2) + '\n');
       await rename(draft, manifestPath);
     } finally {
-      await rm(draft, { force: true });
+      await rm(draftDir, { recursive: true, force: true });
     }
     return manifest;
   } finally {
