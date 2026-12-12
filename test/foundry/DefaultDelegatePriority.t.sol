@@ -195,15 +195,73 @@ contract DefaultDelegatePriorityTest is GovernanceFixture {
         _checkBoth(delegate, YES);
     }
 
+    function testReintroducedDefaultKeepsItsForwardedSuccessorAfterLegacyOverride() public {
+        IDelegation middle = Delegation(address(delegation)).parentDelegation();
+        IDelegation legacy = _legacyChild(middle, delegate);
+        Delegation rejoin = delegationFactory.createDelegation(legacy, address(this), ceo);
+        (address next, bool tail) = rejoin.delegationStepAt(swarm, vm.getBlockNumber());
+        assertEq(next, address(0));
+        assertTrue(tail);
+        delegation = delegationFactory.createDelegation(rejoin, address(this), curator);
+        _openPair();
+        _voteBoth(curator, YES);
+        assertEq(delegation.delegatedTo(address(0)), delegate);
+        assertEq(delegation.delegatedTo(delegate), ceo);
+        assertEq(delegation.delegatedTo(ceo), swarm);
+        assertEq(delegation.delegatedTo(swarm), curator);
+        assertTrue(Delegation(address(delegation)).isDefaultAt(swarm, vm.getBlockNumber()));
+        (next, tail) = Delegation(address(delegation)).delegationStepAt(swarm, vm.getBlockNumber());
+        assertEq(next, curator);
+        assertFalse(tail);
+        _tabulation(individual);
+        rejoin.setDefaultDelegate(address(0));
+        assertEq(delegation.delegatedTo(delegate), curator);
+        _checkBoth(curator, YES);
+    }
+
+    function testReintroducingForwardedDefaultsInReverseCannotCreateACycle() public {
+        IDelegation middle = Delegation(address(delegation)).parentDelegation();
+        IDelegation legacy = _legacyChild(middle, delegate);
+        delegation = delegationFactory.createDelegation(legacy, address(this), swarm);
+        delegation = delegationFactory.createDelegation(delegation, address(this), ceo);
+        delegation = delegationFactory.createDelegation(delegation, address(this), curator);
+        _openPair();
+        _voteBoth(ceo, NO);
+        _voteBoth(curator, YES);
+        assertEq(delegation.delegatedTo(delegate), swarm);
+        assertEq(delegation.delegatedTo(ceo), swarm);
+        assertEq(delegation.delegatedTo(swarm), curator);
+        _checkBoth(curator, YES);
+    }
+
     function testAlternatingLegacyAndNewTopicsDoNotExpandRecursively() public {
         delegation = root;
-        for (uint256 i; i < 11; ++i) {
-            delegation = delegationFactory.createDelegation(_legacyChild(delegation, address(0)), address(this), ceo);
+        Delegation[] memory topics = new Delegation[](32);
+        for (uint256 i; i < topics.length; ++i) {
+            topics[i] = delegationFactory.createDelegation(_legacyChild(delegation, address(0)), address(this), ceo);
+            delegation = topics[i];
         }
         delegation = delegationFactory.createDelegation(delegation, address(this), curator);
         assertEq(delegation.delegatedTo{gas: 16_777_216}(address(0)), ceo);
         assertEq(delegation.delegatedTo{gas: 16_777_216}(voter), address(0));
         assertEq(delegation.delegatedTo{gas: 16_777_216}(ceo), curator);
+        _openPair();
+        _voteBoth(curator, YES);
+        _tabulation(individual);
+        root.setDefaultDelegate(address(0));
+        for (uint256 i; i < topics.length; ++i) {
+            topics[i].setDefaultDelegate(address(0));
+        }
+        individual.precomputeDelegation{gas: 16_777_216}(address(0), false);
+        individual.tabulateDelegated{gas: 16_777_216}(voter, true);
+        assertEq(individual.results(uint8(YES)), 100);
+        address[] memory holders = new address[](1);
+        holders[0] = voter;
+        for (uint256 i; i < 3; ++i) {
+            packed.countHoldersWithLimit{gas: 16_777_216}(holders, 1);
+        }
+        assertEq(packed.tabulated(voter), curator);
+        assertEq(packed.results(uint8(YES)), 100);
     }
 
     function testRepeatedDefaultsAcrossALegacyTopicReuseAncestorReads() public {

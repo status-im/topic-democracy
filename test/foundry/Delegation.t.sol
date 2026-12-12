@@ -6,6 +6,7 @@ import {IDelegation, IDefaultChain, IDelegationLevels} from "../../contracts/dem
 import {Delegation} from "../../contracts/democracy/delegation/Delegation.sol";
 import {DelegationFactory} from "../../contracts/democracy/delegation/DelegationFactory.sol";
 import {GovernanceProxy} from "../../contracts/deploy/GovernanceInstance.sol";
+import {ERC1167} from "../../contracts/deploy/ERC1167.sol";
 import {GovernanceInstanceFactory} from "../../contracts/deploy/GovernanceInstanceFactory.sol";
 
 contract DelegationTest is Test {
@@ -195,6 +196,18 @@ contract DelegationTest is Test {
         vm.expectRevert("Checkpoint block overflow");
         root.delegate(bob);
         assertEq(root.delegatedTo(alice), address(0));
+    }
+
+    function testChildCannotPinCapabilitiesBeforeDeterministicParentDeployment() public {
+        Delegation first = childOf(root, alice);
+        bytes memory init = abi.encodeCall(Delegation.initialize, (first, payable(address(this)), bob));
+        address predicted = factory.predictInstanceAddress(implementation, init, 42);
+        vm.expectRevert(abi.encodeWithSelector(ERC1167.MissingCode.selector, predicted));
+        childOf(IDelegation(predicted), carol);
+        assertEq(factory.newInstance(implementation, init, 42), predicted);
+        Delegation leaf = childOf(IDelegation(predicted), carol);
+        assertEq(leaf.delegatedTo(alice), bob);
+        assertEq(leaf.delegatedTo(bob), carol);
     }
 
     function testDeterministicProxyUsesCurrentCreationCodeAndForwardsCalls() public {
