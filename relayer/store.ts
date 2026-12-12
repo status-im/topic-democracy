@@ -43,6 +43,10 @@ export class RelayStore {
           chain_id INTEGER NOT NULL, track TEXT NOT NULL, admitted INTEGER NOT NULL, outstanding INTEGER NOT NULL,
           PRIMARY KEY (chain_id, track)
         );
+        CREATE TABLE IF NOT EXISTS observed_tracks (
+          chain_id INTEGER NOT NULL, track TEXT NOT NULL, height INTEGER NOT NULL,
+          PRIMARY KEY (chain_id, track)
+        );
         CREATE TABLE IF NOT EXISTS missing_tracks (
           chain_id INTEGER NOT NULL, track TEXT NOT NULL, height INTEGER NOT NULL, block_hash TEXT NOT NULL,
           PRIMARY KEY (chain_id, track)
@@ -271,6 +275,16 @@ export class RelayStore {
       .run(chainId, getAddress(track));
   }
 
+  trackHeight(chainId: number, track: Address) {
+    const row = this.db.prepare('SELECT height FROM observed_tracks WHERE chain_id=? AND track=?').get(chainId, getAddress(track));
+    return row && BigInt(row.height as number);
+  }
+
+  noteTrackHeight(chainId: number, track: Address, height: bigint) {
+    this.db.prepare(`INSERT INTO observed_tracks VALUES (?, ?, ?) ON CONFLICT(chain_id,track)
+      DO UPDATE SET height=excluded.height WHERE height < excluded.height`).run(chainId, getAddress(track), height);
+  }
+
   missingTrack(chainId: number, track: Address) {
     const row = this.db.prepare('SELECT height, block_hash FROM missing_tracks WHERE chain_id=? AND track=?')
       .get(chainId, getAddress(track));
@@ -290,7 +304,8 @@ export class RelayStore {
   failMissingTrack(chainId: number, track: Address, observed: Hex) {
     this.write(() => {
       // A concurrent admission or publisher may have found the track again.
-      if (this.missingTrack(chainId, track)?.hash !== observed) return;
+      const missing = this.missingTrack(chainId, track);
+      if (missing?.hash !== observed || missing.number < (this.trackHeight(chainId, track) ?? 0n)) return;
       this.db.prepare(`UPDATE ballots SET state='failed', error='The sponsored track is absent from the canonical chain.'
         WHERE chain_id=? AND track=? AND state='queued'`).run(chainId, getAddress(track));
       this.clearMissingTrack(chainId, track);
