@@ -119,15 +119,17 @@ export class GovernanceIndex {
       // proposal, so browsing does not poll every ballot on every block.
       const period = async (address: Address) => {
         const query = { address, abi: track, blockNumber: head };
-        const [start, end, last] = await Promise.all([
+        // A rejected date must not free the batch slot while other calls are pending.
+        const [start, end, last] = await Promise.allSettled([
           client.readContract({ ...query, functionName: 'blockStart' }),
           client.readContract({ ...query, functionName: 'voteBlockEnd' }),
           client.readContract({ ...query, functionName: 'tabulationBlockEnd' }),
         ]);
-        return { start, end, last };
+        if (start.status === 'rejected' || end.status === 'rejected' || last.status === 'rejected') return;
+        return { start: start.value, end: end.value, last: last.value };
       };
-      const dates = await Promise.all([period(p.approval), period(p.veto)]).catch(() => undefined);
-      if (dates) p.schedule = { approval: dates[0], veto: dates[1] };
+      const [approval, veto] = await Promise.all([period(p.approval), period(p.veto)]);
+      if (approval && veto) p.schedule = { approval, veto };
     });
     if ((await client.getBlock({ blockNumber: head })).hash !== block.hash) throw new Error('Chain reorganized during sync. Refresh to retry.');
     this.checkpoint = { number: head, hash: block.hash }; this.democracies = democracies; this.keys = keys; this.proposals = proposals;
