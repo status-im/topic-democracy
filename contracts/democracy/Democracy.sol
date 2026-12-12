@@ -8,6 +8,7 @@ import {IProposal, PACKED_TALLY_RETRY_BLOCKS} from "./proposal/IProposal.sol";
 import {ProposalCreator, ProposalFactory} from "./proposal/ProposalFactory.sol";
 import {Proposal} from "./proposal/Proposal.sol";
 import {WeightRequirements} from "./WeightRequirements.sol";
+import {QuorumExceptions, QuorumPolicy} from "./QuorumExceptions.sol";
 import {StakeEscrow} from "./StakeEscrow.sol";
 import {ProposalBond} from "./ProposalBond.sol";
 import {ERC20Token} from "../token/ERC20Token.sol";
@@ -19,7 +20,7 @@ interface IPackedRecovery {
 /**
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
  */
-abstract contract DemocracyCore {
+abstract contract DemocracyCore is QuorumPolicy {
     enum Settlement { Executed, Rejected, Vetoed, PermissionRevoked, CancelledIncomplete }
 
     uint256 public constant TALLY_RETRY_BLOCKS = PACKED_TALLY_RETRY_BLOCKS;
@@ -28,6 +29,7 @@ abstract contract DemocracyCore {
     event ProposalCreated(address indexed approval, address indexed veto, bytes32 indexed topic, bytes32 manifestHash);
     event ProposalSettled(address indexed approval, Settlement outcome);
     event BondAssetConfigured(ERC20Token configuredAsset);
+    event QuorumExceptionsConfigured(address[] accounts);
 
     struct Topic {
         bytes32 parent;
@@ -77,10 +79,21 @@ abstract contract DemocracyCore {
     // Each clone creates its own escrow during initialization, outside the shared implementation.
     StakeEscrow public stakeEscrow;
 
-    function _initializeAssets(MiniMeToken source) internal {
+    function _initializeAssets(MiniMeToken source, address[] memory accounts) internal {
         _checkToken(source);
         token = source;
         stakeEscrow = new StakeEscrow();
+        if (accounts.length != 0) _configureQuorumExceptions(accounts);
+    }
+
+    /// @notice Replace the ignored balance owners for future proposal pairs. An empty list clears the policy.
+    function setQuorumExceptions(address[] calldata accounts) external selfOnly {
+        _configureQuorumExceptions(accounts);
+    }
+
+    function _configureQuorumExceptions(address[] memory accounts) private {
+        exceptions = accounts.length == 0 ? QuorumExceptions(address(0)) : new QuorumExceptions(accounts);
+        emit QuorumExceptionsConfigured(quorumExceptions());
     }
 
     function _checkToken(MiniMeToken source) private view {
@@ -172,6 +185,7 @@ abstract contract DemocracyCore {
         require(isTopicAllowed(_topicId, _destination, _data)); //require call allowance
         require(blockStart >= block.number + topic.startBlockDelay, "Bad blockStart");
         MiniMeToken proposalToken = token;
+        QuorumExceptions policy = exceptions;
         ERC20Token stakeToken = bondAsset();
         if(topic.stakeValue > 0) {
             ProposalBond.collect(stakeToken, address(stakeEscrow), topic.stakeValue);
@@ -184,8 +198,14 @@ abstract contract DemocracyCore {
                 _data
             )
         );
-        IProposal approveProposal = topic.proposalFactory.createProposal(proposalToken, topic.approveDelegation, dataHash, topic.tabulationBlockDelay, blockStart, topic.votingBlockDelay, topic.quorum);
-        IProposal vetoProposal = topic.proposalFactory.createProposal(proposalToken, topic.vetoDelegation, dataHash, topic.tabulationBlockDelay, blockEnd, topic.startBlockDelay, topic.quorum);
+        IProposal approveProposal = topic.proposalFactory.createProposalWithExceptions(
+            proposalToken, topic.approveDelegation, dataHash, topic.tabulationBlockDelay,
+            blockStart, topic.votingBlockDelay, topic.quorum, policy
+        );
+        IProposal vetoProposal = topic.proposalFactory.createProposalWithExceptions(
+            proposalToken, topic.vetoDelegation, dataHash, topic.tabulationBlockDelay,
+            blockEnd, topic.startBlockDelay, topic.quorum, policy
+        );
 
         emit ProposalCreated(address(approveProposal), address(vetoProposal), _topicId, manifestHash);
         proposals[address(approveProposal)] = ProposalData(msg.sender, stakeToken, vetoProposal, topic.stakeValue, _topicId, _destination, _data);
@@ -394,6 +414,8 @@ abstract contract DemocracyCore {
         (bool ok, bytes memory result) = implementation.staticcall(abi.encodeCall(Proposal.validateSource, (source, quorum)));
         if (!ok && result.length != 0) checkCallResult(false, result);
         require(ok && result.length == 32 && bytes32(result) == bytes32(uint256(1)), "Factory lacks source validation");
+        // A factory can point to a model built for a different exception policy, even before the first list is set.
+        require(Proposal(implementation).quorumPolicyCodeHash() == quorumPolicyCodeHash, "Incompatible quorum policy");
     }
 
     function _registerFactory(ProposalFactory factory, IProposal.QuorumType quorum) internal {
@@ -468,7 +490,7 @@ abstract contract DemocracyCore {
     }
 }
 
-/// @notice Standalone deployment retains the historical constructor and governance ABI.
+/// @notice Standalone deployment with an explicit initial list of ignored balance owners.
 contract Democracy is DemocracyCore {
     constructor(
         MiniMeToken _token,
@@ -480,9 +502,10 @@ contract Democracy is DemocracyCore {
         IProposal.QuorumType _quorumType,
         uint256 startBlockDelay,
         uint256 votingBlockDelay,
-        uint256 tabulationBlockDelay
+        uint256 tabulationBlockDelay,
+        address[] memory initialQuorumExceptions
     ) {
-        _initializeAssets(_token);
+        _initializeAssets(_token, initialQuorumExceptions);
         delegationFactory = _delegationFactory;
         _registerWeightRequirements(_stakeValue, _quorumType);
         _registerFactory(_proposalFactory, _quorumType);

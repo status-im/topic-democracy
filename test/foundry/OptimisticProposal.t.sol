@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity 0.9.0;
 
-import {DemocracyFixture, Democracy, Proposal, IDelegation} from "./Democracy.t.sol";
+import {DemocracyFixture, Proposal, IDelegation} from "./Democracy.t.sol";
 import {ProposalFactory, IProposal, MiniMeToken} from "./GovernanceFixture.sol";
 import {JournalFixture} from "./PackedProposal.t.sol";
 import {PackedProposal} from "../../contracts/democracy/proposal/PackedProposal.sol";
@@ -613,23 +613,7 @@ contract OptimisticDemocracyTest is OptimisticFixture {
         TestToken collateral = new TestToken();
         MiniMeToken ethWeight = MiniMeToken(payable(deployCode("NativeETHWeight.sol:NativeETHWeight")));
         proposalFactory = _factoryFor(ethWeight, address(collateral), true);
-        democracy = Democracy(
-            deployCode(
-                "Democracy.sol:Democracy",
-                abi.encode(
-                    ethWeight,
-                    delegationFactory,
-                    proposalFactory,
-                    IDelegation(address(0)),
-                    IDelegation(address(0)),
-                    uint256(0),
-                    SIMPLE,
-                    START_DELAY,
-                    VOTING_DELAY,
-                    TABULATION_DELAY
-                )
-            )
-        );
+        democracy = _standalone(ethWeight, 0, SIMPLE, new address[](0));
         (Proposal a, Proposal v) = _propose(bytes32(0), address(token), abi.encodeCall(token.approve, (delegate, 42)));
         OptimisticProposal approval = OptimisticProposal(payable(address(a)));
         OptimisticProposal veto = OptimisticProposal(payable(address(v)));

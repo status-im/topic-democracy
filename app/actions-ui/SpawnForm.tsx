@@ -9,6 +9,7 @@ import { useERC20Weight } from './useERC20Weight.ts';
 import { checkClaimWindow } from './proofSnapshot.ts';
 import { SpawnPolicyFields, parseDisputePolicy, readSpawnPolicy } from './SpawnPolicyFields.tsx';
 import { readFactory, sameDispute, sameSettings } from './spawnFactory.ts';
+import { ExceptionList } from './QuorumExceptions.tsx';
 import { address, field, MetadataFields, PeriodFields, publishOrImport, readPolicy, useAction, useVotingToken, WalletPrompt } from './common.tsx';
 import type { TopicProps } from './common.tsx';
 
@@ -114,7 +115,7 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
         throw Error('The prepared factory no longer matches the reviewed implementation and tally settings.');
       }
     }
-    await checkClaimWindow(client, launch.token, ballot, launch.policy.tabulationDelay, at);
+    await checkClaimWindow(client, launch.token, ballot, launch.policy.tabulationDelay, at, instance.quorumExceptions.length);
     const trustReads = [...new Set([launch.approval.source, launch.veto.source])].filter(src => src !== zeroAddress).flatMap(src => [
       client.readContract({ address: src, abi: delegation, functionName: 'delegatedTo', args: [account ?? zeroAddress], blockNumber: at }),
       client.readContract({ address: src, abi: delegation, functionName: 'delegatedToAt', args: [account ?? zeroAddress, at], blockNumber: at })
@@ -133,7 +134,7 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
     const [ballot, controllers] = await Promise.all([
       readFactory(client, r.ballot.address, at, r.ballot), readControllers(client, r, at)
     ]);
-    await checkClaimWindow(client, r.token, ballot, r.policy.tabulationDelay, at);
+    await checkClaimWindow(client, r.token, ballot, r.policy.tabulationDelay, at, r.instance.quorumExceptions.length);
     for (const [source, controller] of r.controllers) {
       if (controllers.get(source) !== controller) throw Error('Delegation control changed. Review the updated launch before submitting.');
     }
@@ -172,6 +173,7 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
         can finish within the response window.</p>}
       <dl>
       <dt>Voting asset</dt><dd>{nativeETH && 'Native ETH · '}{review.token}</dd><dt>Approval</dt><dd>{relationship(review.approval, review.controllers)}</dd><dt>Veto</dt><dd>{relationship(review.veto, review.controllers)}</dd>
+      <ExceptionList accounts={review.instance.quorumExceptions} />
       {layout && <><dt>Underlying ERC-20</dt><dd>{layout.asset}</dd></>}
       {layout && 'verifier' in layout && <><dt>ERC-20 view verifier</dt><dd>{layout.verifier}</dd><dt>ERC-20 view program</dt><dd>{layout.imageId}</dd></>}
       <dt>Stake</dt><dd>{review.policy.stake} base units{review.instance.bondAsset !== zeroAddress && ` of ${review.instance.bondAsset}`}</dd>

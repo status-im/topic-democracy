@@ -5,7 +5,8 @@ import { allocateWeight, key, replayInbox, tallyKeys, type Election, type InboxE
 
 const rules = parseAbi([
   'function voteBlockEnd() view returns (uint256)', 'function blockStart() view returns (uint256)',
-  'function token() view returns (address)', 'function delegation() view returns (address)', 'function dataHash() view returns (bytes32)',
+  'function token() view returns (address)', 'function tallySource() view returns (address)',
+  'function delegation() view returns (address)', 'function dataHash() view returns (bytes32)',
   'function quorum() view returns (uint8)', 'function pinnedSource() view returns (address)', 'function enrollmentRequired() view returns (bool)',
   'function inboxDigest() view returns (bytes32)', 'function inboxCount() view returns (uint256)', 'function batchCount() view returns (uint256)',
   'function enrolledCount() view returns (uint256)', 'function enrolled(address) view returns (bool)'
@@ -91,15 +92,19 @@ export async function exportElection(client: PublicClient, track: Address, sugge
   if (!Number.isSafeInteger(height)) throw Error('Unsupported closing height');
   const blockHash = (await client.getBlock({ blockNumber: close })).hash;
   const query = { ...contract, blockNumber: close };
-  const [chainId, start, token, delegation, action, quorum, enrolled, pinned, digest, count, batches] = await Promise.all([
+  const [chainId, start, source, token, delegation, action, quorum, enrolled, pinned, digest, count, batches] = await Promise.all([
     client.getChainId(), client.readContract({ ...query, functionName: 'blockStart' }),
-    client.readContract({ ...query, functionName: 'token' }), client.readContract({ ...query, functionName: 'delegation' }),
+    client.readContract({ ...query, functionName: 'token' }), client.readContract({ ...query, functionName: 'tallySource' }),
+    client.readContract({ ...query, functionName: 'delegation' }),
     client.readContract({ ...query, functionName: 'dataHash' }), client.readContract({ ...query, functionName: 'quorum' }),
     client.readContract({ ...query, functionName: 'enrollmentRequired' }), client.readContract({ ...query, functionName: 'pinnedSource' }),
     client.readContract({ ...query, functionName: 'inboxDigest' }), client.readContract({ ...query, functionName: 'inboxCount' }),
     client.readContract({ ...query, functionName: 'batchCount' })
   ]);
-  if ((!enrolled || pinned !== zeroAddress) && pinned !== token) throw Error('Track is not configured for this weight source');
+  // Discover holders on the original asset. The journal and guest use the track itself as
+  // the weight source when it filters a frozen list of quorum exceptions.
+  if ((!enrolled || pinned !== zeroAddress) && pinned !== source) throw Error('Track is not configured for this weight source');
+  if (token !== source && key(token) !== key(track)) throw Error('Unexpected tally source');
   const inbox: InboxEntry[] = [], enrolledHolders = new Set<Address>();
   let nextBatch = 0n;
   for await (const log of logRanges(start, close, async (fromBlock, toBlock) => {
@@ -115,7 +120,7 @@ export async function exportElection(client: PublicClient, track: Address, sugge
   const replay = await replayInbox(chainId, track, inbox);
   if (replay.digest !== digest || replay.count !== count || nextBatch !== batches) throw Error('Reconstructed inbox does not match the sealed track');
   if (enrolled && BigInt(enrolledHolders.size) !== await client.readContract({ ...query, functionName: 'enrolledCount' })) throw Error('Incomplete enrollment history');
-  const candidates = enrolled ? enrolledHolders : suggestions ? new Set(suggestions.map(a => key(getAddress(a)))) : await discoverHolders(client, token, close);
+  const candidates = enrolled ? enrolledHolders : suggestions ? new Set(suggestions.map(a => key(getAddress(a)))) : await discoverHolders(client, source, close);
   const balances = new Map<Address, bigint>();
   const snapshot = { abi: weight, account: track, blockNumber: close };
   await visit([...candidates], async holder => {

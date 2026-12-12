@@ -78,6 +78,8 @@ If the default path reaches no voter, all approve, reject and conflict weight co
 
 ### Keep distributable weight and the quorum denominator separate
 
+For a democracy with [quorum exceptions](../README.md#quorum-exceptions), subtract the listed owners' closing balances once from reported supply. Apply zero weight to those sources in the tally. On a proof-based adapter, any on-chain check of this adjusted supply requires the reported supply and one balance proof per distinct listed address. This includes unenrolled addresses and zero balances. An unused claims veto can still expire with no supply check.
+
 The complete-tally identity is `approve + reject + conflict + unrepresented = eligibleWeight`. For continuity with the current contract, a democracy can choose historical reported supply as its quorum denominator when expressed in the same unit. Alternatively, governance can explicitly choose total eligible weight. **Only exact eligible weight enters the default-delegate calculation.** For example, if holders collectively own 100 units, reported supply is 105, and 52 approve, an absolute majority passes against 100 and fails against 105. The five-unit discrepancy never belongs to the default delegate. Compute the qualified threshold with full-precision arithmetic for assets supporting full-width supply. [Existing strict thresholds](../contracts/democracy/proposal/Proposal.sol#L267-L282)
 
 ### A concrete no-deposit adapter for canonical WETH9

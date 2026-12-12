@@ -12,7 +12,8 @@ export interface DemocracyItem extends RecordMetadata {
   parent: Address;
   parentTopic: Hex;
   rootTopic?: TopicItem;
-  launch?: { token: Address; approval: TrustChoice; veto: TrustChoice; bondAsset?: Address; proposalFactory?: Address };
+  quorumExceptions?: readonly Address[];
+  launch?: { token: Address; approval: TrustChoice; veto: TrustChoice; bondAsset?: Address; proposalFactory?: Address; quorumExceptions?: readonly Address[] };
 }
 export interface TrustChoice { source: Address; specialize: boolean; defaultDelegate: Address }
 export interface TopicItem extends RecordMetadata {

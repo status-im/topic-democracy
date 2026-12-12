@@ -128,7 +128,7 @@ contract SeparateBondTest is DemocracyFixture {
             SIMPLE,
             [uint256(3), 8, 12],
             keccak256("manifest"),
-            SpawnPolicy(ERC20Token(address(token)), alternate)
+            SpawnPolicy(ERC20Token(address(token)), alternate, new address[](0))
         );
         assertEq(address(child.topicInfo(0).proposalFactory), address(alternate));
         assertEq(address(child.token()), address(nativeWeight));

@@ -4,7 +4,8 @@ import type { Address, Hex, PublicClient } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import { explain } from './common.tsx';
 import { tokenAbi, track, unsupportedRead } from './contracts.ts';
-import { readERC20Source, storageWeightAbi } from './erc20Proof.ts';
+import { readERC20Source } from './erc20Proof.ts';
+import { ExceptionList } from './QuorumExceptions.tsx';
 import type { ViewPolicy } from './viewWeight.ts';
 import { cachedWeight } from './proofSnapshot.ts';
 import { packedAbi } from './packedInbox.ts';
@@ -15,7 +16,7 @@ const progressAbi = parseAbi([
   'function processedBatches() view returns (uint256)', 'function coveredWeight() view returns (uint256)', 'function unrepresented() view returns (uint256)',
   'function countedHolders() view returns (uint256)', 'function enrolledCount() view returns (uint256)'
 ]);
-type Rules = { start: bigint; end: bigint; revealEnd: bigint; delegation: Address; token: Address; asset?: Address; weth?: boolean; view?: ViewPolicy; enrollment?: boolean; proofEnabled?: boolean; optimisticPolicy?: OptimisticPolicy; decimals: number; unit: string; quorum: number };
+type Rules = { start: bigint; end: bigint; revealEnd: bigint; delegation: Address; token: Address; asset?: Address; weth?: boolean; view?: ViewPolicy; enrollment?: boolean; proofEnabled?: boolean; optimisticPolicy?: OptimisticPolicy; decimals: number; unit: string; quorum: number; exceptions: readonly Address[] };
 type State = { observedAt: bigint; last: bigint; result: number; approves: bigint; rejects: bigint; conflicts: bigint; total?: bigint; effective?: string; progress?: Awaited<ReturnType<typeof tallyProgress>>; optimistic?: OptimisticState };
 export type TrackState = Rules & State;
 export function acceptsVoteAt(state: Pick<Rules, 'start' | 'end'>, inclusionBlock: bigint) {
@@ -52,10 +53,11 @@ export function canFinalizeAt(state: TrackState, inclusionBlock: bigint) {
 }
 async function readRules(client: PublicClient, address: Address, blockNumber: bigint): Promise<Rules> {
   const query = { address, abi: track, blockNumber };
-  const [start, end, revealEnd, delegation, token, quorum, enrollment] = await Promise.all([
+  const [start, end, revealEnd, delegation, token, quorum, exceptions, enrollment] = await Promise.all([
     client.readContract({ ...query, functionName: 'blockStart' }), client.readContract({ ...query, functionName: 'voteBlockEnd' }),
     client.readContract({ ...query, functionName: 'signedRevealBlockEnd' }), client.readContract({ ...query, functionName: 'delegation' }),
     client.readContract({ ...query, functionName: 'token' }), client.readContract({ ...query, functionName: 'quorum' }),
+    client.readContract({ ...query, functionName: 'quorumExceptions' }),
     client.readContract({ ...query, abi: progressAbi, functionName: 'enrollmentRequired' }).catch(unsupportedRead)
   ]);
   const [layout, imageId] = await Promise.all([
@@ -69,7 +71,7 @@ async function readRules(client: PublicClient, address: Address, blockNumber: bi
   ]);
   const [[decimals, symbol], optimisticPolicy] = await Promise.all([metadataReads, imageId !== zeroHash ? readOptimisticPolicy(client, address, blockNumber) : undefined]);
   const hasDecimals = decimals.status === 'fulfilled';
-  return { start, end, revealEnd, delegation, token, optimisticPolicy, proofEnabled: imageId !== zeroHash, asset: layout?.asset, view: layout && 'verifier' in layout ? layout : undefined,
+  return { start, end, revealEnd, delegation, token, exceptions, optimisticPolicy, proofEnabled: imageId !== zeroHash, asset: layout?.asset, view: layout && 'verifier' in layout ? layout : undefined,
     weth: !!layout && 'totalSupplySlot' in layout && layout.totalSupplySlot === undefined, enrollment, quorum, decimals: hasDecimals ? decimals.value : 0,
     unit: hasDecimals ? (symbol.status === 'fulfilled' ? symbol.value : 'tokens') : 'base units' };
 }
@@ -89,7 +91,7 @@ export function useTrackState(address: Address) {
       const canonical = previous && previous.client === client && previous.address === address && previous.height <= currentBlock &&
         (previous.height === currentBlock ? currentBlockHash : (await client.getBlock({ blockNumber: previous.height })).hash) === previous.hash;
       const r = canonical ? previous.rules : await readRules(client, address, currentBlock);
-      const readSupply = () => client.readContract({ address: r.token, abi: storageWeightAbi, functionName: 'totalSupplyAt', args: [r.end], blockNumber: currentBlock });
+      const readSupply = () => client.readContract({ ...query, functionName: 'quorumSupply' });
       const progressRead = r.enrollment !== undefined ? tallyProgress(client, address, currentBlock, r.enrollment) : Promise.resolve(undefined);
       const [last, result, approves, rejects, conflicts, total, effective, progress, optimistic] = await Promise.all([
         client.readContract({ ...query, functionName: 'tabulationBlockEnd' }),
@@ -98,6 +100,7 @@ export function useTrackState(address: Address) {
         currentBlock >= r.end && r.token.toLowerCase() !== addresses.NativeETHWeight?.toLowerCase()
           ? (r.asset ? cachedWeight(readSupply) : readSupply().catch(error => { if (r.quorum !== 2) throw error; return undefined; })) : undefined,
         account && currentBlock >= r.end ? (async () => {
+          if (r.exceptions.includes(account)) return 'Your balance is excluded';
           const p = await progressRead;
           if (p && p.replayed !== p.batches) return undefined;
           const choice = await client.readContract({ ...query, functionName: 'voteMap', args: [account] });
@@ -135,7 +138,8 @@ export function TrackSummary({ name, address, state, error, retry }: { name: str
     {p ? <><dt>Earliest finalization</dt><dd>Block {String(state.last + 1n)}, once the tally is complete</dd></> :
       <><dt>Tabulation blocks</dt><dd>{String(state.end + 1n)} – {String(state.last)}</dd>
         {state.last > state.revealEnd && <><dt>Last signed reveal</dt><dd>Block {String(state.revealEnd)}</dd></>}</>}
-    <dt>Quorum</dt><dd>{['Over 60% of supply', 'Over 50% of supply', 'Simple majority'][state.quorum]}</dd>
+    <dt>Quorum</dt><dd>{['Over 60% of voting supply', 'Over 50% of voting supply', 'Simple majority'][state.quorum]}</dd>
+    <ExceptionList accounts={state.exceptions} label="Exceptions fixed at creation" />
     <dt>Approve / reject</dt><dd>{amount(state.approves)} / {amount(state.rejects)}</dd>
     {state.conflicts > 0n && <><dt>Conflicting ballots</dt><dd>{amount(state.conflicts)}</dd></>}
     {p && <>
@@ -147,7 +151,7 @@ export function TrackSummary({ name, address, state, error, retry }: { name: str
       <dt>{acceptedClaim ? 'Asserted eligible weight' : 'Counted weight'}</dt><dd>{amount(p.covered)}</dd>
       <dt>{acceptedClaim ? 'Asserted unrepresented weight' : 'Unrepresented weight counted'}</dt><dd>{amount(p.unrepresented)}</dd>
     </>}
-    {(state.total !== undefined || needsSupply(state)) && <><dt>{state.weth ? 'Reported WETH9 supply' : 'Voting supply'} at block {String(state.end)}</dt><dd>{state.total === undefined ? 'Snapshot pending' : amount(state.total)}</dd></>}
+    {(state.total !== undefined || needsSupply(state)) && <><dt>{state.weth && !state.exceptions.length ? 'Reported WETH9 supply' : 'Voting supply'} at block {String(state.end)}</dt><dd>{state.total === undefined ? 'Snapshot pending' : amount(state.total)}</dd></>}
     {state.effective && <><dt>Your effective voter</dt><dd>{state.effective}</dd></>}
     {state.asset && <><dt>ERC-20 voting asset</dt><dd><code>{state.asset}</code></dd></>}
     {state.view && <><dt>ERC-20 view verifier</dt><dd><code>{state.view.verifier}</code></dd>

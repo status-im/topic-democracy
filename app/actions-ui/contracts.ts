@@ -9,7 +9,7 @@ export function unsupportedRead(error: unknown): undefined {
 
 export const factory = parseAbi([
   'function spawn(address parent,bytes32 parentTopic,address token,(address source,bool specialize,address defaultDelegate) approval,(address source,bool specialize,address defaultDelegate) veto,uint256 stake,uint8 quorum,uint256[3] periods,bytes32 manifestHash) returns (address democracy)',
-  'function spawnWithPolicy(address parent,bytes32 parentTopic,address token,(address source,bool specialize,address defaultDelegate) approval,(address source,bool specialize,address defaultDelegate) veto,uint256 stake,uint8 quorum,uint256[3] periods,bytes32 manifestHash,(address bondAsset,address proposalFactory) policy) returns (address democracy)',
+  'function spawnWithPolicy(address parent,bytes32 parentTopic,address token,(address source,bool specialize,address defaultDelegate) approval,(address source,bool specialize,address defaultDelegate) veto,uint256 stake,uint8 quorum,uint256[3] periods,bytes32 manifestHash,(address bondAsset,address proposalFactory,address[] quorumExceptions) policy) returns (address democracy)',
   'event DemocracySpawned(address indexed democracy,address indexed parent,bytes32 indexed parentTopic,bytes32 manifestHash)'
 ]);
 
@@ -17,6 +17,8 @@ export const governance = parseAbi([
   'function token() view returns (address)',
   'function bondAsset() view returns (address)',
   'function setBondAsset(address)',
+  'function setQuorumExceptions(address[])',
+  'function quorumExceptions() view returns (address[])',
   'function isTopicAllowed(bytes32,address,bytes) view returns (bool)',
   'function newProposalWithManifest(bytes32 topic,address destination,bytes data,uint256 blockStart,bytes32 manifestHash)',
   'function newProposalWithBond(bytes32 topic,address destination,bytes data,uint256 blockStart,bytes32 manifestHash,address expectedBondAsset)',
@@ -54,5 +56,7 @@ export const track = parseAbi([
   'function delegateOf(address) view returns (address)', 'function voteMap(address) view returns (uint8)',
   'function token() view returns (address)', 'function delegation() view returns (address)',
   'function quorum() view returns (uint8)', 'function results(uint8) view returns (uint256)',
+  'function quorumExceptions() view returns (address[])', 'function quorumSupply() view returns (uint256)',
+  'error MissingWeight()',
   'event VoteSignatures(uint256 position,bytes32 merkleTree)'
 ]);

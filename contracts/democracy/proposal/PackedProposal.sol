@@ -209,7 +209,7 @@ contract PackedProposal is Proposal {
                 walk.checkpoint = walk.cursor;
             }
         }
-        uint256 weight = token.balanceOfAt(holder, voteBlockEnd);
+        uint256 weight = votingWeight(holder);
         Vote choice = ballots[representative].choice;
         if (choice == Vote.Null) {
             unrepresented += weight;
@@ -225,6 +225,22 @@ contract PackedProposal is Proposal {
         emit Claimed(choice, representative, holder);
     }
 
+    /// @notice The proof guest reads this source at the authenticated close. With exceptions, the track
+    /// exposes the same historical interface as the token and binds the journal to the filtered reads.
+    function tallySource() public view returns (address) {
+        return address(exceptions) == address(0) ? address(token) : address(this);
+    }
+
+    function balanceOfAt(address holder, uint256 height) external view returns (uint256) {
+        if (height != voteBlockEnd) revert SnapshotUnavailable();
+        return votingWeight(holder);
+    }
+
+    function totalSupplyAt(uint256 height) external view returns (uint256) {
+        if (height != voteBlockEnd) revert SnapshotUnavailable();
+        return quorumSupply();
+    }
+
     /// @dev Totals in approve, reject, conflict, unrepresented, supply order. All journal words use standard ABI.
     function journalDigest(uint256[5] memory totals) public view returns (bytes32) {
         return sha256(
@@ -232,7 +248,7 @@ contract PackedProposal is Proposal {
                 block.chainid,
                 address(this),
                 dataHash,
-                token,
+                tallySource(),
                 delegation,
                 voteBlockEnd,
                 snapshotHash,
@@ -272,7 +288,7 @@ contract PackedProposal is Proposal {
     function _validateTotals(uint256[5] memory totals) internal view {
         if (
             totals[0] + totals[1] + totals[2] + totals[3] != totals[4]
-                || (!enrollmentRequired && totals[4] != token.totalSupplyAt(voteBlockEnd))
+                || (!enrollmentRequired && totals[4] != quorumSupply())
         ) revert TallyNotReady();
     }
 
@@ -288,7 +304,7 @@ contract PackedProposal is Proposal {
 
     function _recountComplete() internal view returns (bool) {
         return processedBatches == batchHash.length && (enrollmentRequired
-            ? countedHolders == enrolledCount : coveredWeight == token.totalSupplyAt(voteBlockEnd));
+            ? countedHolders == enrolledCount : coveredWeight == quorumSupply());
     }
 
     /// @notice An incomplete approval or veto stays pending. Replaying and counting remain open for retries.

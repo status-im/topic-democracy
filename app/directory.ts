@@ -12,6 +12,7 @@ const entries = parseAbi([
   'event TopicCreated(bytes32 indexed topic,bytes32 indexed parent,bytes32 manifestHash)',
   'event ProposalCreated(address indexed approval,address indexed veto,bytes32 indexed topic,bytes32 manifestHash)',
   'event ProposalSettled(address indexed approval,uint8 outcome)',
+  'event QuorumExceptionsConfigured(address[] accounts)',
 ]);
 const views = parseAbi([
   'function topicInfo(bytes32) view returns ((bytes32 parent,address approveDelegation,address vetoDelegation,address proposalFactory,uint256 stakeValue,uint8 quorum,uint256 startBlockDelay,uint256 votingBlockDelay,uint256 tabulationBlockDelay))',
@@ -82,7 +83,7 @@ export class GovernanceIndex {
       valid = previous.hash === this.checkpoint.hash;
     }
     const from = valid ? this.checkpoint!.number + 1n : BigInt(this.config.deploymentBlock);
-    const democracies = valid ? this.democracies.slice() : [];
+    const democracies = valid ? this.democracies.map(d => ({ ...d })) : [];
     const keys = valid ? this.keys.slice() : [];
     const proposals = valid ? this.proposals.map(item => ({ ...item })) : [];
     const launches = await chunks(from, head, (fromBlock, toBlock) => client.getLogs({ address: this.config.addresses.DemocracyFactory, event: spawn, strict: true, fromBlock, toBlock }));
@@ -105,6 +106,10 @@ export class GovernanceIndex {
       logs.push(...await logsFrom(client, democracies.slice(i, i + 32).map(d => d.address), from, head));
     }
     for (const log of logs) {
+      if (log.eventName === 'QuorumExceptionsConfigured') {
+        const democracy = democracies.find(d => same(d.address, log.address));
+        if (democracy) democracy.quorumExceptions = log.args.accounts;
+      }
       if (log.eventName === 'TopicCreated') keys.push({ democracy: log.address, id: log.args.topic, digest: log.args.manifestHash });
       if (log.eventName === 'ProposalCreated') proposals.push({ democracy: log.address, topic: log.args.topic, approval: log.args.approval, veto: log.args.veto, digest: log.args.manifestHash, title: 'Proposal ' + shorten(log.args.approval), verified: false });
       if (log.eventName === 'ProposalSettled') {
@@ -143,6 +148,12 @@ export class GovernanceIndex {
             checkContext(context.token, item.launch.token, 'launch token');
             checkContext(context.bondAsset, item.launch.bondAsset ?? zeroAddress, 'configured bond asset');
             checkContext(context.proposalFactory, item.launch.proposalFactory ?? zeroAddress, 'configured proposal factory');
+            const initial = item.launch.quorumExceptions ?? [];
+            const declared = context.quorumExceptions;
+            if (declared !== undefined && (!Array.isArray(declared) || declared.length !== initial.length ||
+                declared.some((value, i) => typeof value !== 'string' || !same(value, initial[i])))) {
+              throw new Error('Manifest quorum exceptions differ from the launch.');
+            }
             checkRole(context.approval, item.launch.approval); checkRole(context.veto, item.launch.veto);
           }
         }

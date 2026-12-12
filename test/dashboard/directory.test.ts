@@ -40,6 +40,13 @@ test('directory follows canonical logs and verifies metadata independently of wa
     if (port) { rpcUrl = 'http://127.0.0.1:' + port; break; }
   }
   assert.ok(rpcUrl);
+  const reserve = toHex(7, { size: 20 });
+  const previous = process.env.TOPIC_QUORUM_EXCEPTIONS;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TOPIC_QUORUM_EXCEPTIONS;
+    else process.env.TOPIC_QUORUM_EXCEPTIONS = previous;
+  });
+  process.env.TOPIC_QUORUM_EXCEPTIONS = [reserve, reserve].join(',');
   const config = { ...await deployLocal(rpcUrl, join(dir, 'deployment.json')), gateways: [] };
   const chain = createTestClient({ mode: 'anvil', chain: foundry, transport: http(rpcUrl), cacheTime: 0 })
     .extend(publicActions).extend(walletActions);
@@ -89,6 +96,7 @@ test('directory follows canonical logs and verifies metadata independently of wa
   await chain.mine({ blocks: 11 });
   const bootstrap = await index.scan();
   assert.deepEqual(bootstrap.directory.democracies.map(d => d.address), [config.addresses.Democracy]);
+  assert.deepEqual(bootstrap.directory.democracies[0].quorumExceptions, [reserve]);
   assert.ok(ranges.some(r => !r.succeeded));
   assert.ok(ranges.filter(r => r.succeeded).every(r => r.to - r.from < 3n));
   const snapshot = await chain.snapshot();
@@ -110,6 +118,8 @@ test('directory follows canonical logs and verifies metadata independently of wa
   assert.ok(ranges.some(r => r.from === BigInt(config.deploymentBlock)), 'Replay begins at the configured block');
   const directory = await index.hydrate(canonical.directory);
   assert.deepEqual(directory.democracies.map(d => d.title), ['Root democracy','Replacement child']);
+  assert.deepEqual(directory.democracies[0].quorumExceptions, [reserve]);
+  assert.deepEqual(directory.democracies[1].quorumExceptions ?? [], []);
   assert.ok(!directory.topics.some(topic => topic.democracy === grandchild));
 
   const democracy = getContract({ address: child, abi: democracyAbi, client: chain });
@@ -118,6 +128,7 @@ test('directory follows canonical logs and verifies metadata independently of wa
   const badParent = await launch(child, 'Misstated parent', { parent: config.addresses.Democracy });
   const misplaced = await launch(child, 'Misstated parent topic', { parentTopic: sha256('0xff') });
   const badPolicy = await launch(child, 'Misstated quorum', { policy: { ...rootPolicy, quorum: 1 } });
+  const badExceptions = await launch(child, 'Misstated exclusions', { quorumExceptions: [account] });
   // Seed governed topics directly on the isolated fixture. The viem governance suite
   // independently exercises exactly this self-call through a passed proposal.
   await chain.setBalance({ address: child, value: 10n ** 18n });
@@ -140,7 +151,7 @@ test('directory follows canonical logs and verifies metadata independently of wa
   await chain.stopImpersonatingAccount({ address: child });
   const raw = (await index.scan()).directory;
   const amended = await index.hydrate(raw);
-  for (const address of [authorities, badVeto, badParent, misplaced, badPolicy]) {
+  for (const address of [authorities, badVeto, badParent, misplaced, badPolicy, badExceptions]) {
     const launch = amended.democracies.find(d => d.address === address)!;
     assert.ok(launch.metadataError, 'Mismatched launch context must not supply trusted labels');
     assert.equal(launch.manifest, undefined);

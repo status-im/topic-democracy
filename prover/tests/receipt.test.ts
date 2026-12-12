@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { concatHex, createPublicClient, getContract, http, parseAbi, parseEventLogs, zeroAddress, zeroHash } from 'viem';
+import { concatHex, createPublicClient, getAddress, getContract, http, parseAbi, parseEventLogs, sha256, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex } from 'viem';
 import { verifierDeployment } from '../../utils/riscZeroVerifier.ts';
 import { exportElection } from '../../scripts/export-election.ts';
@@ -14,6 +14,7 @@ import { ballot } from '../../utils/signedVote.ts';
 
 const run = promisify(execFile);
 const factoryAbi = parseAbi(['function createProposal(address,address,bytes32,uint256,uint256,uint256,uint8) returns (address)',
+  'function createProposalWithExceptions(address,address,bytes32,uint256,uint256,uint256,uint8,address) returns (address)',
   'event InstanceCreated(address instance)']);
 const trackAbi = parseAbi(['function pinSnapshot()', 'function finalize()', 'function submitBallots(bytes)', 'function enroll(address[])',
   'function submitTallyProof(bytes,uint256,uint256,uint256,uint256,uint256)', 'function result() view returns (uint8)',
@@ -24,6 +25,7 @@ const trackAbi = parseAbi(['function pinSnapshot()', 'function finalize()', 'fun
 for (const variant of ['MiniMe', 'ERC20', 'ETH', 'optimistic ETH'] as const) test(`a signed delegated ${variant} tally verifies against the closing state`, async t => {
   const optimistic = variant === 'optimistic ETH';
   const asset = optimistic ? 'ETH' : variant;
+  const ignoreDelegateBalance = asset === 'MiniMe' || optimistic;
   const binary = process.env.TOPIC_PROVER ?? 'topic-prover';
   const image = (await run(binary, ['image-id'])).stdout.trim() as Hex;
   const executeOnly = process.env.TOPIC_PROVER_MODE === 'execute';
@@ -46,6 +48,8 @@ for (const variant of ['MiniMe', 'ERC20', 'ETH', 'optimistic ETH'] as const) tes
     const mint = await mined(client.writeContract({ address: token, abi: parseAbi(['function generateTokens(address,uint256) returns(bool)']),
       functionName: 'generateTokens', args: [holder, 73n], account: sender }));
     source = await deploy('MiniMeToken', [zeroAddress, token, mint.blockNumber, 'Child', 0, 'C', true]);
+    await mined(client.writeContract({ address: source, abi: parseAbi(['function generateTokens(address,uint256) returns(bool)']),
+      functionName: 'generateTokens', args: [delegate, 900n], account: sender }));
   } else if (asset === 'ETH') {
     source = await deploy('NativeETHWeight');
   } else {
@@ -59,18 +63,23 @@ for (const variant of ['MiniMe', 'ERC20', 'ETH', 'optimistic ETH'] as const) tes
     asset === 'MiniMe' ? await deploy('PackedProposalFactory', [source, verifier, executeOnly ? zeroHash : image]) :
     executeOnly ? await deploy('EnrolledProposalFactory', [], 'PackedProposalFactory') :
     await deploy('VerifiedEnrolledProposalFactory', [source, verifier, image], 'PackedProposalFactory');
+  const exceptions = ignoreDelegateBalance ? await deploy('QuorumExceptions', [[delegate]]) : undefined;
   const start = await client.getBlockNumber() + 3n;
-  const receipt = await mined(client.writeContract({ account: sender, abi: factoryAbi, address: factory,
-    functionName: 'createProposal', args: [source, graph, zeroHash, 4n, start, 5n, 2] }));
+  const proposals = getContract({ client, address: factory, abi: factoryAbi });
+  const args = [source, graph, zeroHash, 4n, start, 5n, 2] as const;
+  const receipt = await mined(exceptions
+    ? proposals.write.createProposalWithExceptions([...args, exceptions], { account: sender })
+    : proposals.write.createProposal(args, { account: sender }));
   const [{ args: { instance } }] = parseEventLogs({ logs: receipt.logs, abi: factoryAbi, eventName: 'InstanceCreated' });
   const track = getContract({ address: instance, abi: trackAbi, client });
   await mineTo(start);
-  if (asset !== 'MiniMe') await mined(track.write.enroll([[holder]], { account: relayer }));
+  if (asset !== 'MiniMe') await mined(track.write.enroll([optimistic ? [holder, delegate] : [holder]], { account: relayer }));
   const signed = await client.signTypedData({ account: delegate, ...ballot(await client.getChainId(), instance, 2) });
   await mined(track.write.submitBallots([concatHex(['0x02', signed])], { account: relayer }));
   await mineTo(start + 6n);
   await mined(track.write.pinSnapshot({ account: relayer }));
   const { election, report } = await exportElection(local, instance);
+  assert.equal(election.token, ignoreDelegateBalance ? instance : getAddress(source));
   const expected = asset === 'ETH' ? await client.getBalance({ address: holder, blockNumber: start + 5n }) : 73n;
   assert.ok(expected > 0n);
   assert.equal(report.approve, expected);
@@ -87,8 +96,17 @@ for (const variant of ['MiniMe', 'ERC20', 'ETH', 'optimistic ETH'] as const) tes
   await writeFile(input, JSON.stringify({ ...election, inbox: [], nodes: [holder, delegate, zeroAddress] }));
   await run(binary, ['execute', rpcUrl, input, output]);
   const omitted = JSON.parse(await readFile(output, 'utf8'));
-  const { sha256 } = await import('viem');
   assert.notEqual(sha256(omitted.journal), await track.read.journalDigest([[0n, 0n, 0n, expected, expected]]));
+  if (optimistic) {
+    // The enrolled set still contains the delegate. A raw-source proof can count their
+    // balance, but cannot match this track's journal even for that proof's own totals.
+    await writeFile(input, JSON.stringify({ ...election, token: source }));
+    await run(binary, ['execute', rpcUrl, input, output]);
+    const raw = JSON.parse(await readFile(output, 'utf8'));
+    const unfiltered = raw.totals.map(BigInt) as [bigint, bigint, bigint, bigint, bigint];
+    assert.ok(unfiltered[0] > expected);
+    assert.notEqual(sha256(raw.journal), await track.read.journalDigest([unfiltered]));
+  }
   await writeFile(input, JSON.stringify(election));
   const before = performance.now();
   const { stderr } = await run(binary, [executeOnly ? 'execute' : 'prove', rpcUrl, input, output], { maxBuffer: 16 * 1024 * 1024 });
@@ -98,6 +116,7 @@ for (const variant of ['MiniMe', 'ERC20', 'ETH', 'optimistic ETH'] as const) tes
   assert.equal(proof.imageId, image);
   const totals = proof.totals.map(BigInt) as [bigint, bigint, bigint, bigint, bigint];
   assert.deepEqual(totals, [expected, 0n, 0n, 0n, expected]);
+  assert.equal(sha256(proof.journal), report.journalDigest);
   assert.equal(sha256(proof.journal), await track.read.journalDigest([totals]));
   if (executeOnly) { assert.equal(proof.seal, null); t.diagnostic(`guest execution: ${seconds}s`); return; }
   await assert.rejects(track.simulate.submitTallyProof([proof.seal, 0n, expected, 0n, 0n, expected], { account: relayer }));

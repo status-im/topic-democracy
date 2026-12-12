@@ -10,6 +10,7 @@ import { governance, tokenAbi } from './contracts.ts';
 import { simulateAction } from './actionSimulation.ts';
 import { useERC20Weight } from './useERC20Weight.ts';
 import { checkClaimWindow } from './proofSnapshot.ts';
+import { ExceptionField, ProposedExceptions, readQuorumExceptions } from './QuorumExceptions.tsx';
 
 type Review = { manifest: Manifest; cid: string; topicManifest?: Manifest; topicCid: string; bond: Address; guarded: boolean;
   destination: Address; data: Hex; start?: bigint; needsAllowance: boolean; allowance: bigint; account?: Address };
@@ -58,6 +59,8 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     if (mode === 'advanced') {
       destination = address(field(form, 'destination'), 'destination');
       data = hex(field(form, 'calldata'), 'calldata');
+    } else if (mode === 'exceptions') {
+      data = encodeFunctionData({ abi: governance, functionName: 'setQuorumExceptions', args: [readQuorumExceptions(form)] });
     } else if (mode === 'bond') {
       data = encodeFunctionData({ abi: governance, functionName: 'setBondAsset', args: [address(field(form, 'bondAsset') || zeroAddress, 'bond asset', true)] });
     } else if (mode === 'allowance') {
@@ -72,7 +75,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
       const policy = readPolicy(form);
       const proposalFactory = address(field(form, 'proposalFactory') || topic.proposalFactory, 'proposal factory');
       const source = await client.readContract({ address: democracy.address, abi: governance, functionName: 'token', blockNumber });
-      await checkClaimWindow(client, source, proposalFactory, policy.tabulationDelay, blockNumber);
+      await checkClaimWindow(client, source, proposalFactory, policy.tabulationDelay, blockNumber, democracy.quorumExceptions?.length);
       const dests: Address[] = [], sigs: Hex[] = [];
       if (field(form, 'destination') || field(form, 'selector')) {
         dests.push(address(field(form, 'destination'), 'permission destination', true));
@@ -129,6 +132,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
         <MetadataFields noun="Proposal" />
         <label>Action<select aria-label="Action" value={mode} onChange={e => setMode(e.target.value)}>
           <option value="topic">Add topic</option><option value="allowance" disabled={!children.some(t => t.id !== zeroHash)}>Change topic permission</option>
+          <option value="exceptions">Change quorum exceptions</option>
           {bondConfig?.guarded && <option value="bond">Change proposal bond asset</option>}<option value="advanced">Advanced calldata</option>
         </select></label>
         {mode === 'topic' && <>
@@ -141,6 +145,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
             <label>Pinned topic CID<input name="topicCid" spellCheck={false} /></label>
           </details>
         </>}
+        {mode === 'exceptions' && <ExceptionField current={democracy.quorumExceptions ?? []} />}
         {mode === 'bond' && <label>New ERC-20 proposal bond address<input name="bondAsset" spellCheck={false} placeholder="Leave empty to use the voting asset" /></label>}
         {mode === 'allowance' && <>
           <label>Target topic<select name="targetTopic" required>{children.filter(t => t.id !== zeroHash).map(t => <option key={t.id} value={t.id}>{t.title}</option>)}</select></label>
@@ -154,6 +159,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     </form>
     {review && <div className="review"><h3>Proposal review</h3>
       <dl><dt>Destination</dt><dd>{review.destination}</dd><dt>Function selector</dt><dd>{review.data.length >= 10 ? review.data.slice(0, 10) : 'No selector'}</dd>
+        <ProposedExceptions democracy={democracy.address} destination={review.destination} data={review.data} />
         <dt>Permission</dt><dd>Allowed by {topic.title}</dd><dt>Action simulation</dt><dd>Successful from the democracy address</dd>
         <dt>Stake</dt><dd>{String(topic.stake)} base units of {review.bond}</dd><dt>Voting starts</dt><dd>{review.start?.toString() ?? `Current block + ${topic.startDelay + 4n} at submission`}</dd></dl>
       <details><summary>Exact calldata</summary><code>{review.data}</code></details>

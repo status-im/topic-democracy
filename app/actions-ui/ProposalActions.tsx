@@ -92,6 +92,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
   const locked = !verified || proposal.settled !== undefined || !account || task.busy;
   const canProve = !!window && window.result === 0 && currentBlock > window.end && (!!packed || tabulating);
   const supplyRequired = !!window && needsSupply(window);
+  const canProveSupply = !!window && supplyRequired && window.result === 0 && currentBlock > window.end;
   async function send(functionName: string, args: readonly unknown[], message: string) {
     if (!verified || proposal.settled !== undefined) throw Error('Verified pending proposal required.');
     await transact({ address: selected, abi: track, functionName, args, blockTag: 'pending' });
@@ -101,6 +102,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
   const nativeETH = !!window && window.token.toLowerCase() === addresses.NativeETHWeight?.toLowerCase();
   async function resolve() {
     const who = source();
+    if (window?.exceptions.includes(who)) return `The balance of ${who} is excluded on this track.`;
     const voted = await client.readContract({ address: selected, abi: track, functionName: 'voteMap', args: [who] });
     if (voted !== 0) return `Voting address ${who} recorded its own ballot.`;
     const voter = await client.readContract({ address: selected, abi: track, functionName: 'delegateOf', args: [who] });
@@ -113,6 +115,8 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
   }
   return <><WalletPrompt />
     {!verified && <p>Signing requires verified proposal metadata and matching on-chain calldata.</p>}
+    {account && voting && window?.exceptions.includes(account) &&
+      <p>Your own balance is excluded. Your ballot can still represent other holders who delegate to you.</p>}
     <div className="button-row">
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [2], 'Approval vote recorded.'))}>Vote approve</button>
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [1], 'Rejection vote recorded.'))}>Vote reject</button>
@@ -127,18 +131,27 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
       <label>Voter or token holder<input value={holder} placeholder={account || '0x…'} onChange={e => setHolder(e.target.value)} /></label>
       {(nativeETH || window?.asset) && window && <>
         <p>Pin the balance snapshot within 256 blocks of closing, or submit its first proof during that window.</p>
-        <button type="button" disabled={locked || !canProve} onClick={() => void task.run(() => pinWeightBlock(client, transact, window.token, window.end))}>Pin balance snapshot</button>
+        <button type="button" disabled={locked || !(canProve || canProveSupply)} onClick={() => void task.run(() => pinWeightBlock(client, transact, window.token, window.end))}>Pin balance snapshot</button>
       </>}
       {nativeETH && window && <>
         <p>Prove this account’s closing ETH balance before tabulating its vote or delegation. The first proof for a block also registers its header.</p>
         <button type="button" disabled={locked || !canProve} onClick={() => void task.run(() => proveNativeBalance(client, transact, window.token, window.end, source()))}>Prove ETH balance</button>
       </>}
+      {window?.asset && supplyRequired && window.exceptions.length > 0 && window.total === undefined && <>
+        <p>Prove each excluded balance at the closing block, even when it is zero. These proofs adjust the voting supply.</p>
+        {window.view ? <p>Import a view receipt for each address listed on this track.</p> :
+          window.exceptions.map(owner => <button key={owner} type="button" disabled={locked || !canProveSupply}
+            onClick={() => void task.run(() => proveERC20Weight(client, transact, window.token, window.end, owner))}>
+              Prove excluded balance for <code>{owner}</code>
+          </button>)}
+      </>}
       {window?.view && <ViewWeightReceipt adapter={window.token} policy={window.view} close={window.end}
-        allowBalance={!locked && canProve} allowSupply={!locked && currentBlock > window.end && window.result === 0} requireSupply={supplyRequired} selectHolder={setHolder} />}
+        allowBalance={!locked && (canProve || (canProveSupply && window.exceptions.length > 0))}
+        allowSupply={!locked && canProveSupply} requireSupply={supplyRequired} selectHolder={setHolder} />}
       {window?.asset && !window.view && <>
         <p>Use a closing-block proof to count the holder’s ERC-20 balance.{supplyRequired && ' This track also requires the token’s closing supply.'}</p>
         <button type="button" disabled={locked || !canProve} onClick={() => void task.run(() => proveERC20Weight(client, transact, window.token, window.end, source()))}>Prove ERC-20 balance</button>
-        {supplyRequired && <button type="button" disabled={locked || currentBlock <= window.end || window.result !== 0} onClick={() => void task.run(() => proveERC20Weight(client, transact, window.token, window.end))}>Prove ERC-20 supply</button>}
+        {supplyRequired && <button type="button" disabled={locked || !canProveSupply} onClick={() => void task.run(() => proveERC20Weight(client, transact, window.token, window.end))}>Prove ERC-20 supply</button>}
       </>}
       {window && (!window.progress || window.progress.replayed === window.progress.batches) &&
         <button type="button" disabled={task.busy || currentBlock < window.end} onClick={() => void task.run(resolve)}>Find effective voter</button>}

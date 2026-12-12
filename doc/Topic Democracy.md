@@ -32,13 +32,21 @@ Holders keep their assets in their wallets. A regular ERC-20 can participate wit
 
 | Voting asset | Closing weight and coverage |
 | --- | --- |
-| MiniMe or a reviewed additive ERC-20 | A complete-electorate tally includes passive holders. For the regular ERC-20, the adapter authenticates closing balances, and the tally must account for the entire closing supply. An indexer's address list alone cannot establish completeness. |
+| MiniMe or a reviewed additive ERC-20 | A complete-electorate tally includes passive holders. For the regular ERC-20, the adapter authenticates closing balances, and the tally must account for the entire voting supply after exceptions. An indexer's address list alone cannot establish completeness. |
 | ERC-20 with computed balances or a proxy | A proof can execute the token's historical balance or supply getter. When the sum of eligible balances is unknown, choose an enrolled electorate. Canonical WETH9 has a dedicated adapter because its reported supply can exceed the sum of balances credited to holders. |
 | Native ETH | The adapter authenticates the ETH held at an execution-layer address at close, including a contract wallet. A packed ETH track uses enrollment and simple majority. |
 
 Following delegation links tells you where a known holder's weight goes. A passive holder can own tokens without appearing in any delegation event. This is why a complete tally checks the total supply or verifies the full list of enrolled addresses. Anyone may enroll a holder during voting, separately for each track. A delegate can vote without enrolling their own address. [Electorate and coverage rules](regular-token-voting.md#choosing-a-voting-weight-source)
 
 For historical state proofs, anyone can pin the required closing block hash during the 256 blocks after close. The asset guide explains which snapshots and supply proofs each policy needs. [Regular ERC-20 and native ETH voting](regular-token-voting.md)
+
+## Quorum exceptions
+
+The democracy can exclude specific balance owners across all its topics. Its `quorumExceptions()` getter shows the list for new proposals. Each approval and veto track exposes its own frozen list, `votingWeight(holder)` and `quorumSupply()`. Replacing the list takes effect at execution and leaves all existing proposals unchanged, including the vote on the replacement. A sub-democracy chooses its own policy even if it reuses both parent delegation networks. [Launch and update instructions](../README.md#quorum-exceptions)
+
+For SNT, review the Emergency Reserve, DevTokensHolder, SGTExchanger, the address returned by `SNT.controller()` and any ENS username lock contracts. Verify the actual holder addresses on the intended chain. Add each address whose entire balance should be out of circulation. All five roles follow the same rule when listed. The balance contributes zero directly, zero through a delegate and zero to the voting supply. Overlapping roles count once. A listed account can cast a ballot for eligible holders who delegated to it.
+
+Each track deducts the historical balances of those addresses from the reported supply at its own closing block. Verify balances against that block when auditing the result. Transfers between the two closing blocks can change the veto denominator. Historical percentages and role names never enter the calculation. A controller rotation, a new ENS lock or a change of voting asset warrants reviewing the list and proposing any replacement addresses. There is no automatic role lookup or per-depositor allocation of pooled balances. Excluding every positive balance would leave no weight to pass a corrective proposal.
 
 ## Gasless voting
 
@@ -49,7 +57,7 @@ A voter signs an EIP-712 ballot for one chain and one proposal track. Anyone can
 
 ## Approval, veto and execution
 
-Submitting an action creates two tracks. **Approve** on the approval track supports execution. **Approve** on the veto track blocks it. Both use the topic's quorum rule. Simple majority requires more approve than reject weight. Absolute majority requires strictly more than half the reported closing supply in approvals. Qualified majority requires strictly more than three fifths. Equality fails in all three cases. [Quorum calculation](../contracts/democracy/proposal/Proposal.sol)
+Submitting an action creates two tracks. **Approve** on the approval track supports execution. **Approve** on the veto track blocks it. Both use the topic's quorum rule. Simple majority requires more approve than reject weight. Absolute majority requires strictly more than half the closing voting supply in approvals. Qualified majority requires strictly more than three fifths. Equality fails in all three cases. [Quorum calculation](../contracts/democracy/proposal/Proposal.sol)
 
 The veto opens **on the final approval voting block**. For example, if approval closes at block 110 and the topic's `startBlockDelay` is 3, veto votes are accepted at blocks 110 through 113 inclusive. A transfer or delegation change at block 112 can affect veto while leaving approval fixed. With a zero delay, block 110 is the only veto voting block. Execution requires both tracks to finalize, approval to pass, veto to fail, and the action still to be permitted. An unfinished veto keeps execution pending. [Track creation and settlement](../contracts/democracy/Democracy.sol)
 

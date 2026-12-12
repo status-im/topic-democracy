@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: CC0-1.0
+pragma solidity 0.9.0;
+
+import {DemocracyCore, DemocracyFixture, Proposal, IProposal, IDelegation} from "./Democracy.t.sol";
+import {OptimisticFixture, OptimisticProposal} from "./OptimisticProposal.t.sol";
+import {PackedProposal} from "../../contracts/democracy/proposal/PackedProposal.sol";
+
+contract QuorumExceptionsTest is DemocracyFixture {
+    function _one(address owner) private pure returns (address[] memory accounts) {
+        accounts = new address[](1);
+        accounts[0] = owner;
+    }
+
+    function testOnlyAnExecutedSelfCallReplacesOrClearsThePolicyForFuturePairs() public {
+        _mint(delegate, 900);
+        _mint(defaultVoter, 50);
+        democracy = _standalone(token, 0, SIMPLE, _one(delegate));
+        address[] memory next = _one(defaultVoter);
+        vm.expectRevert("Unauthorized");
+        democracy.setQuorumExceptions(next);
+
+        bytes memory change = abi.encodeCall(democracy.setQuorumExceptions, (next));
+        (Proposal rejected, Proposal veto) = _propose(0, address(democracy), change);
+        _decide(rejected, veto, true);
+        democracy.executeProposal(rejected);
+        assertEq(democracy.quorumExceptions(), _one(delegate));
+
+        (Proposal update, Proposal noVeto) = _propose(0, address(democracy), change);
+        _decide(update, noVeto, false);
+        (Proposal pending, Proposal pendingVeto) = _propose(0, voter, "");
+        vm.expectEmit(address(democracy));
+        emit DemocracyCore.QuorumExceptionsConfigured(next);
+        democracy.executeProposal(update);
+        assertEq(democracy.quorumExceptions(), next);
+        (Proposal future, Proposal futureVeto) = _propose(0, voter, "");
+        _pass(0, address(democracy), abi.encodeCall(democracy.setQuorumExceptions, (new address[](0))));
+
+        assertEq(democracy.quorumExceptions().length, 0);
+        assertEq(pending.quorumSupply(), 150);
+        assertEq(pendingVeto.quorumSupply(), 150);
+        assertEq(future.quorumSupply(), 1000);
+        assertEq(futureVeto.quorumSupply(), 1000);
+        assertEq(pending.votingWeight(delegate), 0);
+        assertEq(future.votingWeight(delegate), 900);
+        (Proposal cleared,) = _propose(0, voter, "");
+        assertEq(cleared.quorumSupply(), 1050);
+    }
+
+    function testBoundedSetRejectsInvalidAccountsAndCollapsesOverlappingRoles() public {
+        address[] memory owners = new address[](32);
+        for (uint256 i; i < owners.length; ++i) owners[i] = tokenController;
+        _mint(tokenController, 900);
+        democracy = _standalone(token, 0, SIMPLE, owners);
+        assertEq(democracy.quorumExceptions(), _one(tokenController));
+        (Proposal approval,) = _propose(0, voter, "");
+        assertEq(approval.quorumSupply(), 100);
+        vm.startPrank(address(democracy));
+        vm.expectRevert("Invalid quorum exception");
+        democracy.setQuorumExceptions(new address[](1));
+        vm.expectRevert("Too many quorum exceptions");
+        democracy.setQuorumExceptions(new address[](33));
+        vm.stopPrank();
+        assertEq(democracy.quorumExceptions(), _one(tokenController));
+    }
+
+    function testStrictAbsoluteThresholdOnBothTracks() public {
+        _threshold(IProposal.QuorumType.Absolute, 50);
+    }
+
+    function testStrictQualifiedThresholdOnBothTracks() public {
+        _threshold(IProposal.QuorumType.Qualified, 60);
+    }
+
+    function _threshold(IProposal.QuorumType quorum, uint256 boundary) private {
+        _mint(tokenController, 900);
+        democracy = _standalone(token, 0, quorum, _one(tokenController));
+        vm.prank(voter);
+        token.transfer(delegate, 100 - boundary);
+        for (uint256 i; i < 2; ++i) {
+            (Proposal approval, Proposal veto) = _propose(0, voter, "");
+            vm.roll(approval.blockStart());
+            _vote(approval, voter, YES);
+            _vote(approval, tokenController, YES);
+            vm.roll(veto.blockStart());
+            _vote(veto, voter, YES);
+            _vote(veto, tokenController, YES);
+            _tabulation(veto);
+            for (uint256 side; side < 2; ++side) {
+                Proposal track = side == 0 ? approval : veto;
+                track.tabulateDirect(voter);
+                track.tabulateDirect(tokenController);
+                assertEq(track.quorumSupply(), 100);
+                assertEq(track.results(uint8(YES)), boundary + i);
+            }
+            vm.roll(veto.tabulationBlockEnd() + 1);
+            approval.finalize();
+            veto.finalize();
+            assertEq(approval.isApproved(), i == 1);
+            assertEq(veto.isApproved(), i == 1);
+            vm.prank(delegate);
+            token.transfer(voter, 1);
+        }
+    }
+
+    function testBalancesUseEachCloseAndIgnoreLaterTransfers() public {
+        _mint(delegate, 900);
+        democracy = _standalone(token, 0, IProposal.QuorumType.Absolute, _one(delegate));
+        (Proposal approval, Proposal veto) = _propose(0, voter, "");
+        vm.roll(approval.voteBlockEnd());
+        _vote(approval, voter, YES);
+        _vote(veto, voter, YES);
+        vm.prank(delegate);
+        token.transfer(voter, 10);
+        vm.roll(veto.voteBlockEnd());
+        vm.prank(delegate);
+        token.transfer(defaultVoter, 110);
+        _tabulation(veto);
+        vm.prank(delegate);
+        token.transfer(voter, 780);
+        approval.tabulateDirect(voter);
+        veto.tabulateDirect(voter);
+        assertEq(approval.quorumSupply(), 110);
+        assertEq(veto.quorumSupply(), 220);
+        _finalize(approval);
+        _finalize(veto);
+        assertTrue(approval.isApproved());
+        assertFalse(veto.isApproved());
+    }
+
+    function testIgnoredOwnersCannotSupplySignedOrDelegatedWeightButCanRepresentOthers() public {
+        address signer = vm.addr(1);
+        _mint(signer, 500);
+        _mint(delegate, 400);
+        address[] memory owners = new address[](2);
+        owners[0] = signer;
+        owners[1] = delegate;
+        democracy = _standalone(token, 0, SIMPLE, owners);
+        (Proposal p,) = _propose(0, voter, "");
+        vm.roll(p.blockStart());
+        IDelegation graph = p.delegation();
+        vm.prank(delegate);
+        graph.delegate(signer);
+        vm.prank(voter);
+        graph.delegate(signer);
+        bytes32 digest = p.getVoteHash(YES);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(1, digest);
+        bytes memory sig = abi.encodePacked(r, s, v);
+        p.voteSigned(keccak256(abi.encodePacked(bytes1(0), digest, signer, sig)));
+        _tabulation(p);
+        p.tabulateSigned(YES, 0, new bytes32[](0), sig);
+        p.precomputeDelegation(delegate, false);
+        p.tabulateDelegated(delegate, true);
+        assertEq(p.results(uint8(YES)), 0);
+        p.tabulateDelegated(voter, false);
+        assertEq(p.results(uint8(YES)), 100);
+        assertEq(p.tabulated(voter), signer);
+    }
+}
+
+contract QuorumExceptionPackedTest is OptimisticFixture {
+    function _withReserve(bool enrolled) private returns (OptimisticProposal track) {
+        _mint(delegate, 900);
+        proposalFactory = _factory(address(0), enrolled);
+        democracy = _standalone(token, 0, IProposal.QuorumType.Absolute, _one(delegate));
+        (Proposal approval,) = _propose(0, voter, "");
+        track = OptimisticProposal(payable(address(approval)));
+        vm.roll(track.blockStart());
+        _vote(track, delegate, NO);
+        _vote(track, voter, YES);
+    }
+
+    function testWholeSupplyRejectsRawAssertionsAndReceiptsAndAcceptsAdjustedTotals() public {
+        OptimisticProposal track = _withReserve(false);
+        _close(track);
+        assertEq(track.tallySource(), address(track));
+        assertEq(track.balanceOfAt(delegate, track.voteBlockEnd()), 0);
+        assertEq(track.totalSupplyAt(track.voteBlockEnd()), 100);
+        vm.prank(claimant);
+        vm.expectRevert(PackedProposal.TallyNotReady.selector);
+        track.assertTally{value: CLAIM}([uint256(100), 900, 0, 0, 1000], "ipfs://tally", claimantReviewer);
+        vm.expectRevert(PackedProposal.TallyNotReady.selector);
+        track.submitTallyProof("receipt", 100, 900, 0, 0, 1000);
+        _claim(track, [uint256(100), 0, 0, 0, 100]);
+        _finalize(track);
+        _assertPhase(track, OptimisticProposal.Phase.Accepted);
+        assertTrue(track.isApproved());
+    }
+
+    function testEnrolledReceiptCannotUseRawTokenJournalEvenWithBalancedTotals() public {
+        OptimisticProposal track = _withReserve(true);
+        track.enroll(_one(delegate));
+        track.enroll(_one(voter));
+        _close(track);
+        uint256[5] memory totals = [uint256(100), 0, 0, 0, 100];
+        verifier.allow(
+            sha256(
+                abi.encode(
+                    block.chainid,
+                    track,
+                    track.dataHash(),
+                    token,
+                    track.delegation(),
+                    track.voteBlockEnd(),
+                    track.snapshotHash(),
+                    track.inboxDigest(),
+                    track.inboxCount(),
+                    uint256(track.quorum()),
+                    totals
+                )
+            )
+        );
+        vm.expectRevert("Invalid receipt");
+        track.submitTallyProof("receipt", 100, 0, 0, 0, 100);
+        _prove(track, totals);
+        _finalize(track);
+        assertTrue(track.isApproved());
+    }
+}

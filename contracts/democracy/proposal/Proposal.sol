@@ -10,10 +10,11 @@ import {IDelegation} from "../delegation/IDelegation.sol";
 import {DelegationReader} from "../delegation/DelegationReader.sol";
 import {IProposal} from "./IProposal.sol";
 import {WeightRequirements} from "../WeightRequirements.sol";
+import {QuorumExceptions, QuorumPolicy} from "../QuorumExceptions.sol";
 
 /// @notice One approval or veto ballot, initialized as its fixed-target clone is constructed.
 /// @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
-contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled, MessageSigned {
+contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled, MessageSigned, QuorumPolicy {
     bytes32 private constant DOMAIN_TYPEHASH =
         keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
     bytes32 private constant NAME_HASH = keccak256("Topic Democracy");
@@ -74,7 +75,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         uint256 votingDelay,
         QuorumType quorumType,
         address payable ballotController
-    ) external onlyDuringConstruction {
+    ) public onlyDuringConstruction {
         _validateSource(snapshotToken, quorumType);
         token = snapshotToken;
         quorum = quorumType;
@@ -86,6 +87,26 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         signedRevealBlockEnd = voteBlockEnd + (tabulationDelay == 0 ? 1 : tabulationDelay);
         tabulationBlockEnd = signedRevealBlockEnd;
         controller = ballotController;
+    }
+
+    function initializeWithExceptions(
+        MiniMeToken snapshotToken,
+        IDelegation votingDelegation,
+        bytes32 actionHash,
+        uint256 tabulationDelay,
+        uint256 startBlock,
+        uint256 votingDelay,
+        QuorumType quorumType,
+        address payable ballotController,
+        QuorumExceptions policy
+    ) external {
+        initialize(
+            snapshotToken, votingDelegation, actionHash, tabulationDelay, startBlock, votingDelay, quorumType, ballotController
+        );
+        if (address(policy) != address(0)) {
+            require(address(policy).codehash == quorumPolicyCodeHash, "Invalid quorum policy");
+        }
+        exceptions = policy;
     }
 
     function _validateSource(MiniMeToken source, QuorumType policy) internal view virtual {
@@ -209,15 +230,21 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         precomputeDelegateOf(_start, voteBlockEnd, _revalidate);
     }
 
-    /**
-     * TODO:
-     * cannot have votes claimed for votes: accumulators(hold more than 1%) and burned SNT (held by TokenController address).
-     * when informed to contract, these accounts reduces totalSupply used for Qualified and Absolute quorums.
-     * if someone rich wants to use their influence, they will have to devide their balance in multiple addresses and delegate them to one address
-     * the objective is to make one rule for all on how to remove "out of circulation" in addresses like "Dev Reserve"
-     * this enhances the democracy, otherwise this locked accounts will end up influence of defaultDelegate
-     * function invalidate(address _accumulator) external;
-     */
+    /// @notice Exclude the owner's balance even when delegated. The owner can still represent other holders.
+    function votingWeight(address holder) public view returns (uint256) {
+        if (address(exceptions) != address(0) && exceptions.contains(holder)) return 0;
+        return token.balanceOfAt(holder, voteBlockEnd);
+    }
+
+    /// @notice Supply and every deduction use this track's own closing block.
+    function quorumSupply() public view returns (uint256 supply) {
+        supply = token.totalSupplyAt(voteBlockEnd);
+        if (address(exceptions) == address(0)) return supply;
+        address[] memory accounts = exceptions.accounts();
+        for (uint256 i; i < accounts.length; ++i) {
+            supply -= token.balanceOfAt(accounts[i], voteBlockEnd);
+        }
+    }
 
     /**
      * @notice finalizes and set result
@@ -302,7 +329,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
             uint256 rejects = results[uint8(Vote.Reject)];
             approved = approvals > rejects;
         } else if (_needsQuorumSupply(approvals)) {
-            uint256 totalTokens = token.totalSupplyAt(voteBlockEnd);
+            uint256 totalTokens = quorumSupply();
             if (quorum == QuorumType.Absolute) {
                 approved = approvals > (totalTokens / 2);
             } else if (quorum == QuorumType.Qualified) {
@@ -314,7 +341,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
 
     function setTabulation(address _source, address _claimer, Vote _vote) internal {
         require(_vote != Vote.Null, "Cannot be Vote.Null");
-        uint256 voterBalance = token.balanceOfAt(_source, voteBlockEnd);
+        uint256 voterBalance = votingWeight(_source);
         if (voterBalance == 0) {
             return;
         }
