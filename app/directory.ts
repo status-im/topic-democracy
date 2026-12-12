@@ -1,4 +1,4 @@
-import { decodeFunctionData, encodePacked, keccak256, parseAbi, parseAbiItem, zeroAddress, zeroHash } from 'viem';
+import { decodeFunctionData, encodePacked, getAddress, keccak256, parseAbi, parseAbiItem, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex, PublicClient } from 'viem';
 import { factory, track } from './actions-ui/contracts.ts';
 import { createManifestStore } from '../storage/manifest.ts';
@@ -95,8 +95,10 @@ export class GovernanceIndex {
       logs.push(...await logsFrom(client, democracies.slice(i, i + 32).map(d => d.address), from, head));
     }
     for (const log of logs) {
-      if (log.eventName === 'TopicCreated') keys.push({ democracy: log.address, id: log.args.topic, digest: log.args.manifestHash });
-      if (log.eventName === 'ProposalCreated') proposals.push({ democracy: log.address, topic: log.args.topic, approval: log.args.approval, veto: log.args.veto, digest: log.args.manifestHash, title: 'Proposal ' + shorten(log.args.approval), verified: false });
+      // Match the checksummed addresses decoded from DemocracySpawned, even for lowercase RPC logs.
+      const democracy = getAddress(log.address);
+      if (log.eventName === 'TopicCreated') keys.push({ democracy, id: log.args.topic, digest: log.args.manifestHash });
+      if (log.eventName === 'ProposalCreated') proposals.push({ democracy, topic: log.args.topic, approval: log.args.approval, veto: log.args.veto, digest: log.args.manifestHash, title: 'Proposal ' + shorten(log.args.approval), verified: false });
       if (log.eventName === 'ProposalSettled') {
         const item = proposals.find(p => same(p.democracy, log.address) && same(p.approval, log.args.approval));
         if (item) item.settled = log.args.outcome;

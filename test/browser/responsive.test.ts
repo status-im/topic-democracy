@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
 import { expect, type Page } from '@playwright/test'
-import { encodeFunctionData, parseAbi, zeroHash } from 'viem'
+import { encodeFunctionData, parseAbi, toFunctionSelector, zeroHash } from 'viem'
 import { createManifestStore } from '../../storage/manifest.ts'
 import { dashboardFixture } from './fixture.ts'
 
@@ -39,11 +39,28 @@ test('Portuguese navigation, read-only search and connected voting at desktop an
   }
   await client.mine({ blocks: Number(start - await client.getBlockNumber()) })
   const reader = await browser.newPage({ locale: 'pt-BR', viewport: { width: 390, height: 844 } })
+  // Recover incomplete schedules even when the local chain has stopped mining.
+  let interruptDates = true
+  const startSelector = toFunctionSelector('blockStart()')
+  await reader.route(deployment.rpcUrl + '*', async route => {
+    if (interruptDates && route.request().method() === 'POST') {
+      const { method, params, id } = route.request().postDataJSON()
+      if (method === 'eth_call' && params[0].data === startSelector) {
+        await route.fulfill({ json: { jsonrpc: '2.0', id, result: '0x' } })
+        return
+      }
+    }
+    await route.continue()
+  })
   await reader.route('**/networks.json', route => route.fulfill({ status: 503, body: '' }), { times: 1 })
   await reader.goto(url)
   await expect(reader.getByRole('heading', { name: 'Falha de conexão com a rede' })).toBeVisible(wait)
   await reader.getByRole('button', { name: 'Tentar novamente' }).click()
   await expect(reader.getByText(title, { exact: true })).toBeVisible(wait)
+  await expect(reader.getByText('Aberta', { exact: true })).toHaveCount(3, wait)
+  interruptDates = false
+  await expect(reader.getByText('Agendada', { exact: true })).toHaveCount(2, wait)
+  assert.equal(await client.getBlockNumber(), start)
   await reader.getByRole('button', { name: 'Conectar carteira' }).first().click()
   await expect(reader.getByRole('dialog')).toContainText('Nenhuma carteira detectada')
   await reader.keyboard.press('Escape')
@@ -70,7 +87,16 @@ test('Portuguese navigation, read-only search and connected voting at desktop an
   await menu.click()
   await page.getByRole('dialog').getByRole('link', { name: 'Propostas' }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
+  const quick = page.getByRole('navigation', { name: 'Acesso rápido' })
+  await quick.getByRole('link', { name: 'Tópicos' }).click()
+  await page.getByRole('button', { name: 'Com propostas abertas' }).click()
+  await expect(page.getByText('Tópico raiz', { exact: true })).toBeVisible()
+  await quick.getByRole('link', { name: 'Propostas' }).click()
   const search = page.getByRole('searchbox')
+  for (const term of ['democracia raiz', 'topico raiz']) {
+    await search.fill(term)
+    await expect(page.locator('.proposal-list a')).toHaveCount(3)
+  }
   await search.fill('educacao')
   await expect(page.getByText('Apoiar a educação digital')).toBeVisible(wait)
   await expect(page.getByText(title)).toHaveCount(0)

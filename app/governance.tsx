@@ -50,6 +50,7 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
   useEffect(() => {
     let live = true, busy = false, queued = false;
     let lastHash = '';
+    let retryScheduleAt = Infinity;
     const metadata = new DirectoryMetadata(index, data => { if (live) setDirectory(data); });
     const sync = async (force = false) => {
       if (busy) { queued ||= force; return; }
@@ -57,9 +58,15 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
       try {
         if (await client.getChainId() !== config.chainId) throw new Error('The RPC serves a different chain than the deployment manifest.');
         const hash = (await client.getBlock({ blockTag: 'latest' })).hash;
-        if (hash === lastHash) { if (live) { setError(''); metadata.retry(force); } return; }
+        if (hash === lastHash && (retryScheduleAt === Infinity || (!force && Date.now() < retryScheduleAt))) {
+          if (live) { setError(''); metadata.retry(force); }
+          return;
+        }
         const snapshot = await index.scan();
         if (!live) return;
+        // Retry a partial read on a stationary chain, then back off if the RPC stays unavailable.
+        retryScheduleAt = snapshot.directory.proposals.some(p => p.settled === undefined && !p.schedule)
+          ? Date.now() + (lastHash === snapshot.hash ? 30_000 : 0) : Infinity;
         lastHash = snapshot.hash; setBlock(snapshot.head); setBlockHash(snapshot.hash); setError('');
         metadata.update(snapshot.directory, snapshot.continued);
       } catch (e) { if (live) setError(errorMessage(e)); }
