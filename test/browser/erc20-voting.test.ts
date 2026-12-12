@@ -139,13 +139,16 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
   await page.getByLabel('Import ballot files').setInputFiles({ name: 'vote.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });
   await press('Publish ballots to inbox');
   await expect(page.getByRole('status').filter({ hasText: /inbox batch 0/ })).toBeVisible(wait);
+  const publishedAt = await client.getBlockNumber();
+  const receipt = page.getByRole('status').filter({ hasText: 'batch 0, record 0, at block ' + publishedAt + '.' });
+  await client.mine({ blocks: 2 });
   await press('Check ballot inclusion');
-  await expect(page.getByRole('status').filter({ hasText: /batch 0, record 0/ })).toBeVisible(wait);
+  await expect(receipt).toBeVisible(wait);
   await press('Clear batch');
   await page.getByLabel('Import ballot files').setInputFiles({ name: 'original-vote.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });
   await expect(page.getByLabel('Inbox batch position (optional)')).toHaveValue('', wait);
   await press('Check ballot inclusion');
-  await expect(page.getByRole('status').filter({ hasText: /batch 0, record 0/ })).toBeVisible(wait);
+  await expect(receipt).toBeVisible(wait);
   const close = await client.readContract({ address: proposal, abi, functionName: 'voteBlockEnd' });
   await advance(close);
   const transfer = await client.writeContract({ address: token, abi, functionName: 'transfer', args: [relayer, 95n], account: holder });
