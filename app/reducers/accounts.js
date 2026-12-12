@@ -1,54 +1,50 @@
-import { createTypes, actionCreator } from 'redux-action-creator'
-import { createSelector } from 'reselect'
+export const types = {
+  RECEIVE_ACCOUNTS: 'ACCOUNTS/RECEIVE_ACCOUNTS',
+  ACCOUNTS_FAILED: 'ACCOUNTS/ACCOUNTS_FAILED',
+  UPDATE_DEFAULT_ACCOUNT: 'ACCOUNTS/UPDATE_DEFAULT_ACCOUNT',
+  ADD_TO_ERC20_TOKEN_BALANCE: 'ACCOUNTS/ADD_TO_ERC20_TOKEN_BALANCE',
+}
 
-export const types = createTypes([
-  'RECEIVE_ACCOUNTS',
-  'UPDATE_DEFAULT_ACCOUNT',
-  'ADD_TO_ERC20_TOKEN_BALANCE'
-], 'ACCOUNTS')
 export const actions = {
-  receiveAccounts: actionCreator(types.RECEIVE_ACCOUNTS, 'defaultAccount','accounts'),
-  updateDefaultAccount: actionCreator(types.UPDATE_DEFAULT_ACCOUNT, 'defaultAccount'),
-  addToErc20TokenBalance: actionCreator(types.ADD_TO_ERC20_TOKEN_BALANCE, 'amount')
+  receiveAccounts: (defaultAccount, accounts) => ({
+    type: types.RECEIVE_ACCOUNTS, payload: { defaultAccount, accounts },
+  }),
+  accountsFailed: error => ({ type: types.ACCOUNTS_FAILED, payload: { error } }),
+  updateDefaultAccount: defaultAccount => ({
+    type: types.UPDATE_DEFAULT_ACCOUNT, payload: { defaultAccount },
+  }),
+  addToErc20TokenBalance: amount => ({
+    type: types.ADD_TO_ERC20_TOKEN_BALANCE, payload: { amount },
+  }),
 }
 
-export default function(state = { loading: true, accounts: [] }, action) {
+export default function accounts(state = { loading: true, accounts: [] }, action) {
   switch (action.type) {
-  case types.RECEIVE_ACCOUNTS: {
-    const { defaultAccount, accounts } = action.payload
-    return {
-      ...state,
-      loading: false,
-      defaultAccount,
-      accounts
+    case types.RECEIVE_ACCOUNTS:
+      return { ...state, ...action.payload, loading: false, error: null }
+    case types.ACCOUNTS_FAILED:
+      return { ...state, loading: false, error: action.payload.error }
+    case types.UPDATE_DEFAULT_ACCOUNT:
+      return { ...state, defaultAccount: action.payload.defaultAccount }
+    case types.ADD_TO_ERC20_TOKEN_BALANCE: {
+      const current = getCurrentAccount({ accounts: state })
+      if (!current) return state
+      const balance = BigInt(current.ERC20TokenBalance) + BigInt(action.payload.amount)
+      return {
+        ...state,
+        accounts: state.accounts.map(account =>
+          account === current ? { ...account, ERC20TokenBalance: balance.toString() } : account
+        ),
+      }
     }
-  }
-  case types.UPDATE_DEFAULT_ACCOUNT: {
-    const { defaultAccount } = action.payload
-    return { ...state, defaultAccount }
-  }
-  case types.ADD_TO_ERC20_TOKEN_BALANCE: {
-    const currentAccount = { ...getCurrentAccount({accounts: state}) }
-    currentAccount.ERC20TokenBalance = Number(currentAccount.ERC20TokenBalance) + Number(action.payload.amount)
-    const accounts = [ ...state.accounts ]
-    const idx = accounts.findIndex(a => a.address === currentAccount.address)
-    accounts[idx] = currentAccount
-    return {
-      ...state,
-      accounts
-    }
-  }
-  default:
-    return state;
+    default:
+      return state
   }
 }
 
-export const getAccountState = state => state.acounts;
-export const getAccounts = state => state.accounts.accounts;
-export const getDefaultAccount = state => state.accounts.defaultAccount;
-export const accountsIsLoading = state => state.accounts.loading;
-export const getCurrentAccount = createSelector(
-  getDefaultAccount,
-  getAccounts,
-  (defaultAccount, accounts) => accounts.find(a => a.address === defaultAccount)
-)
+export const getAccountState = state => state.accounts
+export const getAccounts = state => getAccountState(state).accounts
+export const getDefaultAccount = state => getAccountState(state).defaultAccount
+export const accountsIsLoading = state => getAccountState(state).loading
+export const getCurrentAccount = state =>
+  getAccounts(state).find(account => account.address === getDefaultAccount(state))

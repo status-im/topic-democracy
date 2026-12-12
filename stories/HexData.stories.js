@@ -5,6 +5,7 @@ import { action, decorate } from '@storybook/addon-actions';
 import { withKnobs, text, boolean, number } from '@storybook/addon-knobs/react'
 
 import HexData from '../app/components/HexData';
+import { hexToBytes } from 'viem';
 
 const getProps = () => {
     return {
@@ -12,7 +13,7 @@ const getProps = () => {
         onChange    : action('onChange'),
         disabled    : boolean('disabled', false),
         control     : boolean('control', true),
-        buffer       : Buffer.from(text('Data', "00112233445566778899AABBCCDDEEFF"), "hex"),
+        buffer       : hexToBytes("0x" + text('Data', "00112233445566778899AABBCCDDEEFF")),
         rowLength   : number("Row Length", 32),
         setLength   : number("Set Length", 4)
     }
@@ -26,7 +27,7 @@ storiesOf('HexData', module)
       constructor(props){
         super(props);
         this.state = {
-            buffer : this.props.buffer || Buffer.from("")
+            buffer : this.props.buffer || new Uint8Array()
         }
       }
       onChange = value => {

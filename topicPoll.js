@@ -1,54 +1,51 @@
-const web3 = require('web3');
-const StatusJSApp = require('status-js-api');
-
+import { encodePacked, keccak256, stringToHex } from 'viem'
 
 /**
- * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)  
+ * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
+ * Supply a connected chat client with joinChat(topic) and sendGroupMessage(topic, text).
+ * create(topic, data) accepts JSON poll data such as { question, options } and returns
+ * the poll ID for vote(topic, pollId, answer). The answer must also be JSON data.
  */
-const modes = ["free answer", "multi option", "single option"]
-export default class TopicPoll extends StatusJSApp {
-    joined = [];
+export default class TopicPoll {
+  constructor(client) {
+    this.client = client
+    this.topics = new Map()
+  }
 
-    constructor(statusdUrl, privKey){
-        this.topics = {};
-        this.connect(statusdUrl, privKey); 
-    }
+  async create(topic, data) {
+    const timestamp = Date.now()
+    const pollId = this.getPollId(timestamp, this.getDataHash(data))
+    await this.topicSend(topic, JSON.stringify({ pollId, timestamp, data }))
+    return pollId
+  }
 
-    async create(topic, data) {
-        await this.checkTopic(topic);
-        const data = {
-            pollId,
-            vote
-        }
-        this.topicSend(topic, JSON.stringify(data));
-    }
-    
+  async vote(topic, pollId, vote) {
+    await this.topicSend(topic, JSON.stringify({ pollId, vote }))
+  }
 
-    async vote(topic, pollId, vote) {
-        await this.checkTopic(topic);
-        const data = {
-            pollId,
-            vote
-        }
-        this.topicSend(topic, JSON.stringify(data));
-    }
+  getDataHash(pollData) {
+    return keccak256(stringToHex(JSON.stringify(pollData)))
+  }
 
-    getDataHash(pollData) {
-        web3.utils.soliditySha3(...pollData)
-    }
-    getPollId(timestamp, dataHash) {
-        web3.utils.soliditySha3(timestamp, dataHash)
-    }
-    async checkTopic(topic) {
-        if(!this.topics[topic]) {
-            await this.joinChat(topic);
-            topics[topic]=true;
-        }
-    }
+  getPollId(timestamp, dataHash) {
+    return keccak256(encodePacked(['uint256', 'bytes32'], [BigInt(timestamp), dataHash]))
+  }
 
-    async topicSend(topic, text) {
-        await this.sendGroupMessage(topic, text);
+  async checkTopic(topic) {
+    if (this.topics.has(topic)) return this.topics.get(topic)
+    // Concurrent sends share the join. A failed join can be retried.
+    const join = this.client.joinChat(topic)
+    this.topics.set(topic, join)
+    try {
+      await join
+    } catch (error) {
+      this.topics.delete(topic)
+      throw error
     }
+  }
 
-
-};
+  async topicSend(topic, text) {
+    await this.checkTopic(topic)
+    await this.client.sendGroupMessage(topic, text)
+  }
+}
