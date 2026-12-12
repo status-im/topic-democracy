@@ -1,17 +1,15 @@
 import { useState } from 'react';
 import { decodeFunctionData, type Address, type Hex } from 'viem';
-import { same, uniqueAccounts } from '../model.ts';
+import { MAX_QUORUM_EXCEPTIONS, same, uniqueAccounts } from '../model.ts';
 import { address, field } from './common.tsx';
 import { governance } from './contracts.ts';
-
-const maxExceptions = 32; // QuorumExceptions.MAX_ACCOUNTS
 
 export function readQuorumExceptions(form: FormData) {
   const entries = field(form, 'quorumExceptions');
   if (!entries) return [];
   const accounts = entries.split(/[\s,]+/).map(entry => address(entry, 'quorum exception'));
   const unique = uniqueAccounts(accounts);
-  if (unique.length > maxExceptions) throw Error(`Enter at most ${maxExceptions} distinct quorum exception addresses.`);
+  if (unique.length > MAX_QUORUM_EXCEPTIONS) throw Error(`Enter at most ${MAX_QUORUM_EXCEPTIONS} distinct quorum exception addresses.`);
   return unique;
 }
 
@@ -26,7 +24,7 @@ export function ExceptionField({ current }: { current?: readonly Address[] }) {
     <label>Excluded accounts<textarea name="quorumExceptions" rows={3} spellCheck={false}
       value={draft ?? live} onChange={e => setDraft(e.target.value === live ? undefined : e.target.value)}
       placeholder="One address per line" /></label>
-    <small>Enter up to {maxExceptions} distinct nonzero addresses, separated by commas or whitespace. Duplicates count once.</small>
+    <small>Enter up to {MAX_QUORUM_EXCEPTIONS} distinct nonzero addresses, separated by commas or whitespace. Duplicates count once.</small>
   </fieldset>;
 }
 

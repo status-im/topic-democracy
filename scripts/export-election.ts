@@ -2,6 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { createPublicClient, encodeAbiParameters, getAddress, http, keccak256, parseAbi, parseAbiItem, parseAbiParameters, sha256, zeroAddress } from 'viem';
 import type { Address, PublicClient } from 'viem';
 import { legacyTrackFallback } from '../utils/legacyTrack.ts';
+import { MAX_QUORUM_EXCEPTIONS } from '../app/model.ts';
 import { allocateWeight, key, replayInbox, tallyKeys, type Election, type InboxEntry } from '../utils/referenceTally.ts';
 
 const rules = parseAbi([
@@ -92,7 +93,7 @@ async function closingSupply(client: PublicClient, track: Address, assetSource: 
   // The track's cache is populated only after close. Reproduce its deductions with one
   // historical call per owner so deep MiniMe ancestry cannot exhaust a single call's gas.
   const owners = await client.readContract({ ...source, address: track, functionName: 'quorumExceptions' });
-  if (!owners.length || owners.length > 32 || owners.includes(zeroAddress) || new Set(owners.map(key)).size !== owners.length) {
+  if (!owners.length || owners.length > MAX_QUORUM_EXCEPTIONS || owners.includes(zeroAddress) || new Set(owners.map(key)).size !== owners.length) {
     throw Error('Invalid quorum exceptions on filtered track');
   }
   const balances = await Promise.all(owners.map(owner =>

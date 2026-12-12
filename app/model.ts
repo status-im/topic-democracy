@@ -1,6 +1,8 @@
 import { getAddress, type Address, type Hex } from 'viem';
 import type { Manifest } from '../storage/manifest.ts';
 
+export const MAX_QUORUM_EXCEPTIONS = 32;
+
 export interface RecordMetadata {
   digest: Hex;
   title: string;
