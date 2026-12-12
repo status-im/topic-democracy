@@ -20,6 +20,8 @@ export const governance = parseAbi([
   'function isTopicAllowed(bytes32,address,bytes) view returns (bool)',
   'function newProposalWithManifest(bytes32 topic,address destination,bytes data,uint256 blockStart,bytes32 manifestHash)',
   'function newProposalWithBond(bytes32 topic,address destination,bytes data,uint256 blockStart,bytes32 manifestHash,address expectedBondAsset)',
+  'function MAX_PARAMETER_CHOICES() view returns (uint256)',
+  'function newParameterProposal(bytes32 topic,address destination,bytes4 selector,bytes32[] values,uint256 blockStart,bytes32 manifestHash,address expectedBondAsset) returns (address approval)',
   'function addTopicWithManifest(bytes32 topic,address factory,bytes32 parent,uint256 stake,uint8 quorum,uint256[3] periods,address[] dests,bytes4[] sigs,bytes32 manifestHash)',
   'function changeTopicAllowance(bytes32 topic,address[] dests,bytes4[] sigs,bool[] allowed)',
   'function executeProposal(address approval) returns (bool,bytes)',

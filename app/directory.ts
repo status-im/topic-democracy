@@ -1,4 +1,4 @@
-import { decodeFunctionData, encodePacked, keccak256, parseAbi, parseAbiItem, zeroAddress, zeroHash } from 'viem';
+import { decodeFunctionData, encodeAbiParameters, encodePacked, keccak256, parseAbi, parseAbiItem, parseAbiParameters, stringToHex, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex, PublicClient } from 'viem';
 import { factory } from './actions-ui/contracts.ts';
 import { createManifestStore } from '../storage/manifest.ts';
@@ -11,6 +11,8 @@ const spawn = parseAbiItem('event DemocracySpawned(address indexed democracy,add
 const entries = parseAbi([
   'event TopicCreated(bytes32 indexed topic,bytes32 indexed parent,bytes32 manifestHash)',
   'event ProposalCreated(address indexed approval,address indexed veto,bytes32 indexed topic,bytes32 manifestHash)',
+  'event ParameterChoices(address indexed approval,address destination,bytes4 selector,bytes32[] values,address[] tracks)',
+  'event ParameterSelected(address indexed approval,bytes32 value)',
   'event ProposalSettled(address indexed approval,uint8 outcome)',
 ]);
 const views = parseAbi([
@@ -19,6 +21,32 @@ const views = parseAbi([
   'function dataHash() view returns (bytes32)',
 ]);
 type Store = ReturnType<typeof createManifestStore>;
+const parameterDomain = keccak256(stringToHex('TopicDemocracy.ParameterProposal.v1'));
+
+// Match DemocracyCore._createTracks. A fixed call cannot stand in for a list with the same selector.
+function actionCommitments(item: ProposalItem, action: NonNullable<Manifest['action']>): [Address, Hex][] {
+  const { topic, destination, data, values } = action;
+  const { parameter, approval, veto } = item;
+  if (item.action && (!same(destination, item.action.destination) || !same(data, item.action.data))) {
+    throw Error('Manifest action differs from the on-chain action.');
+  }
+  if (!values && !parameter) {
+    const hash = keccak256(encodePacked(['bytes32','address','bytes'], [topic, destination, data]));
+    return [[approval, hash], [veto, hash]];
+  }
+  if (!parameter || !values || values.length !== parameter.tracks.length || values.length !== parameter.values.length ||
+      values.some((value, i) => !same(value, parameter.values[i]))) {
+    throw Error('Manifest parameter choices differ from the on-chain choices.');
+  }
+  const hash = keccak256(encodeAbiParameters(parseAbiParameters('bytes32, bytes32, address, bytes4, bytes32[]'),
+    [parameterDomain, topic, destination, data, values]));
+  const expected: [Address, Hex][] = [[approval, hash], [veto, hash]];
+  for (const [i, track] of parameter.tracks.entries()) {
+    expected.push([track, keccak256(encodeAbiParameters(parseAbiParameters('bytes32, bytes32'), [hash, values[i]]))]);
+  }
+  return expected;
+}
+
 async function chunks<T>(start: bigint, head: bigint, read: (from: bigint, to: bigint) => Promise<T[]>): Promise<T[]> {
   const logs: T[] = [];
   let size = 1024n;
@@ -105,11 +133,26 @@ export class GovernanceIndex {
       logs.push(...await logsFrom(client, democracies.slice(i, i + 32).map(d => d.address), from, head));
     }
     for (const log of logs) {
-      if (log.eventName === 'TopicCreated') keys.push({ democracy: log.address, id: log.args.topic, digest: log.args.manifestHash });
-      if (log.eventName === 'ProposalCreated') proposals.push({ democracy: log.address, topic: log.args.topic, approval: log.args.approval, veto: log.args.veto, digest: log.args.manifestHash, title: 'Proposal ' + shorten(log.args.approval), verified: false });
-      if (log.eventName === 'ProposalSettled') {
-        const item = proposals.find(p => same(p.democracy, log.address) && same(p.approval, log.args.approval));
-        if (item) item.settled = log.args.outcome;
+      if (log.eventName === 'TopicCreated') {
+        keys.push({ democracy: log.address, id: log.args.topic, digest: log.args.manifestHash });
+        continue;
+      }
+      const { approval } = log.args;
+      if (log.eventName === 'ProposalCreated') {
+        const { topic, veto, manifestHash: digest } = log.args;
+        proposals.push({ democracy: log.address, topic, approval, veto, digest, title: 'Proposal ' + shorten(approval), verified: false });
+        continue;
+      }
+      const item = proposals.find(p => same(p.democracy, log.address) && same(p.approval, approval));
+      if (!item) continue;
+      if (log.eventName === 'ParameterChoices') {
+        const { destination, selector, values, tracks } = log.args;
+        item.action = { destination, data: selector };
+        item.parameter = { values, tracks };
+      } else if (log.eventName === 'ParameterSelected' && item.parameter) {
+        item.parameter = { ...item.parameter, selected: log.args.value };
+      } else if (log.eventName === 'ProposalSettled') {
+        item.settled = log.args.outcome;
       }
     }
     const topics: TopicItem[] = await batched(keys, async key => {
@@ -155,9 +198,11 @@ export class GovernanceIndex {
           checkContext(context.topic, item.topic, 'topic');
           const a = manifest.action;
           if (!a || !same(a.topic, item.topic)) throw new Error('Manifest action references a different topic.');
-          const hash = keccak256(encodePacked(['bytes32','address','bytes'], [a.topic, a.destination, a.data]));
-          const hashes = await Promise.all([item.approval, item.veto].map(address => this.client.readContract({ address, abi: views, functionName: 'dataHash' })));
-          if (hashes.some(h => h !== hash) || (item.action && (!same(a.destination, item.action.destination) || !same(a.data, item.action.data)))) throw new Error('Manifest action differs from the on-chain action.');
+          const expected = actionCommitments(item, a);
+          await Promise.all(expected.map(async ([address, hash]) => {
+            const actual = await this.client.readContract({ address, abi: views, functionName: 'dataHash' });
+            if (actual !== hash) throw Error('Manifest action differs from the on-chain action.');
+          }));
           return { ...item, title: manifest.title, manifest, action: a, verified: true };
         }
         return { ...item, title: manifest.title, manifest };

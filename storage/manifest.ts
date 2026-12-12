@@ -11,10 +11,11 @@ export interface Manifest {
   title: string
   description: string
   context?: Record<string, JsonValue>
-  action?: { topic: Hex; destination: Hex; data: Hex }
+  action?: { topic: Hex; destination: Hex; data: Hex; values?: Hex[] }
 }
 
 export const MAX_MANIFEST_BYTES = 64 * 1024
+export const MAX_PARAMETER_CHOICES = 8
 const sha256Code = 0x12
 const bytes32 = /^0x[0-9a-fA-F]{64}$/
 const encoder = new TextEncoder()
@@ -58,6 +59,13 @@ function validate(value: unknown): asserts value is Manifest {
         typeof a.destination !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(a.destination) ||
         typeof a.data !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(a.data))
       throw new Error('The proposal requires its exact topic, destination and calldata.')
+    if (a.values !== undefined) {
+      if (a.data.length !== 10 || !Array.isArray(a.values) || a.values.length < 2 ||
+          a.values.length > MAX_PARAMETER_CHOICES ||
+          !a.values.every(v => typeof v === 'string' && bytes32.test(v)) ||
+          new Set(a.values.map(v => v.toLowerCase())).size !== a.values.length)
+        throw new Error('A parameter proposal requires a selector and 2 to 8 distinct 32-byte values.')
+    }
   } else if (value.action !== undefined) throw new Error('Only proposals can declare executable actions.')
   const fields = ['version','kind','chainId','title','description','context','action']
   if (Object.keys(value).some(key => !fields.includes(key))) throw new Error('Unrecognized manifest field.')

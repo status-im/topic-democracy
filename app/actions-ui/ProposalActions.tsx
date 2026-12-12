@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
-import type { Address } from 'viem';
+import { Fragment, useEffect, useState } from 'react';
+import type { Address, Hex } from 'viem';
 import { useGovernance } from '../governance.tsx';
+import { shorten } from '../model.ts';
 import type { DemocracyItem, ProposalItem } from '../model.ts';
 import { address, useAction, WalletPrompt } from './common.tsx';
 import { governance, track, unsupportedRead } from './contracts.ts';
@@ -13,11 +14,45 @@ import { ViewWeightReceipt } from './ViewWeightReceipt.tsx';
 import { pinWeightBlock } from './proofSnapshot.ts';
 import { OptimisticTally } from './OptimisticTally.tsx';
 import { isTallyOpen } from './optimistic.ts';
+import { parameterWinner, type OptionResult } from './parameterResults.ts';
 
 type ActionProps = { democracy: DemocracyItem; proposal: ProposalItem; verified: boolean };
+
+// Load just the tally for each option. Only the selected option needs the full track and proof state.
+function useOptionResults(tracks?: readonly Address[]) {
+  const { client, currentBlock, currentBlockHash } = useGovernance();
+  const [attempt, retry] = useState(0);
+  const [snapshot, setSnapshot] = useState<{ hash: Hex; results?: OptionResult[] }>();
+  useEffect(() => {
+    if (!tracks) return;
+    let active = true;
+    async function load(address: Address) {
+      const read = { abi: track, address, blockNumber: currentBlock };
+      const [result, approves] = await Promise.all([
+        client.readContract({ ...read, functionName: 'result' }),
+        client.readContract({ ...read, functionName: 'results', args: [2] })
+      ]);
+      return { result, approves };
+    }
+    void Promise.all(tracks.map(load)).then(async results => {
+      const block = await client.getBlock({ blockNumber: currentBlock });
+      if (block.hash !== currentBlockHash) throw Error('Chain reorganized during the option lookup.');
+      if (active) setSnapshot({ hash: currentBlockHash, results });
+    }).catch(() => { if (active) setSnapshot({ hash: currentBlockHash }); });
+    return () => { active = false; };
+  }, [client, currentBlock, currentBlockHash, tracks, attempt]);
+  const current = snapshot?.hash === currentBlockHash ? snapshot : undefined;
+  return { results: current?.results, failed: current && !current.results, retry: () => retry(n => n + 1) };
+}
+
+function optionLabel(index: number, value: Hex) {
+  const number = BigInt(value);
+  return `Option ${index + 1} · ${number <= Number.MAX_SAFE_INTEGER ? number : shorten(value)}`;
+}
+
 export function ProposalActions(props: ActionProps) {
   const { client, currentBlock, refresh } = useGovernance();
-  const [role, setRole] = useState<'approval' | 'veto'>('approval');
+  const [role, setRole] = useState('approval');
   // A one-block veto can open or reopen between directory scans. The usual
   // block-number watcher skips decreasing heights after a short reorg.
   useEffect(() => {
@@ -37,22 +72,54 @@ export function ProposalActions(props: ActionProps) {
   }, [client, currentBlock, refresh, props.proposal.settled]);
   const approval = useTrackState(props.proposal.approval);
   const veto = useTrackState(props.proposal.veto);
-  const selected = role === 'approval' ? approval : veto;
-  const other = role === 'approval' ? veto : approval;
+  const { parameter, settled } = props.proposal;
+  const options = useOptionResults(parameter?.tracks);
+  const winner = options.results && parameterWinner(options.results);
+  const accepted = approval.state?.result === 2 && veto.state?.result === 1;
+  const canSettle = !!approval.state?.result && !!veto.state?.result && (!accepted || !parameter || winner !== undefined);
+  const index = parameter?.tracks.findIndex((_, i) => role === 'option-' + i) ?? -1;
+  const parent = role === 'veto' ? 'veto' : 'approval';
+  const selected = parent === 'approval' ? approval : veto;
   return <section className="action-panel"><h2>Proposal tracks</h2>
     <div className="track-comparison"><TrackSummary name="Approval" address={props.proposal.approval} {...approval}/>
       <TrackSummary name="Veto" address={props.proposal.veto} {...veto}/></div>
+    {parameter && <>
+      <h3>Parameter votes</h3>
+      <p>Vote on the proposal and separately on each acceptable value. Among values that pass quorum, the one with the most approval weight wins. A tie for first place or no passing value prevents execution.</p>
+      {options.failed ? <button type="button" onClick={options.retry}>Retry option lookup</button> :
+        <dl>{parameter.values.map((value, i) => {
+          const tally = options.results?.[i];
+          return <Fragment key={value}><dt>{optionLabel(i, value)}</dt>
+            <dd>{tally ? `${['Pending', 'Rejected', 'Approved'][tally.result]} · ${tally.approves} approval units` : 'Loading tally…'}</dd></Fragment>;
+        })}</dl>}
+      {accepted && settled === undefined && <p role="status">{winner === undefined ? 'Waiting for all parameter results.' :
+        winner === null ? 'No unique winner. Settlement will make no call.' :
+          <>Winning value for option {winner + 1} <code>{parameter.values[winner]}</code></>}</p>}
+    </>}
     <h2>Participate</h2>
-    <label>Ballot track<select value={role} onChange={e => setRole(e.target.value === 'approval' ? 'approval' : 'veto')}>
+    <label>Ballot track<select value={role} onChange={e => setRole(e.target.value)}>
       <option value="approval">Approval</option><option value="veto">Veto</option>
+      {parameter?.values.map((value, i) => <option key={value} value={'option-' + i}>{optionLabel(i, value)}</option>)}
     </select></label>
     {role === 'veto' && <p>An approval on this track supports vetoing the proposal.</p>}
-    <div hidden={!selected.state}>
-      <TrackActions key={props.proposal[role]} {...props} selected={props.proposal[role]} window={selected.state} otherResult={other.state?.result} />
-    </div>
-    {props.proposal.settled === undefined && (approval.state?.result === 0 || veto.state?.result === 0) &&
+    {parameter && index >= 0 ?
+      <OptionTrack key={parameter.tracks[index]} {...props} selected={parameter.tracks[index]} value={parameter.values[index]} canSettle={canSettle} /> :
+      <div hidden={!selected.state}>
+        <TrackActions key={props.proposal[parent]} {...props} selected={props.proposal[parent]} window={selected.state} canSettle={canSettle} />
+      </div>}
+    {settled === undefined && (approval.state?.result === 0 || veto.state?.result === 0 || accepted && options.results?.some(o => o.result === 0)) &&
       <UnfinishedRecovery key={'recovery-' + props.proposal.approval} {...props} />}
   </section>;
+}
+
+type SelectedTrack = ActionProps & { selected: Address; canSettle: boolean };
+function OptionTrack({ value, ...props }: SelectedTrack & { value: Hex }) {
+  const option = useTrackState(props.selected);
+  return <>
+    <TrackSummary name="Parameter sub-proposal" address={props.selected} {...option}/>
+    <p>An approval on this track supports the value <code>{value}</code>.</p>
+    <div hidden={!option.state}><TrackActions {...props} window={option.state} /></div>
+  </>;
 }
 
 function UnfinishedRecovery({ democracy, proposal, verified }: ActionProps) {
@@ -73,14 +140,14 @@ function UnfinishedRecovery({ democracy, proposal, verified }: ActionProps) {
   </fieldset>;
   if (!earliest) return null;
   return <fieldset><legend>Unfinished tally</legend>
-    <p>From block {String(earliest)}, anyone can cancel the proposal if either track is unfinished. Cancellation refunds the original bond to the proposer.</p>
+    <p>From block {String(earliest)}, anyone can cancel the proposal if a required track is unfinished. Cancellation refunds the original bond to the proposer.</p>
     <button type="button" disabled={!verified || !account || task.busy || currentBlock + 1n < earliest} onClick={() => void task.run(async () => {
       await transact({ address: democracy.address, abi: governance, functionName: 'cancelUnfinishedProposal', args: [proposal.approval], blockTag: 'pending' });
       return 'Proposal cancelled.';
     })}>Cancel unfinished proposal</button>{task.notice}
   </fieldset>;
 }
-function TrackActions({ democracy, proposal, verified, selected, window, otherResult }: ActionProps & { selected: Address; window?: TrackState; otherResult?: number }) {
+function TrackActions({ democracy, proposal, verified, selected, window, canSettle }: SelectedTrack & { window?: TrackState }) {
   const { account, addresses, client, currentBlock, transact } = useGovernance();
   const [holder, setHolder] = useState('');
   const packed = window?.enrollment === undefined ? undefined : { enrollmentRequired: window.enrollment, proofEnabled: !!window.proofEnabled };
@@ -148,7 +215,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
     </fieldset>
     <div className="button-row">
       <button type="button" disabled={locked || !window || !canFinalizeAt(window, nextBlock)} onClick={() => void task.run(() => send('finalize', [], 'Track finalized.'))}>Finalize track</button>
-      <button type="button" disabled={locked || !window?.result || !otherResult} onClick={() => void task.run(settle)}>Settle proposal</button>
+      <button type="button" disabled={locked || !canSettle} onClick={() => void task.run(settle)}>Settle proposal</button>
     </div>{task.notice}
   </>;
 }

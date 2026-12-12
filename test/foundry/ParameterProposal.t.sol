@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: CC0-1.0
+pragma solidity 0.9.0;
+
+import {Vm} from "forge-std/Vm.sol";
+import {DemocracyFixture, DemocracyCore, Proposal, ProposalFactory} from "./Democracy.t.sol";
+import {PackedProposal} from "../../contracts/democracy/proposal/PackedProposal.sol";
+import {ERC20Token} from "../../contracts/token/ERC20Token.sol";
+
+contract ParameterProposalTest is DemocracyFixture {
+    bytes32 private constant MANIFEST = keccak256("limit choices");
+    Proposal private approval;
+    Proposal private veto;
+    Proposal[] private choices;
+    uint256 private calls;
+    uint256 private limit;
+    address private representative;
+    bool private paused;
+
+    function setLimit(uint256 value) external {
+        require(msg.sender == address(democracy), "Only democracy");
+        require(!paused, "Paused");
+        ++calls;
+        limit = value;
+    }
+
+    function elect(address candidate) external {
+        require(msg.sender == address(democracy), "Only democracy");
+        representative = candidate;
+    }
+
+    function _values() private pure returns (bytes32[] memory values) {
+        values = new bytes32[](3);
+        values[1] = bytes32(uint256(11));
+        values[2] = bytes32(uint256(22));
+    }
+
+    function _open(bytes32 topic) private {
+        _openAt(topic, address(this), this.setLimit.selector, _values());
+    }
+
+    function _openAt(bytes32 topic, address target, bytes4 selector, bytes32[] memory options) private {
+        vm.recordLogs();
+        vm.prank(voter);
+        approval = democracy.newParameterProposal(
+            topic, target, selector, options, vm.getBlockNumber() + START_DELAY, MANIFEST, ERC20Token(address(token))
+        );
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(democracy) && logs[i].topics[0] == DemocracyCore.ProposalCreated.selector) {
+                veto = Proposal(address(uint160(uint256(logs[i].topics[2]))));
+            }
+        }
+        (bytes32[] memory values, Proposal[] memory tracks) = democracy.parameterChoices(address(approval));
+        assertEq(values, options);
+        assertEq(tracks.length, values.length);
+        choices = tracks;
+        vm.roll(approval.blockStart());
+    }
+
+    function _approveParent() private {
+        _vote(approval, voter, YES);
+        _tabulation(approval);
+        approval.tabulateDirect(voter);
+    }
+
+    function _finish(uint256 finalizedChoices) private {
+        vm.roll(veto.tabulationBlockEnd() + 1);
+        approval.finalize();
+        veto.finalize();
+        for (uint256 i; i < finalizedChoices; ++i) choices[i].finalize();
+    }
+
+    function _settleWithoutCall(DemocracyCore.Settlement outcome, bool refund) private {
+        vm.expectEmit(address(democracy));
+        emit DemocracyCore.ProposalSettled(address(approval), outcome);
+        (bool executed,) = democracy.executeProposal(approval);
+        assertFalse(executed);
+        assertEq(calls, 0);
+        assertEq(token.balanceOf(voter), refund ? 100 : 100 - STAKE);
+        assertEq(token.balanceOf(address(democracy)), refund ? 0 : STAKE);
+        vm.expectRevert("Invalid proposal");
+        democracy.executeProposal(approval);
+    }
+
+    function testUniqueHighestWeightExecutesExactlyOnceDespiteAppendedCallerValue() public {
+        _mint(delegate, 10);
+        _open(0);
+        bytes32[] memory values = _values();
+        bytes32 hash = keccak256(
+            abi.encode(
+                keccak256("TopicDemocracy.ParameterProposal.v1"),
+                bytes32(0),
+                address(this),
+                this.setLimit.selector,
+                values
+            )
+        );
+        assertEq(approval.dataHash(), hash);
+        assertEq(veto.dataHash(), hash);
+        for (uint256 i; i < choices.length; ++i) {
+            assertEq(choices[i].dataHash(), keccak256(abi.encode(hash, values[i])));
+            assertEq(choices[i].voteBlockEnd(), approval.voteBlockEnd());
+        }
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), STAKE);
+        // A tie between the first two values must not mask a stronger third choice.
+        DemocracyCore.Topic memory topic = democracy.topicInfo(0);
+        vm.prank(voter);
+        topic.approveDelegation.delegate(defaultVoter);
+        _vote(choices[0], delegate, YES);
+        _vote(choices[1], delegate, YES);
+        _vote(choices[2], defaultVoter, YES);
+        _approveParent();
+        choices[0].tabulateDirect(delegate);
+        choices[1].tabulateDirect(delegate);
+        choices[2].tabulateDelegated(voter, false);
+        _finish(3);
+        vm.expectRevert("Invalid proposal");
+        democracy.executeProposal(choices[1]);
+
+        bytes memory payload = abi.encodePacked(abi.encodeCall(democracy.executeProposal, (approval)), uint256(11));
+        vm.expectEmit(address(democracy));
+        emit DemocracyCore.ParameterSelected(address(approval), bytes32(uint256(22)));
+        vm.prank(delegate);
+        (bool ok, bytes memory result) = address(democracy).call(payload);
+        assertTrue(ok && abi.decode(result, (bool)));
+        assertEq(limit, 22);
+        assertEq(calls, 1);
+        assertEq(token.balanceOf(voter), 100);
+        vm.expectRevert("Invalid proposal");
+        democracy.executeProposal(approval);
+    }
+
+    function testElectionUsesTheLastAddressInAMaximumSizeList() public {
+        bytes32[] memory candidates = new bytes32[](democracy.MAX_PARAMETER_CHOICES());
+        for (uint256 i; i < candidates.length; ++i) candidates[i] = bytes32(uint256(uint160(vm.addr(i + 1))));
+        _openAt(0, address(this), this.elect.selector, candidates);
+        Proposal preferred = choices[choices.length - 1];
+        _vote(preferred, voter, YES);
+        _approveParent();
+        preferred.tabulateDirect(voter);
+        _finish(choices.length);
+        democracy.executeProposal(approval);
+        assertEq(representative, vm.addr(candidates.length));
+        (bytes32[] memory values, Proposal[] memory tracks) = democracy.parameterChoices(address(approval));
+        assertEq(values.length, 0);
+        assertEq(tracks.length, 0);
+    }
+
+    function testRejectedChoiceCannotOutrankAnApprovedChoice() public {
+        _mint(delegate, 20);
+        _mint(defaultVoter, 10);
+        _open(0);
+        _vote(choices[0], delegate, YES);
+        _vote(choices[0], voter, NO);
+        _vote(choices[1], defaultVoter, YES);
+        _approveParent();
+        choices[0].tabulateDirect(delegate);
+        choices[0].tabulateDirect(voter);
+        choices[1].tabulateDirect(defaultVoter);
+        _finish(3);
+        democracy.executeProposal(approval);
+        assertEq(limit, 11);
+    }
+
+    function testMissingChoiceBlocksExecutionAndFailedCallCanRetryWithZeroWinner() public {
+        _open(0);
+        _vote(choices[0], voter, YES);
+        _approveParent();
+        choices[0].tabulateDirect(voter);
+        _finish(2);
+        vm.expectRevert("Choice not finalized");
+        democracy.executeProposal(approval);
+        choices[2].finalize();
+        paused = true;
+        vm.expectRevert("Paused");
+        democracy.executeProposal(approval);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), STAKE);
+        paused = false;
+        democracy.executeProposal(approval);
+        assertEq(limit, 0);
+        assertEq(calls, 1);
+        assertEq(token.balanceOf(voter), 100);
+    }
+
+    function testTiedLeadersRefundWithoutExecuting() public {
+        _open(0);
+        _vote(choices[0], voter, YES);
+        _vote(choices[1], voter, YES);
+        _approveParent();
+        choices[0].tabulateDirect(voter);
+        choices[1].tabulateDirect(voter);
+        _finish(3);
+        _settleWithoutCall(DemocracyCore.Settlement.NoWinner, true);
+    }
+
+    function testNoChoiceVotesRefundWithoutExecuting() public {
+        _open(0);
+        _approveParent();
+        _finish(3);
+        _settleWithoutCall(DemocracyCore.Settlement.NoWinner, true);
+    }
+
+    function testRejectedParentForfeitsStakeEvenWithUnfinishedChoices() public {
+        _open(0);
+        _finish(0);
+        _settleWithoutCall(DemocracyCore.Settlement.Rejected, false);
+    }
+
+    function testRevokingSelectorAfterVoteBlocksWinningCall() public {
+        bytes32 topic = keccak256("limits");
+        address[] memory targets = new address[](1);
+        targets[0] = address(this);
+        bytes4[] memory selectors = new bytes4[](1);
+        selectors[0] = this.setLimit.selector;
+        vm.prank(address(democracy));
+        democracy.addTopicWithManifest(
+            topic,
+            proposalFactory,
+            0,
+            STAKE,
+            SIMPLE,
+            [START_DELAY, VOTING_DELAY, TABULATION_DELAY],
+            targets,
+            selectors,
+            MANIFEST
+        );
+        _open(topic);
+        _vote(choices[1], voter, YES);
+        _approveParent();
+        choices[1].tabulateDirect(voter);
+        _finish(3);
+        vm.prank(address(democracy));
+        democracy.changeTopicAllowance(topic, targets, selectors, new bool[](1));
+        _settleWithoutCall(DemocracyCore.Settlement.PermissionRevoked, true);
+    }
+
+    function testInvalidChoicesOrChangedTermsCannotCollectStake() public {
+        uint256 start = vm.getBlockNumber() + START_DELAY;
+        ERC20Token bond = ERC20Token(address(token));
+        bytes32[] memory values = _values();
+        vm.startPrank(voter);
+        vm.expectRevert("Missing parameter target code");
+        democracy.newParameterProposal(0, delegate, this.setLimit.selector, values, start, MANIFEST, bond);
+        vm.expectRevert("Bond asset changed");
+        democracy.newParameterProposal(
+            0, address(this), this.setLimit.selector, values, start, MANIFEST, ERC20Token(delegate)
+        );
+        vm.expectRevert("Missing manifest");
+        democracy.newParameterProposal(0, address(this), this.setLimit.selector, values, start, 0, bond);
+        values[2] = values[0];
+        vm.expectRevert("Duplicate choice");
+        democracy.newParameterProposal(0, address(this), this.setLimit.selector, values, start, MANIFEST, bond);
+        vm.expectRevert("Bad choice count");
+        democracy.newParameterProposal(
+            0, address(this), this.setLimit.selector, new bytes32[](1), start, MANIFEST, bond
+        );
+        vm.expectRevert("Bad choice count");
+        democracy.newParameterProposal(
+            0, address(this), this.setLimit.selector, new bytes32[](9), start, MANIFEST, bond
+        );
+        vm.stopPrank();
+        assertEq(token.balanceOf(voter), 100);
+    }
+
+    function testMissingCodeAtExecutionCannotConsumeWinningProposal() public {
+        vm.etch(delegate, hex"00");
+        _openAt(0, delegate, this.setLimit.selector, _values());
+        _vote(choices[1], voter, YES);
+        _approveParent();
+        choices[1].tabulateDirect(voter);
+        _finish(3);
+        vm.etch(delegate, "");
+        vm.expectRevert("Missing parameter target code");
+        democracy.executeProposal(approval);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), STAKE);
+        (address destination,) = democracy.proposalAction(address(approval));
+        assertEq(destination, delegate);
+    }
+
+    function _packedParents(bool approveVeto) private {
+        ProposalFactory packed = ProposalFactory(
+            deployCode("PackedProposalFactory.sol:PackedProposalFactory", abi.encode(token, address(0), bytes32(0)))
+        );
+        vm.prank(address(democracy));
+        democracy.setProposalFactory(0, packed);
+        _open(0);
+        _vote(approval, voter, YES);
+        vm.roll(veto.blockStart());
+        if (approveVeto) _vote(veto, voter, YES);
+        vm.roll(veto.tabulationBlockEnd() + 1);
+        address[] memory holders = new address[](2);
+        holders[0] = voter;
+        holders[1] = address(democracy.stakeEscrow());
+        PackedProposal(address(approval)).countHolders(holders);
+        PackedProposal(address(veto)).countHolders(holders);
+        _finish(0);
+    }
+
+    function testUnfinishedPackedChoicesPermitCancellationOnlyAfterGrace() public {
+        _packedParents(false);
+        uint256 earliest = democracy.unfinishedCancellationBlock(approval);
+        vm.roll(earliest - 1);
+        vm.expectRevert("Cancellation unavailable");
+        democracy.cancelUnfinishedProposal(approval);
+        vm.roll(earliest);
+        vm.expectEmit(address(democracy));
+        emit DemocracyCore.ProposalSettled(address(approval), DemocracyCore.Settlement.CancelledIncomplete);
+        democracy.cancelUnfinishedProposal(approval);
+        assertEq(token.balanceOf(voter), 100);
+        vm.expectRevert("Invalid proposal");
+        democracy.executeProposal(approval);
+    }
+
+    function testUnfinishedPackedChoicesCannotTurnFinalVetoIntoRefund() public {
+        _packedParents(true);
+        vm.roll(veto.tabulationBlockEnd() + democracy.TALLY_RETRY_BLOCKS() + 1);
+        vm.expectRevert("Both tracks finalized");
+        democracy.cancelUnfinishedProposal(approval);
+        _settleWithoutCall(DemocracyCore.Settlement.Vetoed, false);
+    }
+}

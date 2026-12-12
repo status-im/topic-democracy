@@ -8,11 +8,12 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import {
   createPublicClient, createTestClient, custom, getContract, http, parseAbi, parseEventLogs,
-  publicActions, sha256, toHex, walletActions, zeroAddress, zeroHash,
+  publicActions, sha256, toFunctionSelector, toHex, walletActions, zeroAddress, zeroHash,
 } from 'viem';
 import type { Address, EIP1193RequestFn, Hex } from 'viem';
 import { foundry } from 'viem/chains';
 import { GovernanceIndex } from '../../app/directory.ts';
+import { governance } from '../../app/actions-ui/contracts.ts';
 import { deployLocal } from '../../scripts/deploy-local.ts';
 import { encodeManifest, manifestStore } from '../../storage/manifest.ts';
 import type { Manifest } from '../../storage/manifest.ts';
@@ -197,6 +198,29 @@ test('directory follows canonical logs and verifies metadata independently of wa
     assert.equal(get(digest).verified, false);
     assert.deepEqual(get(digest).action, { destination: account, data: '0x1234' });
   }
+  const destination = config.addresses.TestStatusNetwork;
+  const data = toFunctionSelector('mint(uint256)');
+  const values = [zeroHash, toHex(15, { size: 32 })];
+  const parameterAction = { topic: zeroHash, destination, data, values };
+  const digest = save({ ...blank, action: parameterAction });
+  const created = await chain.writeContract({ address: child, abi: governance, functionName: 'newParameterProposal',
+    args: [zeroHash, destination, data, values, await chain.getBlockNumber() + 8n, digest, config.addresses.MiniMeToken], account });
+  assert.equal((await chain.waitForTransactionReceipt({ hash: created })).status, 'success');
+  const parameter = (await index.scan()).directory.proposals.at(-1)!;
+  assert.deepEqual(parameter.parameter?.values, values);
+  assert.equal((await index.enrich(parameter, 'proposal')).verified, true);
+  const reversed = [...values].reverse();
+  const reordered = save({ ...blank, action: { ...parameterAction, values: reversed } });
+  const fixed = save({ ...blank, action: { topic: zeroHash, destination, data } });
+  for (const digest of [reordered, fixed]) {
+    assert.equal((await index.enrich({ ...parameter, digest }, 'proposal')).verified, false);
+  }
+  // Even if the log order appears to match the manifest, each sub-proposal must commit to its own value.
+  const tracks = parameter.parameter!.tracks;
+  const swapped = await index.enrich({ ...parameter, parameter: { values, tracks: [...tracks].reverse() } }, 'proposal');
+  assert.equal(swapped.verified, false);
+  assert.match(swapped.metadataError ?? '', /on-chain action/);
+
   await chain.revert({ id: beforeProposals });
   const replacementHash = await democracy.write.newProposalWithManifest([zeroHash, account, '0xabcd',
     await chain.getBlockNumber() + 8n, matching], { account });
