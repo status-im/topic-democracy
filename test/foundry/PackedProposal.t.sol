@@ -98,6 +98,7 @@ contract PackedProposalTest is GovernanceFixture {
         digest = keccak256(abi.encode(digest, uint8(2), first, uint8(NO)));
         bytes memory opposite = _record(p, 2, NO);
         p.submitBallots(opposite);
+        assertEq(p.packedTabulationEnd(), p.voteBlockEnd() + 4);
         digest = keccak256(abi.encode(digest, uint8(1), keccak256(opposite), uint256(1)));
         assertEq(p.inboxDigest(), digest);
         assertEq(p.inboxCount(), 7);

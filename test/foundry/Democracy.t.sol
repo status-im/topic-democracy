@@ -5,7 +5,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {GovernanceFixture, Proposal, IDelegation} from "./GovernanceFixture.sol";
 import {Democracy, DemocracyCore} from "../../contracts/democracy/Democracy.sol";
 import {MiniMeToken} from "../../contracts/token/MiniMeToken.sol";
-import {Controlled} from "../../contracts/common/Controlled.sol";
+import {Delegation} from "../../contracts/democracy/delegation/Delegation.sol";
 
 abstract contract DemocracyFixture is GovernanceFixture {
     uint256 internal constant STAKE = 3;
@@ -16,14 +16,7 @@ abstract contract DemocracyFixture is GovernanceFixture {
 
     function setUp() public virtual override {
         super.setUp();
-        democracy = _newDemocracy();
-        _mint(voter, 100);
-        vm.prank(voter);
-        token.approve(address(democracy), 100);
-    }
-
-    function _newDemocracy() internal returns (Democracy) {
-        return Democracy(
+        democracy = Democracy(
             deployCode(
                 "Democracy.sol:Democracy",
                 abi.encode(
@@ -40,6 +33,9 @@ abstract contract DemocracyFixture is GovernanceFixture {
                 )
             )
         );
+        _mint(voter, 100);
+        vm.prank(voter);
+        token.approve(address(democracy), 100);
     }
 
     function _propose(bytes32 topic, address destination, bytes memory data)
@@ -93,21 +89,18 @@ abstract contract DemocracyFixture is GovernanceFixture {
 
 contract DemocracyTest is DemocracyFixture {
     function testDemocracyControlsBothDelegationsForRootAndChildTopics() public {
-        vm.recordLogs();
-        Democracy fresh = _newDemocracy();
-        vm.prank(address(fresh));
-        fresh.addTopic(keccak256("child"), proposalFactory, 0, 0, SIMPLE,
+        bytes32 child = keccak256("child");
+        vm.prank(address(democracy));
+        democracy.addTopic(child, proposalFactory, 0, 0, SIMPLE,
             START_DELAY, VOTING_DELAY, TABULATION_DELAY, new address[](0), new bytes4[](0));
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        uint256 instances;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(delegationFactory) && logs[i].topics[0] == keccak256("InstanceCreated(address)")) {
-                address instance = abi.decode(logs[i].data, (address));
-                assertEq(Controlled(instance).controller(), address(fresh));
-                ++instances;
-            }
-        }
-        assertEq(instances, 4);
+        _assertDelegationControllers(bytes32(0));
+        _assertDelegationControllers(child);
+    }
+
+    function _assertDelegationControllers(bytes32 topicId) private view {
+        DemocracyCore.Topic memory topic = democracy.topicInfo(topicId);
+        assertEq(Delegation(address(topic.approveDelegation)).controller(), address(democracy));
+        assertEq(Delegation(address(topic.vetoDelegation)).controller(), address(democracy));
     }
 
     function testZeroDestinationIsRejectedBeforeCollectingStake() public {
