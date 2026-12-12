@@ -284,6 +284,105 @@ test('limits sponsorship to valid tracks, the inclusive voting window and the ga
   assert.equal(store.status(ids[0])?.state, 'confirmed');
 });
 
+test('an orphaned track releases queued capacity after confirmation across a restart', async t => {
+  const { client, create, signed, settings, chainId, alice, bob, mineTo } = await setup(t);
+  const active = await create(1n, 80n);
+  const beforeCreation = await client.snapshot();
+  const { track, end } = await create(1n, 5n);
+  const dir = await mkdtemp(join(tmpdir(), 'democracy-queue-reorg-'));
+  const file = join(dir, 'queue.sqlite');
+  let store = new RelayStore(file);
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  const config = { ...settings, tracks: [track, active.track], confirmations: 3 };
+  const publisher = await createPublisher(config, store);
+  await publisher.checkTrack(track);
+  const [id] = store.enqueue(chainId, track, [await signed(track, alice, 2)], 1).ids;
+  await client.revert({ id: beforeCreation });
+  await mineTo(end + 10n);
+  await publisher.tick();
+  await publisher.tick();
+  assert.equal(store.status(id)?.state, 'queued');
+  await client.mine({ blocks: 1 });
+  await publisher.tick();
+  const vote = await signed(active.track, bob, 2);
+  assert.throws(() => store.enqueue(chainId, active.track, [vote], 1), /queue is full/);
+
+  store.close();
+  store = new RelayStore(file);
+  const restarted = await createPublisher(config, store);
+  await client.mine({ blocks: 1 });
+  await restarted.tick();
+  assert.equal(store.status(id)?.state, 'failed');
+  assert.match(store.status(id)?.error ?? '', /absent/);
+  assert.equal(store.pending(chainId), undefined);
+  const [next] = store.enqueue(chainId, active.track, [vote], 1).ids;
+  await restarted.tick();
+  assert.equal(store.status(next)?.state, 'submitted');
+});
+
+test('a temporary RPC failure and a short reorg preserve ballots until the track returns', async t => {
+  const { client, create, signed, settings, chainId, alice, publishedReceipt } = await setup(t);
+  const beforeCreation = await client.snapshot();
+  const { track } = await create();
+  const store = new RelayStore(':memory:');
+  t.after(() => store.close());
+  const publisher = await createPublisher({ ...settings, tracks: [track], confirmations: 1 }, store);
+  await publisher.checkTrack(track);
+  const [id] = store.enqueue(chainId, track, [await signed(track, alice, 2)], 1).ids;
+  const fetchRpc = globalThis.fetch;
+  const rpc = t.mock.method(globalThis, 'fetch', (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    if (typeof init?.body === 'string' && JSON.parse(init.body).method === 'eth_getCode') {
+      return new Response('Temporary RPC outage', { status: 503 });
+    }
+    return fetchRpc(url, init);
+  });
+  await assert.rejects(publisher.tick(), /HTTP request failed/);
+  rpc.mock.restore();
+  assert.equal(store.status(id)?.state, 'queued');
+  assert.equal(store.missingTrack(chainId, track), undefined);
+  await client.revert({ id: beforeCreation });
+  await publisher.tick();
+  await publisher.tick();
+  assert.equal(store.status(id)?.state, 'queued');
+  assert.equal((await create()).track, track);
+  await publisher.tick();
+  assert.equal(store.missingTrack(chainId, track), undefined);
+  await publishedReceipt(store.pending(chainId)!.hash);
+  await publisher.tick();
+  assert.equal(store.status(id)?.state, 'confirmed');
+});
+
+test('a fork resets the absence check while another sponsor transaction is stalled', async t => {
+  const { client, create, signed, settings, chainId, alice } = await setup(t);
+  const active = await create();
+  const beforeCreation = await client.snapshot();
+  const { track } = await create();
+  const store = new CrashAfterReservation(':memory:');
+  t.after(() => store.close());
+  const config = { ...settings, tracks: [active.track, track] };
+  const publisher = await createPublisher(config, store);
+  store.enqueue(chainId, active.track, [await signed(active.track, alice, 1)], 2);
+  const [id] = store.enqueue(chainId, track, [await signed(track, alice, 2)], 2).ids;
+  await client.revert({ id: beforeCreation });
+  await assert.rejects(publisher.tick(), /Simulated crash/);
+  const pending = store.pending(chainId)!;
+  const capped = await createPublisher({ ...config, maxGas: 1n }, store);
+  const fork = await client.snapshot();
+  await client.mine({ blocks: 1 });
+  await capped.tick();
+  assert.equal(store.status(id)?.state, 'queued');
+
+  await client.revert({ id: fork });
+  await client.increaseTime({ seconds: 10 });
+  await client.mine({ blocks: 2 });
+  await capped.tick();
+  assert.equal(store.status(id)?.state, 'queued');
+  await client.mine({ blocks: 1 });
+  await capped.tick();
+  assert.equal(store.status(id)?.state, 'failed');
+  assert.deepEqual(store.pending(chainId), pending);
+});
+
 test('withdrawn sponsorship stops rebroadcast while honoring an already mined batch', async t => {
   const { create, signed, settings, chainId, alice, publishedReceipt } = await setup(t);
   const { track } = await create();

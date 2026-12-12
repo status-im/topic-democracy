@@ -43,6 +43,10 @@ export class RelayStore {
           chain_id INTEGER NOT NULL, track TEXT NOT NULL, admitted INTEGER NOT NULL, outstanding INTEGER NOT NULL,
           PRIMARY KEY (chain_id, track)
         );
+        CREATE TABLE IF NOT EXISTS missing_tracks (
+          chain_id INTEGER NOT NULL, track TEXT NOT NULL, height INTEGER NOT NULL, block_hash TEXT NOT NULL,
+          PRIMARY KEY (chain_id, track)
+        );
         CREATE TRIGGER IF NOT EXISTS count_admission AFTER INSERT ON ballots BEGIN
           INSERT INTO track_usage VALUES (new.chain_id, new.track, 1, 1)
             ON CONFLICT(chain_id,track) DO UPDATE SET admitted=admitted+1, outstanding=outstanding+1;
@@ -117,6 +121,8 @@ export class RelayStore {
         added += Number(insert.run(ids[i], chainId, address, getAddress(vote.voter), vote.choice, vote.signature.toLowerCase()).changes);
       });
       if (added) {
+        // A new admission checked that the contract exists. Invalidate any older absence observation.
+        this.clearMissingTrack(chainId, address);
         const row = this.db.prepare('SELECT SUM(outstanding) AS count FROM track_usage').get()!;
         if (Number(row.count) > limit) throw new QueueFullError();
         const trackRow = this.db.prepare('SELECT admitted FROM track_usage WHERE chain_id = ? AND track = ?').get(chainId, address)!;
@@ -263,6 +269,32 @@ export class RelayStore {
   expire(chainId: number, track: Address) {
     this.db.prepare("UPDATE ballots SET state = 'expired' WHERE chain_id = ? AND track = ? AND state = 'queued'")
       .run(chainId, getAddress(track));
+  }
+
+  missingTrack(chainId: number, track: Address) {
+    const row = this.db.prepare('SELECT height, block_hash FROM missing_tracks WHERE chain_id=? AND track=?')
+      .get(chainId, getAddress(track));
+    return row && { number: BigInt(row.height as number), hash: row.block_hash as Hex };
+  }
+
+  noteMissingTrack(chainId: number, track: Address, block: { number: bigint; hash: Hex }) {
+    this.db.prepare(`INSERT INTO missing_tracks VALUES (?, ?, ?, ?) ON CONFLICT(chain_id,track)
+      DO UPDATE SET height=excluded.height, block_hash=excluded.block_hash`)
+      .run(chainId, getAddress(track), block.number, block.hash);
+  }
+
+  clearMissingTrack(chainId: number, track: Address) {
+    this.db.prepare('DELETE FROM missing_tracks WHERE chain_id=? AND track=?').run(chainId, getAddress(track));
+  }
+
+  failMissingTrack(chainId: number, track: Address, observed: Hex) {
+    this.write(() => {
+      // A concurrent admission or publisher may have found the track again.
+      if (this.missingTrack(chainId, track)?.hash !== observed) return;
+      this.db.prepare(`UPDATE ballots SET state='failed', error='The sponsored track is absent from the canonical chain.'
+        WHERE chain_id=? AND track=? AND state='queued'`).run(chainId, getAddress(track));
+      this.clearMissingTrack(chainId, track);
+    });
   }
 
   failQueuedOutside(chainId: number, tracks: readonly Address[]) {
