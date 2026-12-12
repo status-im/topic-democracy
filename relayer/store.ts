@@ -302,13 +302,14 @@ export class RelayStore {
   }
 
   failMissingTrack(chainId: number, track: Address, observed: Hex) {
-    this.write(() => {
+    return this.write(() => {
       // A concurrent admission or publisher may have found the track again.
       const missing = this.missingTrack(chainId, track);
-      if (missing?.hash !== observed || missing.number < (this.trackHeight(chainId, track) ?? 0n)) return;
+      if (missing?.hash !== observed || missing.number < (this.trackHeight(chainId, track) ?? 0n)) return false;
       this.db.prepare(`UPDATE ballots SET state='failed', error='The sponsored track is absent from the canonical chain.'
         WHERE chain_id=? AND track=? AND state='queued'`).run(chainId, getAddress(track));
       this.clearMissingTrack(chainId, track);
+      return true;
     });
   }
 

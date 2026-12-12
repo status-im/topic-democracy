@@ -320,18 +320,20 @@ test('an orphaned track releases queued capacity after confirmation across a res
   assert.equal(store.status(next)?.state, 'submitted');
 });
 
-test('a lagging RPC cannot discard a valid queue after a restart', async t => {
+for (const state of ['queued', 'submitted']) test(`a lagging RPC cannot discard a ${state} ballot after a restart`, async t => {
   const { client, create, signed, settings, chainId, alice, publishedReceipt } = await setup(t);
   const { track } = await create();
   const admittedAt = await client.getBlockNumber();
   const config = { ...settings, tracks: [track], confirmations: 3 };
   const dir = await mkdtemp(join(tmpdir(), 'democracy-queue-lag-'));
   const file = join(dir, 'queue.sqlite');
-  let store = new RelayStore(file);
+  let store: RelayStore = new CrashAfterReservation(file);
   t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
   const publisher = await createPublisher(config, store);
   await publisher.checkTrack(track);
   const [id] = store.enqueue(chainId, track, [await signed(track, alice, 2)], 1).ids;
+  if (state === 'submitted') await assert.rejects(publisher.tick(), /Simulated crash/);
+  const reserved = store.pending(chainId);
   store.close();
   store = new RelayStore(file);
   const restarted = await createPublisher(config, store);
@@ -351,24 +353,60 @@ test('a lagging RPC cannot discard a valid queue after a restart', async t => {
   });
   for (; head < admittedAt; ++head) await restarted.tick();
   rpc.mock.restore();
-  assert.equal(store.status(id)?.state, 'queued');
+  assert.equal(store.status(id)?.state, state);
+  assert.deepEqual(store.pending(chainId), reserved);
   assert.equal(store.missingTrack(chainId, track), undefined);
   await restarted.tick();
+  if (reserved) assert.deepEqual(store.pending(chainId), reserved);
   await publishedReceipt(store.pending(chainId)!.hash);
   await client.mine({ blocks: 2 });
   await restarted.tick();
   assert.equal(store.status(id)?.state, 'confirmed');
+  assert.equal(await getContract({ address: track, abi: packedAbi, client }).read.batchCount(), 1n);
 });
 
-test('a temporary RPC failure and a short reorg preserve ballots until the track returns', async t => {
+test('signed and queued ballots share the same confirmed track absence across restarts', async t => {
+  const { client, create, signed, settings, chainId, alice, bob } = await setup(t);
+  const beforeCreation = await client.snapshot();
+  const { track } = await create();
+  const store = new CrashAfterReservation(':memory:');
+  t.after(() => store.close());
+  const config = { ...settings, tracks: [track], confirmations: 3 };
+  const publisher = await createPublisher(config, store);
+  await publisher.checkTrack(track);
+  const [first] = store.enqueue(chainId, track, [await signed(track, alice, 2)], 2).ids;
+  await assert.rejects(publisher.tick(), /Simulated crash/);
+  const reserved = store.pending(chainId);
+  const [second] = store.enqueue(chainId, track, [await signed(track, bob, 1)], 2).ids;
+  await client.revert({ id: beforeCreation });
+  await client.mine({ blocks: 1 });
+  await publisher.tick();
+  await publisher.tick();
+  const restarted = await createPublisher(config, store);
+  await client.mine({ blocks: 1 });
+  await restarted.tick();
+  assert.deepEqual(store.pending(chainId), reserved);
+  assert.equal(store.status(first)?.state, 'submitted');
+  assert.equal(store.status(second)?.state, 'queued');
+  await client.mine({ blocks: 1 });
+  await restarted.tick();
+  assert.equal(store.pending(chainId), undefined);
+  for (const id of [first, second]) {
+    assert.equal(store.status(id)?.state, 'failed');
+    assert.match(store.status(id)?.error ?? '', /absent/);
+  }
+});
+
+for (const state of ['queued', 'submitted']) test(`a temporary RPC failure and a short reorg preserve ${state} ballots`, async t => {
   const { client, create, signed, settings, chainId, alice, publishedReceipt } = await setup(t);
   const beforeCreation = await client.snapshot();
   const { track } = await create();
-  const store = new RelayStore(':memory:');
+  const store: RelayStore = state === 'submitted' ? new CrashAfterReservation(':memory:') : new RelayStore(':memory:');
   t.after(() => store.close());
   const publisher = await createPublisher({ ...settings, tracks: [track], confirmations: 1 }, store);
   await publisher.checkTrack(track);
   const [id] = store.enqueue(chainId, track, [await signed(track, alice, 2)], 1).ids;
+  if (state === 'submitted') await assert.rejects(publisher.tick(), /Simulated crash/);
   const fetchRpc = globalThis.fetch;
   let malformed = false;
   const rpc = t.mock.method(globalThis, 'fetch', (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -382,12 +420,14 @@ test('a temporary RPC failure and a short reorg preserve ballots until the track
   malformed = true;
   await assert.rejects(publisher.tick(), /invalid track code/);
   rpc.mock.restore();
-  assert.equal(store.status(id)?.state, 'queued');
+  assert.equal(store.status(id)?.state, state);
   assert.equal(store.missingTrack(chainId, track), undefined);
   await client.revert({ id: beforeCreation });
+  await client.mine({ blocks: 1 });
   await publisher.tick();
   await publisher.tick();
-  assert.equal(store.status(id)?.state, 'queued');
+  assert.equal(store.status(id)?.state, state);
+  assert.ok(store.missingTrack(chainId, track));
   assert.equal((await create()).track, track);
   await publisher.tick();
   assert.equal(store.missingTrack(chainId, track), undefined);

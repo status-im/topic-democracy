@@ -49,31 +49,32 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
   store.bind(chainId, account.address);
   store.failQueuedOutside(chainId, tracks);
 
-  async function queuedTrackExists(track: Address, block: { number: bigint; hash: Hex }) {
+  type Head = { number: bigint; hash: Hex };
+  async function trackState(track: Address, block: Head): Promise<'present' | 'uncertain' | 'absent'> {
     // A lagging replica can return several valid blocks from before the track existed.
     const seen = store.trackHeight(chainId, track);
-    if (seen !== undefined && block.number < seen) return false;
+    if (seen !== undefined && block.number < seen) return 'uncertain';
     const missing = store.missingTrack(chainId, track);
-    if (missing?.hash === block.hash) return false;
+    if (missing?.hash === block.hash) return 'uncertain';
     // viem's getCode maps an empty result to undefined. Only an explicit 0x proves absence.
     const code = await client.request({ method: 'eth_getCode', params: [track, toHex(block.number)] });
     if (!isHex(code)) throw Error('RPC returned invalid track code.');
     if (code !== '0x') {
       if (seen === undefined || missing) store.noteTrackHeight(chainId, track, block.number);
       if (missing) store.clearMissingTrack(chainId, track);
-      return true;
+      return 'present';
     }
     // Never release a ballot on a single empty response. Observe absence at two
     // distinct heights in the same chain, at least the configured depth apart.
     const continued = missing && (seen === undefined || missing.number >= seen) && block.number > missing.number &&
       (await client.getBlock({ blockNumber: missing.number })).hash === missing.hash;
-    if ((await client.getBlock({ blockNumber: block.number })).hash !== block.hash) return false;
+    if ((await client.getBlock({ blockNumber: block.number })).hash !== block.hash) return 'uncertain';
     if (!continued) {
       store.noteMissingTrack(chainId, track, block);
-    } else if (block.number >= missing.number + finality) {
-      store.failMissingTrack(chainId, track, missing.hash);
+    } else if (block.number >= missing.number + finality && store.failMissingTrack(chainId, track, missing.hash)) {
+      return 'absent';
     }
-    return false;
+    return 'uncertain';
   }
 
   async function checkWindow(track: Address, head: bigint) {
@@ -163,7 +164,8 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
       value: 0n, gas: 21_000n, maxFeePerGas: fee, maxPriorityFeePerGas: tip });
     if (store.reserveNonceRepair(hash, replacement)) await broadcast(replacement);
   }
-  async function reconcile(pending: Pending, head: bigint) {
+  async function reconcile(pending: Pending, observed: Head) {
+    const head = observed.number;
     const { hash, track, raw } = pending;
     const receipt = await receiptFor(hash);
     if (receipt) {
@@ -200,23 +202,23 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
 
     // A transport failure (including a lost send response) never authorizes signing another transaction.
     if (pending.repair) { await retire(pending, head, 'Orphaned publication retired to unblock the next sponsor nonce.'); return; }
-    const known = await transactionFor(hash);
-    if (known?.blockNumber != null) return; // The node has the mined transaction but its receipt is still unavailable.
-    if (!known && !tracks.includes(getAddress(track))) {
+    // A pending or mined transaction without its receipt still owns the nonce.
+    if (await transactionFor(hash)) return;
+    if (!tracks.includes(getAddress(track))) {
       await retire(pending, head, 'Track sponsorship was withdrawn before the RPC observed the transaction.');
       return;
     }
-    if (!known && !await client.getCode({ address: track, blockNumber: head })) {
-      await retire(pending, head, 'The sponsored track is absent from the canonical chain.');
+    const state = await trackState(track, observed);
+    if (state !== 'present') {
+      if (state === 'absent') await retire(pending, head, 'The sponsored track is absent from the canonical chain.');
       return;
     }
     const end = await client.readContract({ address: track, abi: packedAbi, functionName: 'voteBlockEnd', blockNumber: head });
     if (head >= end) {
       // Keep the signed nonce reserved while the transaction can still be mined.
-      if (!known && head >= end + finality) await retire(pending, head, 'Ballots did not reach the inbox before voting closed.');
+      if (head >= end + finality) await retire(pending, head, 'Ballots did not reach the inbox before voting closed.');
       return;
     }
-    if (known) return;
     const minedNonce = await client.getTransactionCount({ address: account.address, blockNumber: head > finality ? head - finality : 0n });
     if (minedNonce > parseTransaction(raw).nonce!) {
       // Recheck the receipt because it may have arrived concurrently with the first lookup.
@@ -258,13 +260,13 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
     const revision = store.revision(chainId);
     const pending = store.pending(chainId);
     if (pending) {
-      try { await reconcile(pending, block.number); }
+      try { await reconcile(pending, block); }
       finally {
         // Release expired or orphaned queued ballots even while a sponsor nonce is stalled.
         if (store.pending(chainId)) {
           for (const track of tracks) {
             if (!store.next(chainId, track, 1).length) continue;
-            if (!await queuedTrackExists(track, block).catch(() => false)) continue;
+            if (await trackState(track, block).catch(() => 'uncertain') !== 'present') continue;
             const end = await client.readContract({ address: track, abi: packedAbi, functionName: 'voteBlockEnd',
               blockNumber: block.number }).catch(() => undefined);
             if (end !== undefined && block.number >= end + finality) store.expire(chainId, track);
@@ -281,7 +283,7 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
       let rows = store.next(chainId, track, batchSize);
       if (!rows.length) continue;
       try {
-        if (!await queuedTrackExists(track, block)) continue;
+        if (await trackState(track, block) !== 'present') continue;
         await checkWindow(track, block.number);
         const base = block.baseFeePerGas;
         if (base == null) throw Error('The sponsor requires an EIP-1559 chain.');
