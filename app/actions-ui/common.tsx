@@ -75,11 +75,19 @@ function ordered(value: unknown): unknown {
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, ordered(v)]));
   return value;
 }
+function comparableField(manifest: Manifest, key: keyof Manifest) {
+  // Normalize only the validated ABI words for comparison. The CID covers the original bytes.
+  const { action } = manifest;
+  const value = key === 'action' && action?.values
+    ? { ...action, values: action.values.map(word => word.toLowerCase()) }
+    : manifest[key];
+  return JSON.stringify(ordered(value));
+}
 export async function publishOrImport(storage: ManifestStore, manifest: Manifest, cid: string) {
   if (!cid) return storage.publish(manifest);
   const imported = await storage.importCid(cid);
   for (const key of Object.keys(manifest) as (keyof Manifest)[]) {
-    if (JSON.stringify(ordered(imported.manifest[key])) !== JSON.stringify(ordered(manifest[key]))) {
+    if (comparableField(imported.manifest, key) !== comparableField(manifest, key)) {
       throw Error(`Pinned manifest differs from the form in “${key}”.`);
     }
   }
