@@ -282,9 +282,13 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         return delegateOfAt(_who, voteBlockEnd, true);
     }
 
-    /**
-     * @notice get result
-     */
+    /// @dev Once claims close, zero approval weight cannot pass either supply threshold.
+    /// An unused veto must be able to expire even if its supply snapshot was never pinned.
+    function _needsQuorumSupply(uint256 approvals) internal pure virtual returns (bool) {
+        return approvals != 0;
+    }
+
+    /// @notice Get the result of the currently tabulated votes.
     function calculateResult() public view returns (Vote finalResult) {
         uint256 approvals = results[uint8(Vote.Approve)];
         bool approved;
@@ -292,7 +296,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         if (quorum == QuorumType.Simple) {
             uint256 rejects = results[uint8(Vote.Reject)];
             approved = approvals > rejects;
-        } else {
+        } else if (_needsQuorumSupply(approvals)) {
             uint256 totalTokens = token.totalSupplyAt(voteBlockEnd);
             if (quorum == QuorumType.Absolute) {
                 approved = approvals > (totalTokens / 2);

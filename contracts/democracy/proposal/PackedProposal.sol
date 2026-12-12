@@ -267,6 +267,11 @@ contract PackedProposal is Proposal {
         emit TallyProven(journal);
     }
 
+    /// @dev Packed tallies require the supply for supply-based quorums even for an empty enrollment.
+    function _needsQuorumSupply(uint256) internal pure override returns (bool) {
+        return true;
+    }
+
     /// @notice An incomplete approval or veto stays pending. Replaying and counting remain open for retries.
     function finalize() public override {
         if (!tallyProven) {
