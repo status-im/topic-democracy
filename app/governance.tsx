@@ -21,7 +21,7 @@ interface Governance extends Directory {
   privateBatchImageId?: Hex; privateAdmissionImageId?: Hex; privateTallyImageId?: Hex; privateRelayerUrl?: string;
   client: PublicClient; addresses: Deployment['addresses']; viewWeightImageId?: Hex; tallyImageId?: Hex; chainId: number; currentBlock: bigint; currentBlockHash: Hex;
   storage: ReturnType<typeof createManifestStore>; relayerUrl?: string; account?: Address;
-  privateFormRevision: number; assertSession: () => void;
+  privateFormRevision: number; privateFormSignal: AbortSignal; assertSession: () => void;
   connect: (id?: string) => Promise<void>; disconnect: () => void; providers: ProviderOption[]; walletError: string;
   transact: (call: Write, beforeSign?: () => Promise<void>) => Promise<TransactionReceipt>; sign: (data: TypedBallot) => Promise<Hex>;
   deploy: (contract: CreateContract) => Promise<TransactionReceipt>;
@@ -101,8 +101,12 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
   // already waiting on simulation, gas estimation or wallet checks as well.
   const session = useRef(0);
   const [privateFormRevision, resetPrivateForm] = useState(0);
+  const privateWork = useRef<AbortController | null>(null);
+  if (!privateWork.current) privateWork.current = new AbortController();
   const invalidate = useCallback(() => {
     ++session.current;
+    privateWork.current?.abort();
+    privateWork.current = new AbortController();
     resetPrivateForm(n => n + 1);
     setAccount(undefined);
   }, []);
@@ -203,5 +207,6 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
   return <Context.Provider value={{ ...directory, client, storage, chainId: chain.id, currentBlock, currentBlockHash, chainRevision, addresses: config.addresses,
     privateBatchImageId: config.privateBatchImageId, privateAdmissionImageId: config.privateAdmissionImageId, privateTallyImageId: config.privateTallyImageId, privateRelayerUrl: config.privateRelayerUrl,
     viewWeightImageId: config.viewWeightImageId, tallyImageId: config.tallyImageId, relayerUrl: config.relayerUrl, account, connect, disconnect,
-    providers, walletError, transact, deploy, sign, refresh, loading, error, assertSession, privateFormRevision }}>{children}</Context.Provider>;
+    providers, walletError, transact, deploy, sign, refresh, loading, error, assertSession,
+    privateFormRevision, privateFormSignal: privateWork.current.signal }}>{children}</Context.Provider>;
 }

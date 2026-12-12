@@ -127,6 +127,10 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   assert.equal(store.next(chainId, proposal, 10).length, 2);
   await press(guest, 'Refresh relay status');
   await status(guest, /Queued at relayer/);
+  await press(guest, 'PT — Mudar para português');
+  await press(guest, 'Atualizar estado do patrocínio');
+  await status(guest, /Na fila do serviço de patrocínio/);
+  await press(guest, 'EN — Switch to English');
   await publisher.tick();
   await press(guest, 'Refresh relay status');
   await status(guest, /Relayer signed the publication transaction/);
@@ -137,6 +141,17 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   await status(guest, /Relayer reports confirmation in batch 0, record 0/);
   await press(guest, 'Check ballot inclusion');
   await status(guest, /Ballot confirmed in batch 0, record 0/);
+  await guest.getByRole('combobox', { name: /^Signed ballot/ }).selectOption('1');
+  await expect(guest.getByText(/Ballot confirmed in batch 0/)).toHaveCount(0);
+  await press(guest, 'Check ballot inclusion');
+  await status(guest, /Ballot confirmed in batch 0/);
+  await guest.getByLabel('Inbox batch position (optional)').fill('1');
+  await expect(guest.getByText(/Ballot confirmed in batch 0/)).toHaveCount(0);
+  await guest.getByLabel('Inbox batch position (optional)').fill('0');
+  await press(guest, 'Check ballot inclusion');
+  await status(guest, /Ballot confirmed in batch 0/);
+  await press(guest, 'Clear batch');
+  await expect(guest.getByText(/Ballot confirmed in batch 0/)).toHaveCount(0);
 
   // This veto can only be included in one block. Send the ballot while that block is still pending.
   const vetoQuery = { address: veto, abi: packedAbi };

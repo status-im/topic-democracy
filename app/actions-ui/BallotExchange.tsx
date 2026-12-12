@@ -112,11 +112,11 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
       <small>{t('JSON · Up to 128 files and 512 KiB in total', 'JSON · Até 128 arquivos e 512 KiB no total')}</small>
       {tree && <><p>{votes.length} {t('distinct ballots', 'cédulas distintas')}</p><p>{mode ? t('Inbox batch hash', 'Hash do lote') : t('Batch root', 'Raiz do lote')} <code>{mode ? keccak256(packBallots(votes)) : tree.root}</code></p>
         <button type="button" onClick={() => downloadBallot(prefix + '-batch.json', makeFile(chainId, proposal, votes, position))}>{t('Export batch', 'Exportar lote')}</button>
-        <button type="button" onClick={() => { setVotes([]); setPosition(''); setSelected(0); }}>{t('Clear batch', 'Limpar lote')}</button></>}
+        <button type="button" onClick={() => { setVotes([]); setPosition(''); setSelected(0); task.clearNotice(); }}>{t('Clear batch', 'Limpar lote')}</button></>}
       {relay && <button type="button" disabled={!verified || !voting || !tree} onClick={() => void task.run(() => submitToRelay(relay, chainId, proposal, votes))}>{t('Send ballots to relayer', 'Enviar cédulas com patrocínio')}</button>}
       <button type="button" disabled={locked || !voting || !tree} onClick={() => void task.run(publish)}>{mode ? t('Publish ballots to inbox', 'Publicar lote de cédulas') : t('Publish ballot root', 'Publicar raiz do lote')}</button>
     </fieldset>
-    {tree && <fieldset disabled={task.busy}><legend>{mode ? t('Check inbox receipt', 'Verificar recibo de inclusão') : t('Reveal a committed ballot', 'Revelar uma cédula publicada')}</legend>
+    {tree && <fieldset disabled={task.busy} onChange={task.clearNotice}><legend>{mode ? t('Check inbox receipt', 'Verificar recibo de inclusão') : t('Reveal a committed ballot', 'Revelar uma cédula publicada')}</legend>
       <label>{mode ? t('Inbox batch position (optional)', 'Posição do lote (opcional)') : t('On-chain root position', 'Posição da raiz na rede')}<input value={position} onChange={e => setPosition(e.target.value)} inputMode="numeric" placeholder={mode ? t('Search all published batches', 'Pesquisar em todos os lotes publicados') : undefined} /></label>
       <label>{mode ? t('Signed ballot', 'Cédula assinada') : t('Ballot to reveal', 'Cédula para revelar')}<select value={selected} onChange={e => setSelected(Number(e.target.value))}>{votes.map((v, i) => <option key={v.signature + v.voter} value={i}>{v.voter} · {v.choice === 2 ? t('Approve', 'A favor') : t('Reject', 'Contra')}</option>)}</select></label>
       {relay && selectedId && <RelayStatus key={relay + selectedId} url={relay} proposal={proposal} id={selectedId} />}

@@ -16,20 +16,24 @@ import { ViewWeightReceipt } from './ViewWeightReceipt.tsx';
 export function PrivateBallots({ state, data, admissionImageId, verified, settled }: {
   state: TrackState; data: NonNullable<TrackState['privateTrack']>; admissionImageId: Hex; verified: boolean; settled: boolean
 }) {
-  const { account, chainId, client, currentBlock, privateRelayerUrl, sign, transact, assertSession } = useGovernance();
+  const { account, chainId, client, currentBlock, privateRelayerUrl, sign, transact, assertSession, privateFormSignal } = useGovernance();
   const [key, setKey] = useState(''), [holder, setHolder] = useState('');
   const [pairing, setPairing] = useState(''), [choice, setChoice] = useState<1 | 2>(2), [kind, setKind] = useState<0 | 1>(0);
   const [ballot, setBallot] = useState<PrivateEnvelope>(), [id, setId] = useState(''), [position, setPosition] = useState('');
   const [relayId, setRelayId] = useState<Hex>();
+  // Keep local input separate from the envelope exported or sent to a relayer.
+  const [preparedChoice, setPreparedChoice] = useState<1 | 2>();
+  const changed = currentBlock < state.end && !settled && preparedChoice !== undefined && (choice !== preparedChoice || ballot?.kind !== kind);
   const [proving, setProving] = useState(false);
-  const task = useAction();
+  const task = useAction({ signal: privateFormSignal });
   const track = state.address;
   const beforeClose = currentBlock < state.end;
   const voting = currentBlock + 1n >= state.start && beforeClose;
   const writable = verified && !settled && !task.busy;
-  const canSubmit = writable && voting && data.key !== zeroHash;
+  const canSubmit = writable && voting && data.key !== zeroHash && !changed;
   const call = { address: track, abi: privateAbi, blockTag: 'pending' as const };
-  function load(next: PrivateEnvelope) {
+  function load(next: PrivateEnvelope, localChoice?: 1 | 2) {
+    setPreparedChoice(localChoice);
     setBallot(next); setId(sha256(next.envelope)); setPosition(''); setRelayId(undefined);
   }
   async function prove() {
@@ -42,14 +46,14 @@ export function PrivateBallots({ state, data, admissionImageId, verified, settle
     assertSession();
     setPairing(''); setProving(true);
     try {
-      const reply = await fetch(url, { method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
+      const reply = await fetch(url, { method: 'POST', signal: privateFormSignal, credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + bearer },
         body: JSON.stringify({ chainId, track, action: data.action, encryptionKey: data.key, admissionImageId,
           tallyImageId: data.image, kind, account, choice, salt, signature }) });
       if (!reply.ok) throw Error(t('Local proving failed. Start a fresh one-use prover and try again.', 'Falha ao gerar a prova local. Inicie uma nova sessão de uso único e tente novamente.'));
       const result = readProvenEnvelope(await reply.json(), chainId, track);
       if (kind !== result.kind || getAddress(result.caller) !== (kind === 0 ? zeroAddress : getAddress(account))) throw Error(t('The prover returned a different authorization mode.', 'O gerador de provas retornou outro modo de autorização.'));
-      load(result);
+      load(result, choice);
       return t('Encrypted ballot ready to publish. Keep the inclusion receipt to check it later.', 'Cédula cifrada pronta para publicação. Guarde o recibo de inclusão para conferir depois.');
     } finally { setProving(false); }
   }
@@ -112,8 +116,8 @@ export function PrivateBallots({ state, data, admissionImageId, verified, settle
     {!settled && beforeClose && data.key !== zeroHash && <fieldset disabled={!verified || task.busy}><legend>{t('Prepare on this device', 'Preparação neste dispositivo')}</legend>
       <p>{t('Start the wallet prover on this computer with ', 'Inicie o gerador de provas da carteira neste computador com ')}<code>{'node scripts/private-wallet-prover.ts ' + window.location.origin}</code>. {t('You can prepare a ballot before voting opens.', 'É possível preparar a cédula antes da abertura da votação.')}</p>
       <label>{t('One-use local prover connection', 'Conexão de uso único com o programa local')}<input type="password" autoComplete="off" value={pairing} onChange={e => setPairing(e.target.value)} /></label>
-      <label>{t('Authorization', 'Autorização')}<select value={kind} onChange={e => setKind(e.target.value === '1' ? 1 : 0)}><option value="0">{t('Wallet signature · anyone can publish', 'Assinatura pela carteira · qualquer pessoa pode publicar')}</option><option value="1">{t('Direct override · publish from your wallet', 'Substituição direta · publicar pela sua carteira')}</option></select></label>
-      <label>{t('Private choice', 'Escolha do voto privado')}<select value={choice} onChange={e => setChoice(e.target.value === '1' ? 1 : 2)}><option value="2">{t('Approve', 'A favor')}</option><option value="1">{t('Reject', 'Contra')}</option></select></label>
+      <label>{t('Authorization', 'Autorização')}<select value={kind} onChange={e => { setKind(e.target.value === '1' ? 1 : 0); task.clearNotice(); }}><option value="0">{t('Wallet signature · anyone can publish', 'Assinatura pela carteira · qualquer pessoa pode publicar')}</option><option value="1">{t('Direct override · publish from your wallet', 'Substituição direta · publicar pela sua carteira')}</option></select></label>
+      <label>{t('Private choice', 'Escolha do voto privado')}<select value={choice} onChange={e => { setChoice(e.target.value === '1' ? 1 : 2); task.clearNotice(); }}><option value="2">{t('Approve', 'A favor')}</option><option value="1">{t('Reject', 'Contra')}</option></select></label>
       <p>{t('Your wallet sees the choice when signing. The local prover uses it to encrypt and prove the command. A new direct command replaces your earlier choices on this track.', 'Sua carteira vê a escolha ao assinar. O programa local usa essa escolha para cifrar e comprovar o comando. Um novo comando direto substitui suas escolhas anteriores nesta votação.')}</p>
       <button type="button" className="primary" disabled={!account || !pairing} onClick={() => void task.run(prove)}>{t('Generate encrypted ballot locally', 'Gerar cédula cifrada neste dispositivo')}</button></fieldset>}
     <fieldset disabled={task.busy}><legend>{t('Publish or check a ballot', 'Publicar ou conferir uma cédula')}</legend>
@@ -123,7 +127,9 @@ export function PrivateBallots({ state, data, admissionImageId, verified, settle
           if (file.size > 16 * 1024) throw Error(t('Encrypted ballot file exceeds 16 KiB.', 'O arquivo da cédula cifrada excede 16 KiB.'));
           const v = JSON.parse(await file.text());
           if (v.format === 'private-inclusion' && v.version === 1 && v.chainId === chainId && getAddress(v.track) === getAddress(track)) {
-            setId(hex(v.envelopeHash, t('ciphertext hash', 'o hash do conteúdo cifrado'), 32)); setPosition(v.index === undefined ? '' : String(uint(v.index, t('inbox position', 'a posição na caixa de entrada'))));
+            const hash = hex(v.envelopeHash, t('ciphertext hash', 'o hash do conteúdo cifrado'), 32);
+            const index = v.index === undefined ? '' : String(uint(v.index, t('inbox position', 'a posição na caixa de entrada')));
+            setId(hash); setPosition(index); setPreparedChoice(undefined);
             setBallot(undefined); setRelayId(undefined); return t('Inclusion receipt loaded.', 'Recibo de inclusão carregado.');
           }
           load(readProvenEnvelope(v, chainId, track)); return t('Encrypted ballot loaded.', 'Cédula cifrada carregada.');
@@ -131,12 +137,14 @@ export function PrivateBallots({ state, data, admissionImageId, verified, settle
       }} /></label>
       <small>{t('JSON · Up to 16 KiB', 'JSON · Até 16 KiB')}</small>
       {ballot && <><p>{ballot.kind === 1 ? t('Direct override · Publish with the authorized wallet.', 'Substituição direta · Publique com a carteira autorizada.') : t('Signed ballot · Anyone can publish.', 'Cédula assinada · Qualquer pessoa pode publicar.')}</p>
-      <button type="button" onClick={() => downloadBallot('encrypted-ballot.json', ballot)}>{t('Export encrypted ballot', 'Exportar cédula cifrada')}</button>
+        {changed && <p role="alert" className="notice">{t('The choice or authorization changed. Generate a new ballot or restore the previous settings before publishing.',
+          'A escolha ou autorização mudou. Gere uma nova cédula ou restaure as opções anteriores antes de publicar.')}</p>}
+      <button type="button" disabled={changed} onClick={() => downloadBallot('encrypted-ballot.json', ballot)}>{t('Export encrypted ballot', 'Exportar cédula cifrada')}</button>
         <button type="button" className="primary" disabled={!canSubmit || !account || (ballot.kind === 1 && ballot.caller !== account)} onClick={() => void task.run(publish)}>{ballot.kind === 1 ? t('Publish direct encrypted override', 'Publicar substituição direta cifrada') : t('Publish encrypted ballot', 'Publicar cédula cifrada')}</button>
         {privateRelayerUrl && ballot.kind === 0 && <button type="button" disabled={!canSubmit} onClick={() => void task.run(relay)}>{t('Send ciphertext to relayer', 'Enviar com patrocínio')}</button>}</>}
       {relayId && privateRelayerUrl && <button type="button" onClick={() => void task.run(() => readRelayStatus(privateRelayerUrl, track, relayId, true))}>{t('Refresh private relay status', 'Atualizar estado do envio patrocinado')}</button>}
-      <label>{t('Ciphertext hash', 'Hash da cédula cifrada')}<input value={id} onChange={e => { setId(e.target.value); setPosition(''); }} spellCheck={false} /></label>
-      <label>{t('Inbox position (optional)', 'Posição na lista de cédulas (opcional)')}<input value={position} onChange={e => setPosition(e.target.value)} inputMode="numeric" /></label>
+      <label>{t('Ciphertext hash', 'Hash da cédula cifrada')}<input value={id} onChange={e => { setId(e.target.value); setPosition(''); task.clearNotice(); }} spellCheck={false} /></label>
+      <label>{t('Inbox position (optional)', 'Posição na lista de cédulas (opcional)')}<input value={position} onChange={e => { setPosition(e.target.value); task.clearNotice(); }} inputMode="numeric" /></label>
       <button type="button" disabled={!id} onClick={() => void task.run(async () => {
         const r = await findPrivateReceipt(client, track, hex(id.trim(), t('ciphertext hash', 'o hash do conteúdo cifrado'), 32), state.start, state.end, position === '' ? undefined : uint(position, t('inbox position', 'a posição na caixa de entrada')));
         if (r.match === undefined) return position === ''

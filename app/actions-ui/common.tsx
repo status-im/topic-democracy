@@ -48,7 +48,9 @@ export function useVotingToken(democracy: Address) {
   return { token, error };
 }
 export const PendingActions = createContext<Dispatch<SetStateAction<number>> | undefined>(undefined);
-export function useAction({ focusError = false, resultScope }: { focusError?: boolean; resultScope?: string } = {}) {
+export function useAction({ focusError = false, resultScope, signal }: {
+  focusError?: boolean; resultScope?: string; signal?: AbortSignal;
+} = {}) {
   const setPending = useContext(PendingActions);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ message: string }>();
@@ -59,17 +61,26 @@ export function useAction({ focusError = false, resultScope }: { focusError?: bo
     alert.current?.scrollIntoView({ block: 'center' });
   }, [error, focusError]);
   const [result, setResult] = useState<{ message: string; scope?: string }>();
+  function clearNotice() { setError(undefined); setResult(undefined); }
   async function run(action: () => Promise<string | void>) {
-    if (busy) return;
+    if (busy || signal?.aborted) return;
+    // Discarded private forms no longer own the track selector, even when
+    // a wallet or a local prover is still completing its request.
+    const release = () => setPending?.(n => n - 1);
     setPending?.(n => n + 1);
-    setBusy(true); setError(undefined); setResult(undefined);
+    signal?.addEventListener('abort', release, { once: true });
+    setBusy(true); clearNotice();
     try {
       const message = await action();
       if (message) setResult({ message, scope: resultScope });
     } catch (e) { setError({ message: explain(e) }); }
-    finally { setBusy(false); setPending?.(n => n - 1); }
+    finally {
+      signal?.removeEventListener('abort', release);
+      if (!signal?.aborted) release();
+      setBusy(false);
+    }
   }
-  return { busy, run, notice: <>
+  return { busy, run, clearNotice, notice: <>
     {busy && <p role="status" className="pending">{t('Processing…', 'Processando…')}</p>}
     {error && <p role="alert" className="error" ref={alert} tabIndex={focusError ? -1 : undefined}>{error.message}</p>}
     {result && result.scope === resultScope && <p role="status">{result.message}</p>}
