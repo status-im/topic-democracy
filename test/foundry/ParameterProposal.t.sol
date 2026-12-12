@@ -2,11 +2,12 @@
 pragma solidity 0.9.0;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DemocracyFixture, DemocracyCore, Proposal, ProposalFactory} from "./Democracy.t.sol";
+import {DemocracyCore, Proposal, ProposalFactory} from "./Democracy.t.sol";
+import {OptimisticFixture, OptimisticProposal} from "./OptimisticProposal.t.sol";
 import {PackedProposal} from "../../contracts/democracy/proposal/PackedProposal.sol";
 import {ERC20Token} from "../../contracts/token/ERC20Token.sol";
 
-contract ParameterProposalTest is DemocracyFixture {
+contract ParameterProposalTest is OptimisticFixture {
     bytes32 private constant MANIFEST = keccak256("limit choices");
     Proposal private approval;
     Proposal private veto;
@@ -277,23 +278,80 @@ contract ParameterProposalTest is DemocracyFixture {
         assertEq(destination, delegate);
     }
 
-    function _packedParents(bool approveVeto) private {
+    function _openWithWinner(ProposalFactory factory) private {
+        _mint(delegate, 10);
+        vm.prank(address(democracy));
+        democracy.setProposalFactory(0, factory);
+        _open(0);
+        _vote(approval, voter, YES);
+        _vote(choices[0], delegate, YES);
+        _vote(choices[1], voter, YES);
+        _vote(choices[2], delegate, YES);
+    }
+
+    function _executeWinner() private {
+        for (uint256 i; i < choices.length; ++i) assertTrue(choices[i].isApproved());
+        assertEq(choices[0].results(uint8(YES)), 10);
+        assertEq(choices[1].results(uint8(YES)), 100 - STAKE);
+        assertEq(choices[2].results(uint8(YES)), 10);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), STAKE);
+        vm.expectEmit(address(democracy));
+        emit DemocracyCore.ParameterSelected(address(approval), bytes32(uint256(11)));
+        (bool executed,) = democracy.executeProposal(approval);
+        assertTrue(executed);
+        assertEq(limit, 11);
+        assertEq(calls, 1);
+        assertEq(token.balanceOf(voter), 100);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), 0);
+        vm.expectRevert("Invalid proposal");
+        democracy.executeProposal(approval);
+    }
+
+    function _packedParents(bool approveVeto) private returns (address[] memory holders) {
         ProposalFactory packed = ProposalFactory(
             deployCode("PackedProposalFactory.sol:PackedProposalFactory", abi.encode(token, address(0), bytes32(0)))
         );
-        vm.prank(address(democracy));
-        democracy.setProposalFactory(0, packed);
-        _open(0);
-        _vote(approval, voter, YES);
+        _openWithWinner(packed);
         vm.roll(veto.blockStart());
         if (approveVeto) _vote(veto, voter, YES);
         vm.roll(veto.tabulationBlockEnd() + 1);
-        address[] memory holders = new address[](2);
+        holders = new address[](3);
         holders[0] = voter;
         holders[1] = address(democracy.stakeEscrow());
+        holders[2] = delegate;
         PackedProposal(address(approval)).countHolders(holders);
         PackedProposal(address(veto)).countHolders(holders);
         _finish(0);
+    }
+
+    function testPackedRecountExecutesHighestWeightChoiceOnce() public {
+        address[] memory holders = _packedParents(false);
+        for (uint256 i; i < choices.length; ++i) {
+            PackedProposal(address(choices[i])).countHolders(holders);
+            choices[i].finalize();
+        }
+        _executeWinner();
+    }
+
+    function _claimSupport(Proposal track, uint256 support) private {
+        OptimisticProposal p = OptimisticProposal(payable(address(track)));
+        _close(p);
+        uint256 supply = token.totalSupplyAt(p.voteBlockEnd());
+        _claim(p, [support, 0, 0, supply - support, supply]);
+    }
+
+    function testOptimisticAssertionsExecuteHighestWeightChoiceOnce() public {
+        _openWithWinner(_factory(address(0), false));
+        _claimSupport(approval, 100 - STAKE);
+        _claimSupport(choices[0], 10);
+        _claimSupport(choices[1], 100 - STAKE);
+        _claimSupport(choices[2], 10);
+        _claimSupport(veto, 0);
+        _finish(choices.length);
+        for (uint256 i; i < choices.length; ++i) {
+            _assertPhase(OptimisticProposal(payable(address(choices[i]))), OptimisticProposal.Phase.Accepted);
+        }
+        _executeWinner();
     }
 
     function testUnfinishedPackedChoicesPermitCancellationOnlyAfterGrace() public {
