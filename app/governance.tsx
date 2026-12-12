@@ -121,20 +121,28 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
   };
   useEffect(() => {
     if (!provider) return;
+    let listening = true;
     const update = async () => {
       const id = session.current;
       try {
         const [addresses, chainHex] = await Promise.all([provider.request({ method: 'eth_accounts' }), provider.request({ method: 'eth_chainId' })]);
-        if (id !== session.current) return;
-        if (Number(chainHex) !== chain.id) { setWalletError(t('Switch your wallet to ', 'Na carteira, selecione a rede ') + name + '.'); return; }
+        if (!listening || id !== session.current) return;
+        if (Number(chainHex) !== chain.id) throw new Error(t('Switch your wallet to ', 'Na carteira, selecione a rede ') + name + '.');
         setAccount(addresses[0] ? getAddress(addresses[0]) : undefined); setWalletError('');
-      } catch (e) { if (id === session.current) setWalletError(errorMessage(e)); }
+      } catch (e) {
+        if (listening && id === session.current) { invalidate(); setWalletError(errorMessage(e)); }
+      }
     };
     const changed = () => { invalidate(); void update(); };
     const disconnect = () => { invalidate(); setWalletError(t('Wallet disconnected.', 'Carteira desconectada.')); };
     provider.on('accountsChanged', changed); provider.on('chainChanged', changed); provider.on('disconnect', disconnect);
     void update();
-    return () => { ++session.current; provider.removeListener('accountsChanged', changed); provider.removeListener('chainChanged', changed); provider.removeListener('disconnect', disconnect); };
+    return () => {
+      listening = false;
+      provider.removeListener('accountsChanged', changed);
+      provider.removeListener('chainChanged', changed);
+      provider.removeListener('disconnect', disconnect);
+    };
   }, [provider, chain, name, invalidate]);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);

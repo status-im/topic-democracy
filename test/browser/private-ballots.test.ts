@@ -132,6 +132,16 @@ test('a private track uses the local voter prover, publishes ciphertext, verifie
   await expect(privateChoice).toHaveValue('1');
   await expect(pairing).toHaveValue('reader-pairing');
   await expect(page.getByLabel('Ciphertext hash', { exact: true })).toHaveValue(sha256(imported.envelope));
+  // A change of owner, unlike the first connection, must clear all three inputs.
+  async function selectAccount(index: number, expected: Address) {
+    await page.evaluate(detail => window.dispatchEvent(new CustomEvent('fixture:select-account', { detail })), index);
+    await expect(page.locator('.top-controls .connected')).toHaveAttribute('title', getAddress(expected), wait);
+  }
+  await selectAccount(1, recipient);
+  await expect(pairing).toHaveValue('');
+  await expect(privateChoice).toHaveValue('2');
+  await expect(page.getByLabel('Ciphertext hash', { exact: true })).toHaveValue('');
+  await selectAccount(0, wallet);
   assert.equal(await page.getByRole('button', { name: 'Vote approve' }).count(), 0);
   assert.equal(await page.getByText('Portable signed ballots', { exact: true }).count(), 0);
   const read = { address: track, abi: privateAbi };

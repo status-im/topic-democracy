@@ -87,6 +87,11 @@ export async function dashboardFixture(t: TestContext) {
     // Only points at this fixture's ephemeral Anvil unlocked test account.
     await context.addInitScript(({ rpcUrl, accountIndex }) => {
       let sequence = 0
+      const events = new EventTarget()
+      window.addEventListener('fixture:select-account', event => {
+        accountIndex = (event as CustomEvent<number>).detail
+        events.dispatchEvent(new Event('accountsChanged'))
+      })
       const provider = {
         async request({ method, params }: { method: string; params?: unknown[] }) {
           const rpcMethod = method === 'eth_requestAccounts' ? 'eth_accounts' : method
@@ -96,7 +101,8 @@ export async function dashboardFixture(t: TestContext) {
           if (result.error) throw Object.assign(new Error(result.error.message), result.error)
           return rpcMethod === 'eth_accounts' ? result.result.slice(accountIndex, accountIndex + 1) : result.result
         },
-        on() {}, removeListener() {}
+        on: events.addEventListener.bind(events),
+        removeListener: events.removeEventListener.bind(events),
       }
       window.addEventListener('eip6963:requestProvider', () => window.dispatchEvent(new CustomEvent('eip6963:announceProvider',
         { detail: { info: { uuid: 'c979d2a1-1587-409e-ad70-8c321069d381', name: 'Isolated Anvil', rdns: 'test.anvil' }, provider } })))
