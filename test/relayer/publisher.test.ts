@@ -34,11 +34,16 @@ async function setup(t: TestContext) {
     assert.equal(receipt.status, 'success');
     return receipt;
   }
+  async function publishedReplacement(store: RelayStore) {
+    const hash = keccak256(store.pending(chainId)!.variants[0]);
+    await publishedReceipt(hash);
+    return client.getTransaction({ hash });
+  }
   const chainId = client.chain.id;
   const settings = { chainId, rpcUrl, privateKey, maxFeePerGas: 5_000_000_000n, maxGas: 400_000n, batchSize: 64, confirmations: 2 };
   const signed = async (track: Address, voter: Address, choice: Choice) => ({ voter, choice,
     signature: await client.signTypedData({ account: voter, ...ballot(chainId, track, choice) }) });
-  return { client, create, signed, settings, chainId, alice, bob, payer, graph, sponsor, mineTo, publishedReceipt };
+  return { client, create, signed, settings, chainId, alice, bob, payer, graph, sponsor, mineTo, publishedReceipt, publishedReplacement };
 }
 
 class CrashAfterReservation extends RelayStore {
@@ -113,8 +118,9 @@ test('discarding an unmined blank cannot spend the reused nonce in a second reor
   await client.setNextBlockTimestamp({ timestamp: (await client.getBlock()).timestamp + 100n });
   await client.mine({ blocks: 1 });
   await publisher.tick();
-  const latest = await client.getBlock({ blockTag: 'latest' });
-  assert.deepEqual(latest.transactions, [publication.hash]);
+  const receipt = await publishedReceipt(publication.hash);
+  const replayed = await client.getBlock({ blockHash: receipt.blockHash });
+  assert.deepEqual(replayed.transactions, [publication.hash]);
   await publisher.tick();
   assert.equal(store.status(reject)?.state, 'confirmed');
   legacy.restore();
@@ -147,7 +153,10 @@ test('a restored blank receipt prevents duplicate spending and frees a displaced
   legacy.restore();
   await publishedReceipt(await client.sendRawTransaction({ serializedTransaction: original.raw }));
   const restarted = await createPublisher(config, store);
-  for (let n = 0; n < 4; n++) await restarted.tick();
+  await restarted.tick(); // Release the displaced vote.
+  await restarted.tick(); // Confirm the original blank and publish the displaced vote.
+  await publishedReceipt(store.pending(chainId)!.hash);
+  await restarted.tick();
   assert.equal(store.status(blank)?.transactionHash, original.hash);
   assert.equal(store.status(blank)?.batch, '0');
   assert.equal(store.status(reject)?.state, 'confirmed');
@@ -156,7 +165,7 @@ test('a restored blank receipt prevents duplicate spending and frees a displaced
 });
 
 test('a blank nonce repair leaves gas for the next first write and can itself be orphaned', async t => {
-  const { client, create, signed, settings, chainId, alice, bob, publishedReceipt } = await setup(t);
+  const { client, create, signed, settings, chainId, alice, bob, publishedReceipt, publishedReplacement } = await setup(t);
   const { track } = await create();
   const store = new RelayStore(':memory:');
   t.after(() => store.close());
@@ -173,21 +182,31 @@ test('a blank nonce repair leaves gas for the next first write and can itself be
   const second = await client.snapshot();
   const legacy = useLegacyTrack(t);
   await client.mine({ blocks: 1 });
-  for (let n = 0; n < 4; n++) await publisher.tick();
+  await publisher.tick();
+  await publishedReceipt(keccak256(store.pending(chainId)!.repair!));
+  await publisher.tick();
+  await publisher.tick();
+  await publishedReplacement(store);
+  await publisher.tick();
   assert.equal(store.status(blank)?.state, 'failed');
   assert.equal(store.status(reject)?.state, 'confirmed');
   assert.equal(store.status(reject)?.batch, '0');
   await client.revert({ id: second });
   legacy.restore();
   await client.mine({ blocks: 1 });
-  for (let n = 0; n < 4; n++) await publisher.tick();
+  await publisher.tick();
+  await publishedReceipt(original.hash);
+  await publisher.tick();
+  await publisher.tick();
+  await publishedReceipt(store.pending(chainId)!.hash);
+  await publisher.tick();
   assert.equal(store.status(blank)?.transactionHash, original.hash);
   assert.equal(store.status(blank)?.state, 'confirmed');
   assert.equal(store.status(reject)?.batch, '1');
 });
 
 test('a zero-tip ballot and its compatible replacement confirm without raising the tip', async t => {
-  const { client, create, signed, settings, chainId, alice, bob, publishedReceipt } = await setup(t);
+  const { client, create, signed, settings, chainId, alice, bob, publishedReceipt, publishedReplacement } = await setup(t);
   const { track } = await create();
   const snapshot = await client.snapshot();
   const store = new RelayStore(':memory:');
@@ -203,7 +222,7 @@ test('a zero-tip ballot and its compatible replacement confirm without raising t
   await client.mine({ blocks: 1 });
   useLegacyTrack(t);
   await publisher.tick();
-  const replacement = (await client.getBlock({ blockTag: 'latest', includeTransactions: true })).transactions[0];
+  const replacement = await publishedReplacement(store);
   assert.equal(replacement.maxPriorityFeePerGas, 0n);
   await publisher.tick();
   assert.equal(store.status(reject)?.state, 'confirmed');
@@ -254,7 +273,7 @@ test('a second fork can require more gas than a saved replacement and still rest
 });
 
 test('a compatible replacement estimates gas against the new empty inbox', async t => {
-  const { client, create, signed, settings, chainId, alice, bob, payer, sponsor, publishedReceipt } = await setup(t);
+  const { client, create, signed, settings, chainId, alice, bob, payer, sponsor, publishedReceipt, publishedReplacement } = await setup(t);
   const { track } = await create();
   const snapshot = await client.snapshot();
   await publishedReceipt(await client.writeContract({ address: track, abi: packedAbi, functionName: 'submitBallots',
@@ -276,9 +295,8 @@ test('a compatible replacement estimates gas against the new empty inbox', async
   await capped.tick();
   assert.equal(await client.getTransactionCount({ address: sponsor.address }), 0);
   await publisher.tick();
-  const replacement = (await client.getBlock({ blockTag: 'latest', includeTransactions: true })).transactions[0];
+  const replacement = await publishedReplacement(store);
   assert.ok(replacement.gas > parseTransaction(original.raw).gas! && replacement.gas <= settings.maxGas);
-  await publishedReceipt(replacement.hash);
   await publisher.tick();
   assert.equal(store.status(blank)?.state, 'failed');
   assert.equal(store.status(reject)?.state, 'confirmed');
@@ -286,7 +304,7 @@ test('a compatible replacement estimates gas against the new empty inbox', async
 });
 
 test('a replacement waits for the recreated track to open', async t => {
-  const { client, create, signed, settings, chainId, alice, bob, sponsor, mineTo, publishedReceipt } = await setup(t);
+  const { client, create, signed, settings, chainId, alice, bob, sponsor, mineTo, publishedReceipt, publishedReplacement } = await setup(t);
   const snapshot = await client.snapshot();
   const { track } = await create();
   const store = new RelayStore(':memory:');
@@ -304,12 +322,13 @@ test('a replacement waits for the recreated track to open', async t => {
   assert.equal(await client.getTransactionCount({ address: sponsor.address }), 0);
   await mineTo(later.start - 1n);
   await publisher.tick();
+  await publishedReplacement(store);
   await publisher.tick();
   assert.equal(store.status(reject)?.state, 'confirmed');
 });
 
 test('an orphaned mixed batch preserves the next nonce and both possible receipt positions', async t => {
-  const { client, create, signed, settings, chainId, alice, bob, publishedReceipt } = await setup(t);
+  const { client, create, signed, settings, chainId, alice, bob, publishedReceipt, publishedReplacement } = await setup(t);
   const { track } = await create();
   const store = new RelayStore(':memory:');
   t.after(() => store.close());
@@ -333,7 +352,7 @@ test('an orphaned mixed batch preserves the next nonce and both possible receipt
   await client.mine({ blocks: 1 });
   const legacy = useLegacyTrack(t);
   await publisher.tick();
-  const replacement = (await client.getBlock({ blockTag: 'latest', includeTransactions: true })).transactions[0];
+  const replacement = await publishedReplacement(store);
   assert.equal(replacement.to?.toLowerCase(), track.toLowerCase());
   assert.equal(replacement.input, encodeFunctionData({ abi: packedAbi, functionName: 'submitBallots',
     args: [packBallots([approval])] }));
