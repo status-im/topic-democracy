@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createPublicClient, custom, getContract, parseAbi, parseEventLogs, toFunctionSelector, zeroAddress, zeroHash } from 'viem';
+import { createPublicClient, custom, getContract, parseAbi, parseEventLogs, zeroAddress, zeroHash } from 'viem';
 import { proveERC20Weight } from '../../app/actions-ui/erc20Proof.ts';
 import { optimisticAbi } from '../../app/actions-ui/optimistic.ts';
 import { checkAssertionWindow, checkClaimWindow } from '../../app/actions-ui/proofSnapshot.ts';
 import { readFactory } from '../../app/actions-ui/spawnFactory.ts';
 import { exportElection } from '../../scripts/export-election.ts';
+import { legacyReader } from './legacyTrack.ts';
 import { startProofChain } from './proofChain.ts';
 
 const factoryAbi = parseAbi([
@@ -18,10 +19,7 @@ const verifierAbi = parseAbi(['function IMAGE() view returns(bytes32)']);
 test('new proposals require a blank-aware implementation for both receipt electorates and claims', async t => {
   const { client, deploy } = await startProofChain(t);
   const reader = createPublicClient({ transport: custom({ request: client.request }), cacheTime: 0 });
-  const legacy = createPublicClient({ transport: custom({ request: async ({ method, params }) => {
-    if (method === 'eth_call' && params[0].data.startsWith(toFunctionSelector('getVoteHash(uint8)'))) return zeroHash;
-    return client.transport.request({ method, params });
-  } }) });
+  const legacy = legacyReader(client);
   const source = await deploy('MiniMeToken', [zeroAddress, zeroAddress, 0n, 'Votes', 0, 'V', true]);
   const verifier = await deploy('JournalFixture', [], 'PackedProposal.t');
   const image = await reader.readContract({ address: verifier, abi: verifierAbi, functionName: 'IMAGE' });
@@ -50,11 +48,7 @@ test('the mined closing block includes the last vote even when the only posting 
     [source, false, verifier, image, zeroAddress, 8n, 4n, 3600n, 3600n, sender]) });
   const at = await client.getBlockNumber();
   const snapshot = await readFactory(reader, factory.address, at);
-  const legacy = createPublicClient({ transport: custom({ request: async ({ method, params }) => {
-    if (method === 'eth_call' && params[0].to.toLowerCase() === snapshot.base.toLowerCase() &&
-        params[0].data.startsWith(toFunctionSelector('getVoteHash(uint8)'))) return zeroHash;
-    return client.transport.request({ method, params });
-  } }) });
+  const legacy = legacyReader(client, snapshot.base);
   await assert.rejects(readFactory(legacy, factory.address, at), /older optimistic tally format/);
   await assert.rejects(checkClaimWindow(legacy, source, factory.address, { tabulationDelay: '5', quorum: 2 }, at),
     /older optimistic tally format/);

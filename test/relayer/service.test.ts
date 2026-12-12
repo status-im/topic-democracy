@@ -8,13 +8,14 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { getAddress, getContract, keccak256, parseAbi, parseEventLogs, toFunctionSelector, zeroHash, type Hex } from 'viem';
+import { getAddress, getContract, keccak256, parseAbi, parseEventLogs, zeroHash, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { leafFor, makeFile, type SignedBallot } from '../../app/actions-ui/ballotFiles.ts';
 import { packedAbi, packBallots } from '../../app/actions-ui/packedInbox.ts';
 import { relayConfig } from '../../relayer/config.ts';
 import { startRelayer } from '../../relayer/server.ts';
 import { ballot } from '../../utils/signedVote.ts';
+import { useLegacyTrack } from '../integration/legacyTrack.ts';
 import { startProofChain } from '../integration/proofChain.ts';
 
 test('sponsors valid HTTP submissions, preserves opposing votes and serves durable receipts from the CLI after restart', { timeout: 30_000 }, async t => {
@@ -73,19 +74,10 @@ test('sponsors valid HTTP submissions, preserves opposing votes and serves durab
   assert.equal((await get(ids[1])).status, 404);
 
   // A two-choice track can accept these bytes but would silently skip Bob's blank.
-  const realFetch = globalThis.fetch;
-  const legacy = t.mock.method(globalThis, 'fetch', (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
-    if (typeof init?.body === 'string') {
-      const request = JSON.parse(init.body);
-      if (request.method === 'eth_call' && request.params[0].data.startsWith(toFunctionSelector('getVoteHash(uint8)'))) {
-        return Response.json({ jsonrpc: '2.0', id: request.id, result: '0x' });
-      }
-    }
-    return realFetch(url, init);
-  });
+  const legacy = useLegacyTrack(t);
   assert.equal((await post(file)).status, 409);
   assert.equal((await get(ids[0])).status, 404);
-  legacy.mock.restore();
+  legacy.restore();
 
   const accepted = await post(file);
   assert.equal(accepted.status, 202);

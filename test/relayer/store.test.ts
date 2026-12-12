@@ -27,6 +27,75 @@ function database(t: TestContext) {
   return path;
 }
 
+test('older unmined failure anchors cannot authorize a repair ahead of the same nonce', async t => {
+  const store = new RelayStore(':memory:');
+  t.after(() => store.close());
+  const signer = privateKeyToAccount(toHex(1, { size: 32 }));
+  const { ids } = store.enqueue(chain, track, [await sign(1, 4), await sign(2, 1)], 2);
+  const tx = { chainId: chain, nonce: 0, to: track, gas: 100_000n, maxFeePerGas: 20n, maxPriorityFeePerGas: 1n };
+  const first = await signer.signTransaction({ ...tx, data: '0x04' });
+  const second = await signer.signTransaction({ ...tx, data: '0x01' });
+  store.markSubmitted(chain, track, [ids[0]], keccak256(first), first);
+  store.fail(keccak256(first), 'Unmined blank', block);
+  store.markSubmitted(chain, track, [ids[1]], keccak256(second), second);
+  store.reopenAnchor(chain, block.hash, [track]);
+  assert.equal(store.needsNonceRepair(keccak256(first)), false);
+  assert.ok(store.suspendBlanks(store.pending(chain)!, chain, block));
+  assert.equal(store.pending(chain)?.raw, second);
+  assert.equal(store.status(ids[0])?.state, 'failed');
+});
+
+test('upgrading a queue retains signed alternatives and compacted receipt positions across restarts', async t => {
+  const path = database(t);
+  const votes = [await sign(1, 4), await sign(2, 1)];
+  const replacement = '0x1234';
+  let store = new RelayStore(path);
+  try {
+    const { ids } = store.enqueue(chain, track, votes, 2);
+    store.markSubmitted(chain, track, ids, hash, raw);
+    store.confirm(hash, 7n, block, false);
+    store.close();
+    const legacy = new DatabaseSync(path);
+    try {
+      legacy.exec('CREATE TABLE compatible_batches (original TEXT PRIMARY KEY, raw TEXT, mined_hash TEXT)');
+      legacy.prepare('INSERT INTO compatible_batches VALUES (?,?,?)').run(hash, replacement, keccak256(replacement));
+    } finally { legacy.close(); }
+    store = new RelayStore(path);
+    assert.equal(store.status(ids[1])?.transactionHash, keccak256(replacement));
+    assert.equal(store.status(ids[1])?.record, 0);
+    store.reopenAnchor(chain, block.hash, [track]);
+    assert.deepEqual(store.pending(chain)?.variants, [replacement]);
+    assert.ok(store.reserveVariant(hash, '0xabcd', true, 1));
+    assert.equal(store.reserveVariant(hash, '0xffff', true, 1), false);
+    store.confirm(hash, 2n, block, false, { hash: keccak256(replacement), raw: replacement });
+    store.finalizeThrough(chain, block.number, store.observationRevision());
+    store.close();
+    store = new RelayStore(path);
+    assert.equal(store.hasAnchors(chain), false);
+    assert.deepEqual(store.status(ids[1]), {
+      id: ids[1], track, state: 'confirmed', transactionHash: keccak256(replacement), batch: '2', record: 0
+    });
+  } finally { store.close(); }
+});
+
+test('a reverted replacement reports the mined hash until its block is orphaned', async t => {
+  const store = new RelayStore(':memory:');
+  t.after(() => store.close());
+  const { ids } = store.enqueue(chain, track, [await sign(1, 4), await sign(2, 1)], 2);
+  store.markSubmitted(chain, track, ids, hash, raw);
+  const replacement = '0x1234';
+  assert.ok(store.reserveVariant(hash, replacement, true, 0));
+  store.fail(hash, 'Publication reverted.', block, { hash: keccak256(replacement), raw: replacement });
+  for (const id of ids) {
+    assert.equal(store.status(id)?.state, 'failed');
+    assert.equal(store.status(id)?.transactionHash, keccak256(replacement));
+    assert.equal(store.status(id)?.record, undefined);
+  }
+  store.reopenAnchor(chain, block.hash, [track]);
+  assert.equal(store.pending(chain)?.variants[0], replacement);
+  for (const id of ids) assert.equal(store.status(id)?.transactionHash, hash);
+});
+
 test('opening a two-choice queue preserves its records and capacity when adding blank ballots', async t => {
   const path = database(t);
   const [yes, no, blank] = await Promise.all([sign(2, 2), sign(3, 1), sign(4, 4)]);
@@ -84,7 +153,7 @@ test('durable signed batches retain their original transaction and calldata orde
     restarted.bind(chain, sponsor);
     assert.throws(() => restarted.bind(1, sponsor), /different chain or sponsor/);
     assert.throws(() => restarted.bind(chain, yes.voter), /different chain or sponsor/);
-    assert.deepEqual(restarted.pending(chain), { hash, raw, track, ids: [ids[1], ids[0]], blankCount: 0 });
+    assert.deepEqual(restarted.pending(chain), { hash, raw, track, ids: [ids[1], ids[0]], blankCount: 0, variants: [] });
     restarted.expire(chain, track, block);
     assert.equal(restarted.hasAnchors(chain), false);
     // Retrying an accepted ballot is safe even after an operator lowers either limit.

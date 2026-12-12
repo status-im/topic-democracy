@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { concatHex, createPublicClient, custom, getContract, parseAbi, parseEventLogs, toFunctionSelector, toHex, zeroAddress, zeroHash } from 'viem';
+import { concatHex, createPublicClient, custom, getContract, parseAbi, parseEventLogs, toHex, zeroAddress, zeroHash } from 'viem';
 import type { Hash } from 'viem';
 import { exportElection } from '../../scripts/export-election.ts';
 import { ballot } from '../../utils/signedVote.ts';
+import { legacyReader } from './legacyTrack.ts';
 import { startProofChain } from './proofChain.ts';
 
 const createdEvent = parseAbi(['event InstanceCreated(address instance)']);
@@ -89,10 +90,7 @@ test('a signed blank excludes its whole delegation path from supply thresholds b
   await mined(graph.write.delegate([abstainer], { account: follower }));
   await mined(graph.write.delegate([delegate], { account: abstainer }));
   const factory = getContract({ client, abi: factoryAbi, address: await deploy('PackedProposalFactory', [source.address, zeroAddress, zeroHash]) });
-  const legacy = createPublicClient({ transport: custom({ request: async ({ method, params }) => {
-    if (method === 'eth_call' && params[0].data.startsWith(toFunctionSelector('getVoteHash(uint8)'))) return zeroHash;
-    return client.transport.request({ method, params });
-  } }) });
+  const legacy = legacyReader(client);
   // 36 of the remaining 60 passes an absolute majority but ties the strict qualified threshold.
   for (const [quorum, approved] of [[1, true], [0, false]] as const) {
     const start = await client.getBlockNumber() + 1n;
