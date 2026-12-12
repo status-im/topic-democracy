@@ -203,6 +203,7 @@ contract ProposalBase is ProposalAbstract, MessageSigned {
         view 
         returns (address) 
     {
+        require(_position < signatures.length, "Unknown ballot batch");
         bytes32 digest = voteHash(_vote);
         address voter = recoverAddress(digest, _signature);
         bytes32 leaf = keccak256(abi.encodePacked(bytes1(0), digest, voter, _signature));

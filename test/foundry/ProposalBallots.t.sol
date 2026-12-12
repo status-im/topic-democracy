@@ -40,6 +40,21 @@ contract ProposalBallotsTest is GovernanceFixture {
         p.tabulateSigned(choice, index, new bytes32[](0), sig);
     }
 
+    function testMissingBatchIsDistinctFromInvalidProof() public {
+        ProposalBase p = _openProposal();
+        bytes memory sig = _signature(1, p.getVoteHash(YES));
+        bytes32[] memory proof = new bytes32[](0);
+        vm.expectRevert("Unknown ballot batch");
+        p.checkSignedVote(YES, 0, proof, sig);
+        _commit(p, 1, YES);
+        assertEq(p.checkSignedVote(YES, 0, proof, sig), vm.addr(1));
+        _tabulation(p);
+        vm.expectRevert("Unknown ballot batch");
+        p.tabulateSigned(YES, 1, proof, sig);
+        vm.expectRevert("Invalid proof");
+        p.tabulateSigned(NO, 0, proof, sig);
+    }
+
     function testMerkleProofBindsSignerChoiceChainAndProposal() public {
         address alice = vm.addr(1);
         address bob = vm.addr(2);
