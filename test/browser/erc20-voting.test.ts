@@ -229,6 +229,9 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
   await press('Process next 64 records');
   await expect(page.getByRole('status').filter({ hasText: 'Processed 1 of 1' })).toBeVisible(wait);
   await expect(page.getByRole('button', { name: 'Find effective voter' })).toBeEnabled(wait);
+  await expect(approvalPanel.getByText('No delegate has voted', { exact: true })).toBeVisible(wait);
+  await press('Find effective voter');
+  await expect(page.getByRole('status').filter({ hasText: `Voting address ${getAddress(holder)} recorded its own ballot.` })).toBeVisible(wait);
   const steps = page.getByLabel('Delegation steps per transaction');
   if (whole) await expect(steps).toHaveCount(0);
   else {
@@ -252,6 +255,12 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
     await expect.poll(() => client.readContract({ address: proposal, abi: parseAbi(['function counted(address) view returns (bool)']),
       functionName: 'counted', args: [zeroAddress] }), wait).toBe(true);
     assert.equal(await countInput(), encodeFunctionData({ abi: packedAbi, functionName: 'countHolders', args: [[zeroAddress]] }));
+    const tabulated = encodeFunctionData({ abi: packedAbi, functionName: 'tabulated', args: [zeroAddress] });
+    await Promise.all([
+      page.waitForRequest(r => r.url() === new URL(rpcUrl).href && r.method() === 'POST' && r.postDataJSON().params?.[0]?.data === tabulated),
+      press('Find effective voter')
+    ]);
+    await expect(page.getByRole('status').filter({ hasText: 'No delegate has voted.' })).toBeVisible(wait);
   }
   if (whole) {
     await advance(close + 45n);

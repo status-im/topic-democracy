@@ -4,6 +4,7 @@ import type { Address, Hex, PublicClient } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import { explain } from './common.tsx';
 import { tokenAbi, track, unsupportedRead } from './contracts.ts';
+import { readEffectiveVoter } from './effectiveVoter.ts';
 import { readERC20Source, storageWeightAbi } from './erc20Proof.ts';
 import type { ViewPolicy } from './viewWeight.ts';
 import { cachedWeight } from './proofSnapshot.ts';
@@ -101,10 +102,8 @@ export function useTrackState(address: Address) {
         account && currentBlock >= r.end ? (async () => {
           const p = await progressRead;
           if (p && p.replayed !== p.batches) return undefined;
-          const choice = await client.readContract({ ...query, functionName: 'voteMap', args: [account] });
-          if (choice) return account;
-          try { return await client.readContract({ ...query, functionName: 'delegateOf', args: [account] }); }
-          catch (e) { return String(e).includes('No delegate voted') ? 'No delegate has voted' : 'Lookup unavailable'; }
+          try { return await readEffectiveVoter(client, address, account, currentBlock, !!p) ?? 'No delegate has voted'; }
+          catch { return 'Lookup unavailable'; }
         })() : undefined,
         progressRead, r.optimisticPolicy ? readOptimisticState(client, address, currentBlock, r.optimisticPolicy, account) : undefined
       ]);

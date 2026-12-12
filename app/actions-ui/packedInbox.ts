@@ -12,6 +12,7 @@ export const packedAbi = parseAbi([
   'function pinSnapshot()', 'function inboxCount() view returns (uint256)', 'function batchCount() view returns (uint256)',
   'function blockStart() view returns (uint256)', 'function voteBlockEnd() view returns (uint256)',
   'function processedRecords(uint256) view returns (uint256)', 'function counted(address) view returns (bool)',
+  'function tabulated(address) view returns (address)',
   'function imageId() view returns (bytes32)', 'function snapshotHash() view returns (bytes32)',
   'function journalDigest(uint256[5]) view returns (bytes32)',
   'function submitTallyProof(bytes,uint256,uint256,uint256,uint256,uint256)',

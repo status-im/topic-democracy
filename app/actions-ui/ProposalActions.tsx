@@ -4,6 +4,7 @@ import { useGovernance } from '../governance.tsx';
 import type { DemocracyItem, ProposalItem } from '../model.ts';
 import { address, useAction, WalletPrompt } from './common.tsx';
 import { governance, track, unsupportedRead } from './contracts.ts';
+import { readEffectiveVoter } from './effectiveVoter.ts';
 import { BallotExchange } from './BallotExchange.tsx';
 import { acceptsVoteAt, canFinalizeAt, completeRecount, needsSupply, TrackSummary, useTrackState } from './TrackSummary.tsx';
 import type { TrackState } from './TrackSummary.tsx';
@@ -108,10 +109,13 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
   const nativeETH = !!window && window.token.toLowerCase() === addresses.NativeETHWeight?.toLowerCase();
   async function resolve() {
     const who = source();
-    const voted = await client.readContract({ address: selected, abi: track, functionName: 'voteMap', args: [who] });
-    if (voted !== 0) return `Voting address ${who} recorded its own ballot.`;
-    const voter = await client.readContract({ address: selected, abi: track, functionName: 'delegateOf', args: [who] });
-    return `Effective voter at snapshot block ${window?.end} is ${voter}.`;
+    const { number: blockNumber, hash } = await client.getBlock({ blockTag: 'latest' });
+    if (!window || blockNumber < window.end) throw Error('Wait until voting closes.');
+    const voter = await readEffectiveVoter(client, selected, who, blockNumber, !!packed);
+    if ((await client.getBlock({ blockNumber })).hash !== hash) throw Error('Chain reorganized during the voter lookup. Try again.');
+    if (!voter) return 'No delegate has voted.';
+    if (voter === who) return `Voting address ${who} recorded its own ballot.`;
+    return `Effective voter at snapshot block ${window.end} is ${voter}.`;
   }
   async function settle() {
     if (!verified || proposal.settled !== undefined) throw Error('Verified pending proposal required.');
@@ -148,7 +152,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
         {supplyRequired && <button type="button" disabled={locked || currentBlock <= window.end || window.result !== 0} onClick={() => void task.run(() => proveERC20Weight(client, transact, window.token, window.end))}>Prove ERC-20 supply</button>}
       </>}
       {window && (!window.progress || window.progress.replayed === window.progress.batches) &&
-        <button type="button" disabled={task.busy || currentBlock < window.end} onClick={() => void task.run(resolve)}>Find effective voter</button>}
+        <button type="button" disabled={task.busy || currentBlock < window.end || window.observedAt < window.end} onClick={() => void task.run(resolve)}>Find effective voter</button>}
       {!packed && <>
         <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDirect', [source()], 'Direct vote tabulated.'))}>Tabulate direct vote</button>
         <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDelegated', [source(), true], 'Delegated weight tabulated.'))}>Tabulate delegated weight</button>

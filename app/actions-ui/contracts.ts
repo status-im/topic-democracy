@@ -51,7 +51,8 @@ export const track = parseAbi([
   'function blockStart() view returns (uint256)', 'function voteBlockEnd() view returns (uint256)',
   'function signedRevealBlockEnd() view returns (uint256)',
   'function tabulationBlockEnd() view returns (uint256)', 'function result() view returns (uint8)',
-  'function delegateOf(address) view returns (address)', 'function voteMap(address) view returns (uint8)',
+  'function voteMap(address) view returns (uint8)', 'function cachedDelegateOf(address) view returns (address)',
+  'function delegateOf(address) view returns (address)',
   'function token() view returns (address)', 'function delegation() view returns (address)',
   'function quorum() view returns (uint8)', 'function results(uint8) view returns (uint256)',
   'event VoteSignatures(uint256 position,bytes32 merkleTree)'
