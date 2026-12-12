@@ -1,8 +1,9 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { ContractFunctionZeroDataError, encodeFunctionData, getAddress, toHex, zeroAddress, zeroHash } from 'viem';
-import { governance } from '../../app/actions-ui/contracts.ts';
+import { ContractFunctionRevertedError, ContractFunctionZeroDataError, encodeErrorResult, encodeFunctionData, getAddress, toHex, zeroAddress, zeroHash } from 'viem';
+import { governance, track } from '../../app/actions-ui/contracts.ts';
+import { canFinalizeAt, useTrackState } from '../../app/actions-ui/TrackSummary.tsx';
 import { checkClaimWindow, reviewExceptions } from '../../app/actions-ui/proofSnapshot.ts';
 import { ProposedExceptions, readQuorumExceptions } from '../../app/actions-ui/QuorumExceptions.tsx';
 import { ProposalForm } from '../../app/actions-ui/ProposalForm.tsx';
@@ -67,15 +68,16 @@ function renderReplacement(current = [], delay = 4n, quorum = 2) {
     if (functionName === 'quorumExceptions' && values.legacy) throw new ContractFunctionZeroDataError({ functionName });
     return values[functionName];
   });
-  const client = { readContract, getBlockNumber: async () => 20n, call: async () => ({}) };
+  const client = { readContract, getBlockNumber: async () => values.head ?? 20n, call: async () => ({}),
+    getLogs: vi.fn(async () => values.created ?? []) };
   const publish = vi.fn(async () => ({ digest: zeroHash }));
   const transact = vi.fn(async () => ({ logs: [] }));
-  useGovernance.mockReturnValue({ addresses: {}, chainId: 1, client, topics, account: reserve, storage: { publish }, transact });
+  useGovernance.mockReturnValue({ addresses: {}, chainId: 1, client, topics, currentBlock: 20n, account: reserve, storage: { publish }, transact });
   const form = () => <ProposalForm democracy={{ address: democracy, quorumExceptions: values.quorumExceptions }} topic={root} />;
   const { rerender } = render(form());
   change('Proposal name', 'Update reserves');
   change('Action', 'exceptions');
-  return { readContract, values, publish, transact, sync: () => rerender(form()) };
+  return { readContract, values, topics, publish, transact, sync: () => rerender(form()) };
 }
 
 it('warns about short optimistic posting windows on the affected democracy before submitting a list change', async () => {
@@ -97,6 +99,73 @@ it('warns about short optimistic posting windows on the affected democracy befor
   change('Calldata', encodeFunctionData({ abi: governance, functionName: 'setQuorumExceptions', args: [[reserve, reserve]] }));
   await review();
   expect(screen.getByRole('alert').textContent).toBe(warning);
+});
+
+it('reviews uppercase advanced calldata as the same exception change and guards submission', async () => {
+  const { values, publish, transact } = renderReplacement();
+  change('Action', 'advanced');
+  change('Destination contract', democracy);
+  const data = encodeFunctionData({ abi: governance, functionName: 'setQuorumExceptions', args: [[reserve]] });
+  change('Calldata', '0x' + data.slice(2).toUpperCase());
+  const submit = await review();
+  expect(screen.getByText('Proposed quorum exceptions').nextElementSibling.textContent).toBe(reserve);
+  expect(screen.getByRole('alert').textContent).toMatch(/Root.*5 blocks/);
+  values.quorumExceptions = [democracy];
+  fireEvent.click(submit);
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/exceptions changed/i));
+  expect(publish).not.toHaveBeenCalled();
+  expect(transact).not.toHaveBeenCalled();
+});
+
+it('invalidates the review when a new topic needs a longer posting window', async () => {
+  const { topics, sync } = renderReplacement([], 10n);
+  change('Excluded accounts', reserve);
+  await review();
+  expect(screen.queryByRole('alert')).toBeNull();
+  topics.push({ ...topics[0], id: '0x03', title: 'New topic', tabulationDelay: 4n });
+  sync();
+  expect(screen.queryByRole('button', { name: 'Submit proposal' })).toBeNull();
+  expect(screen.getByRole('alert').textContent).toMatch(/review.*again/i);
+  await review();
+  expect(screen.getByRole('alert').textContent).toMatch(/New topic.*5 blocks/);
+});
+
+it.each(['base', 'token', 'topic'])('rechecks the %s during publication of a replacement', async field => {
+  const { values, topics, sync, publish, transact } = renderReplacement([], 10n);
+  change('Excluded accounts', reserve);
+  publish.mockImplementationOnce(async () => {
+    if (field === 'topic') topics[1] = { ...topics[1], proposalFactory: democracy };
+    else values[field] = democracy;
+    sync();
+    return { digest: zeroHash };
+  });
+  fireEvent.click(await review());
+  expect((await screen.findByRole('alert')).textContent).toMatch(/review.*again/i);
+  expect(transact).not.toHaveBeenCalled();
+});
+
+it.each(['implementation', 'factory', 'creation'])('detects a change in topic %s between directory scans', async reason => {
+  const { values, publish, transact } = renderReplacement([], 10n, 1);
+  change('Excluded accounts', reserve);
+  const submit = await review();
+  values.head = 21n;
+  values.topicInfo = { proposalFactory: reason === 'factory' ? democracy : reserve };
+  if (reason === 'implementation') values.base = democracy;
+  if (reason === 'creation') values.created = [{ eventName: 'TopicCreated' }];
+  fireEvent.click(submit);
+  expect((await screen.findByRole('alert')).textContent).toMatch(/review.*again/i);
+  expect(publish).not.toHaveBeenCalled();
+  expect(transact).not.toHaveBeenCalled();
+});
+
+it('allows a reviewed replacement after an unrelated block', async () => {
+  const { values, transact } = renderReplacement([], 10n, 1);
+  change('Excluded accounts', reserve);
+  const submit = await review();
+  values.head = 21n;
+  values.topicInfo = { proposalFactory: reserve };
+  fireEvent.click(submit);
+  await waitFor(() => expect(transact).toHaveBeenCalledOnce());
 });
 
 it.each([1, 2])('warns when a replacement still needs more time with an original list of length %i', async count => {
@@ -214,12 +283,40 @@ it('skips enrolled ballots and distinguishes an unavailable factory from a short
   const values = { token: reserve, blockHashes: zeroHash, storageRoots: zeroHash, base: reserve,
     enrollmentRequired: true, reviewBlocks: 3600n, responseBlocks: 3600n, collateral: zeroAddress };
   const client = { readContract: async ({ functionName }) => values[functionName] };
-  expect(await reviewExceptions(client, democracy, topics, [reserve], 20n)).toEqual([]);
+  expect((await reviewExceptions(client, democracy, topics, [reserve], 20n)).warnings).toEqual([]);
   client.readContract = async ({ functionName }) => {
     if (functionName === 'base') throw Error('RPC unavailable');
     return values[functionName];
   };
   await expect(reviewExceptions(client, democracy, topics, [reserve], 20n)).rejects.toThrow('RPC unavailable');
+});
+
+it.each([
+  ['simple majority', 2, 20n, true],
+  ['unused veto', 1, 0n, true],
+  ['absolute majority with approvals', 1, 20n, false]
+])('keeps ERC-20 track actions available for %s when excluded balances exceed supply', async (_, quorum, approves, canFinalize) => {
+  const hash = toHex(1, { size: 32 });
+  const client = {
+    getBlock: async () => ({ hash }),
+    readContract: async ({ functionName, args }) => {
+      if (functionName === 'enrollmentRequired') throw new ContractFunctionZeroDataError({ functionName });
+      if (functionName === 'quorumSupply') {
+        const data = encodeErrorResult({ abi: track, errorName: 'InvalidQuorumSupply' });
+        throw new ContractFunctionRevertedError({ abi: track, functionName, data });
+      }
+      if (functionName === 'results') return args[0] === 2 ? approves : 0n;
+      return { token: democracy, asset: reserve, voteBlockEnd: 10n, tabulationBlockEnd: 15n, result: 0,
+        quorum, quorumExceptions: [reserve], decimals: 0, symbol: 'V' }[functionName] ?? 0n;
+    }
+  };
+  useGovernance.mockReturnValue({ addresses: {}, client, currentBlock: 20n, currentBlockHash: hash });
+  const { result } = renderHook(() => useTrackState(democracy));
+  await waitFor(() => expect(result.current.state || result.current.error).toBeTruthy());
+  expect(result.current.error).toBe('');
+  expect(result.current.state.total).toBeUndefined();
+  expect(result.current.state.supplyError).toMatch(/excluded balances exceed/i);
+  expect(canFinalizeAt(result.current.state, 21n)).toBe(canFinalize);
 });
 
 it.each([8, 1])('recovers from an expensive supply read with a batch size of %i', async size => {

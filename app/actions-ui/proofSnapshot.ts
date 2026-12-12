@@ -2,20 +2,20 @@ import { BaseError, ContractFunctionRevertedError, keccak256, parseAbi, toHex, t
 import type { Address, Hex, PublicClient, RpcBlock } from 'viem';
 import type { useGovernance } from '../governance.tsx';
 import type { TopicItem } from '../model.ts';
-import { governance, tokenAbi, unsupportedRead } from './contracts.ts';
+import { governance, tokenAbi, topicCreated, topicInfo, unsupportedRead } from './contracts.ts';
 import { packedTallyRetryBlocks, type DisputePolicy } from './optimistic.ts';
-import { readFactory } from './spawnFactory.ts';
+import { factoryAbi, readFactory } from './spawnFactory.ts';
 
 export type SubmitProof = ReturnType<typeof useGovernance>['transact'];
 
-function missingWeight(error: unknown) {
+export function weightErrorName(error: unknown) {
   const revert = error instanceof BaseError && error.walk(cause => cause instanceof ContractFunctionRevertedError);
-  return revert instanceof ContractFunctionRevertedError && revert.data?.errorName === 'MissingWeight';
+  return revert instanceof ContractFunctionRevertedError ? revert.data?.errorName : undefined;
 }
 
 export async function cachedWeight(read: () => Promise<bigint>) {
   try { return await read(); }
-  catch (error) { if (!missingWeight(error)) throw error; }
+  catch (error) { if (weightErrorName(error) !== 'MissingWeight') throw error; }
 }
 
 export async function closedHead(client: PublicClient, close: bigint) {
@@ -79,30 +79,57 @@ export async function checkAssertionWindow(client: PublicClient, source: Address
   }
 }
 
+export function exceptionTopics(topics: TopicItem[]) {
+  return topics.map(t => [t.id, t.proposalFactory, t.quorum, t.tabulationDelay].join('/')).sort().join(',');
+}
+
+type ExceptionPolicy = { topics: string; source: Address; models: { address: Address; base: Address }[] };
+
+// The directory may trail the RPC head. Topic terms are immutable, but a factory can be replaced.
+export async function topicsCurrent(client: PublicClient, address: Address, topics: TopicItem[], indexed: bigint, blockNumber: bigint) {
+  if (indexed === blockNumber) return true;
+  if (indexed > blockNumber) return false;
+  const created = await client.getLogs({ address, event: topicCreated, fromBlock: indexed + 1n, toBlock: blockNumber });
+  if (created.length) return false;
+  const assignments = await Promise.all(topics.map(({ id }) =>
+    client.readContract({ address, abi: [topicInfo], functionName: 'topicInfo', args: [id], blockNumber })));
+  return assignments.every((info, i) => info.proposalFactory === topics[i].proposalFactory);
+}
+
+export async function unchangedPolicy(client: PublicClient, democracy: Address, policy: ExceptionPolicy, blockNumber: bigint) {
+  const [token, ...bases] = await Promise.all([
+    client.readContract({ address: democracy, abi: governance, functionName: 'token', blockNumber }),
+    ...policy.models.map(({ address }) => client.readContract({ address, abi: factoryAbi, functionName: 'base', blockNumber }))
+  ]);
+  return token === policy.source && policy.models.every(({ base }, i) => base === bases[i]);
+}
+
 export async function reviewExceptions(client: PublicClient, democracy: Address, topics: TopicItem[],
   accounts: readonly Address[], blockNumber: bigint) {
-  if (!accounts.length || !topics.length) return [];
+  if (!accounts.length || !topics.length) return { warnings: [] };
   const candidates = topics.filter(topic => topic.tabulationDelay < longestPostingDelay(accounts.length));
   const supplyQuorum = topics.some(topic => requiresSupply(topic.quorum));
-  // If all topics use simple majority, inspect even long windows for whole-electorate factories.
-  const factories = new Set((supplyQuorum ? candidates : topics).map(topic => topic.proposalFactory));
+  // The democracy revalidates every active factory when applying a nonempty policy.
+  const factories = new Set(topics.map(topic => topic.proposalFactory));
   const ballots = await Promise.all(Array.from(factories, factory => readFactory(client, factory, blockNumber)));
   const whole = ballots.filter(ballot => ballot.packed?.enrolled === false);
-  if (!supplyQuorum && !whole.length) return [];
   const source = await client.readContract({ address: democracy, abi: governance, functionName: 'token', blockNumber });
+  const policy: ExceptionPolicy = { topics: exceptionTopics(topics), source, models: ballots };
+  if (!supplyQuorum && !whole.length) return { policy, warnings: [] };
   await checkVotingSupply(client, source, accounts, blockNumber);
-  if (!candidates.length || !whole.some(ballot => ballot.dispute)) return [];
+  if (!candidates.length || !whole.some(ballot => ballot.dispute)) return { policy, warnings: [] };
   const proofBlocks = await assertionProofBlocks(client, source, blockNumber, accounts.length);
-  if (!proofBlocks) return [];
+  if (!proofBlocks) return { policy, warnings: [] };
   const minimums = new Map<Address, bigint>();
   for (const { address, dispute } of whole) {
     if (dispute) minimums.set(address, minimumTabulation(dispute, proofBlocks));
   }
-  return candidates.flatMap(topic => {
+  const warnings = candidates.flatMap(topic => {
     const required = minimums.get(topic.proposalFactory);
     const delay = topic.tabulationDelay || 1n;
     return required !== undefined && delay < required ? [{ id: topic.id, title: topic.title, delay, required }] : [];
   });
+  return { policy, warnings };
 }
 
 // After observing close + 1, a fresh claim needs a header, a balance proof and a tabulation.

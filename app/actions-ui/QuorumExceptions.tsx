@@ -37,7 +37,8 @@ export function ExceptionList({ accounts, label = 'Quorum exceptions' }: { accou
 export function decodeExceptions(democracy: Address, destination: Address, data: Hex) {
   if (!same(democracy, destination)) return;
   try {
-    const action = decodeFunctionData({ abi: governance, data });
+    // The ABI decoder compares selector text case-sensitively. The EVM compares bytes.
+    const action = decodeFunctionData({ abi: governance, data: data.toLowerCase() as Hex });
     if (action.functionName === 'setQuorumExceptions') return uniqueAccounts(action.args[0]);
   } catch { /* Other self-calls still show their exact calldata. */ }
 }

@@ -1,23 +1,21 @@
 import { decodeFunctionData, encodePacked, isAddress, keccak256, parseAbi, parseAbiItem, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex, PublicClient } from 'viem';
-import { factory } from './actions-ui/contracts.ts';
+import { factory, topicCreated, topicInfo } from './actions-ui/contracts.ts';
 import { createManifestStore } from '../storage/manifest.ts';
 import type { JsonValue, Manifest } from '../storage/manifest.ts';
 import type { Deployment } from './config.ts';
-import { same, shorten, uniqueAccounts } from './model.ts';
+import { same, sameAccounts, shorten } from './model.ts';
 import type { DemocracyItem, Directory, ProposalItem, TopicItem, TrustChoice } from './model.ts';
 
 const spawn = parseAbiItem('event DemocracySpawned(address indexed democracy,address indexed parent,bytes32 indexed parentTopic,bytes32 manifestHash)');
 // Keep the previous tuple for historical transactions only. New launches use the current factory ABI.
 const launchAbi = [...factory, parseAbiItem('function spawnWithPolicy(address,bytes32,address,(address source,bool specialize,address defaultDelegate),(address source,bool specialize,address defaultDelegate),uint256,uint8,uint256[3],bytes32,(address bondAsset,address proposalFactory))')] as const;
-const entries = parseAbi([
-  'event TopicCreated(bytes32 indexed topic,bytes32 indexed parent,bytes32 manifestHash)',
+const entries = [topicCreated, ...parseAbi([
   'event ProposalCreated(address indexed approval,address indexed veto,bytes32 indexed topic,bytes32 manifestHash)',
   'event ProposalSettled(address indexed approval,uint8 outcome)',
   'event QuorumExceptionsConfigured(address[] accounts)',
-]);
+])] as const;
 const views = parseAbi([
-  'function topicInfo(bytes32) view returns ((bytes32 parent,address approveDelegation,address vetoDelegation,address proposalFactory,uint256 stakeValue,uint8 quorum,uint256 startBlockDelay,uint256 votingBlockDelay,uint256 tabulationBlockDelay))',
   'function proposalAction(address) view returns (address destination,bytes data)',
   'function dataHash() view returns (bytes32)',
 ]);
@@ -61,8 +59,7 @@ function checkRole(value: JsonValue | undefined, role: TrustChoice) {
 function checkExceptions(value: JsonValue | undefined, initial: readonly Address[] = []) {
   if (value === undefined) return;
   if (Array.isArray(value) && value.every((v): v is Address => typeof v === 'string' && isAddress(v, { strict: false }))) {
-    const declared = uniqueAccounts(value);
-    if (declared.length === initial.length && initial.every(a => declared.includes(a))) return;
+    if (sameAccounts(value, initial)) return;
   }
   throw new Error('Manifest quorum exceptions differ from the launch.');
 }
@@ -136,7 +133,7 @@ export class GovernanceIndex {
       }
     }
     const topics: TopicItem[] = await batched(keys, async key => {
-      const info = await client.readContract({ address: key.democracy, abi: views, functionName: 'topicInfo', args: [key.id], blockNumber: head });
+      const info = await client.readContract({ address: key.democracy, abi: [topicInfo], functionName: 'topicInfo', args: [key.id], blockNumber: head });
       return { ...key, title: key.id === zeroHash ? 'Root topic' : 'Topic ' + shorten(key.id), parent: info.parent, approveDelegation: info.approveDelegation, vetoDelegation: info.vetoDelegation,
         stake: info.stakeValue, quorum: info.quorum, startDelay: info.startBlockDelay, votingDelay: info.votingBlockDelay, tabulationDelay: info.tabulationBlockDelay, proposalFactory: info.proposalFactory };
     });

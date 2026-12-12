@@ -151,7 +151,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
         <p>Prove this account’s closing ETH balance before tabulating its vote or delegation. The first proof for a block also registers its header.</p>
         <button type="button" disabled={locked || !canProve} onClick={() => void task.run(() => proveNativeBalance(client, transact, window.token, window.end, source()))}>Prove ETH balance</button>
       </>}
-      {window?.asset && supplyRequired && window.exceptions.length > 0 && window.total === undefined && <>
+      {window?.asset && supplyRequired && window.exceptions.length > 0 && window.total === undefined && !window.supplyError && <>
         <p>Prove each excluded balance at the closing block, even when it is zero. These proofs adjust the voting supply.</p>
         {window.view ? <p>Import a view receipt for each address listed on this track.</p> :
           window.exceptions.map(owner => <button key={owner} type="button" disabled={locked || !canProveSupply}

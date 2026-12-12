@@ -52,4 +52,8 @@ export function same(a: string, b: string) { return a.toLowerCase() === b.toLowe
 export function uniqueAccounts(accounts: readonly Address[]) {
   return [...new Set(accounts.map(account => getAddress(account)))];
 }
+export function sameAccounts(a: readonly Address[], b: readonly Address[]) {
+  const first = uniqueAccounts(a), second = uniqueAccounts(b);
+  return first.length === second.length && first.every(owner => second.includes(owner));
+}
 export const outcomes = ['Executed', 'Rejected', 'Vetoed', 'Permission revoked', 'Cancelled with unfinished tally'];

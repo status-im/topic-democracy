@@ -8,7 +8,7 @@ import { tokenAbi, track, unsupportedRead } from './contracts.ts';
 import { readERC20Source, storageWeightAbi } from './erc20Proof.ts';
 import { ExceptionList } from './QuorumExceptions.tsx';
 import type { ViewPolicy } from './viewWeight.ts';
-import { cachedWeight, requiresSupply } from './proofSnapshot.ts';
+import { cachedWeight, requiresSupply, weightErrorName } from './proofSnapshot.ts';
 import { packedAbi } from './packedInbox.ts';
 import { Phase, optimisticStatus, readOptimisticPolicy, readOptimisticState, type OptimisticPolicy, type OptimisticState } from './optimistic.ts';
 
@@ -100,9 +100,10 @@ export function useTrackState(address: Address) {
       const supplySource = currentBlock >= r.end && r.token.toLowerCase() !== addresses.NativeETHWeight?.toLowerCase();
       const canBatch = supplySource && !r.asset && r.exceptions.length > 0 && requiresSupply(r.quorum, r.enrollment);
       let supplyError: string | undefined;
-      const supply = !supplySource ? undefined : r.asset ? cachedWeight(readSupply) : readSupply().catch(error => {
-        // Keep the batch action reachable if an RPC gas cap prevents the single supply read.
-        if (canBatch) supplyError = explain(error);
+      const supply = !supplySource ? undefined : (r.asset ? cachedWeight(readSupply) : readSupply()).catch(error => {
+        // A failed supply lookup must not hide voting, recovery or a finalization that needs no supply.
+        if (weightErrorName(error) === 'InvalidQuorumSupply') supplyError = 'Excluded balances exceed the reported supply at closing.';
+        else if (canBatch || r.asset) supplyError = explain(error);
         else if (requiresSupply(r.quorum, r.enrollment)) throw error;
         return undefined;
       });
@@ -166,7 +167,7 @@ export function TrackSummary({ name, address, state, error, retry }: { name: str
       <dt>{acceptedClaim ? 'Asserted eligible weight' : 'Counted weight'}</dt><dd>{amount(p.covered)}</dd>
       <dt>{acceptedClaim ? 'Asserted unrepresented weight' : 'Unrepresented weight counted'}</dt><dd>{amount(p.unrepresented)}</dd>
     </>}
-    {(state.total !== undefined || needsSupply(state)) && <><dt>{state.weth && !state.exceptions.length ? 'Reported WETH9 supply' : 'Voting supply'} at block {String(state.end)}</dt><dd>{state.total === undefined ? 'Snapshot pending' : amount(state.total)}</dd></>}
+    {(state.total !== undefined || needsSupply(state)) && <><dt>{state.weth && !state.exceptions.length ? 'Reported WETH9 supply' : 'Voting supply'} at block {String(state.end)}</dt><dd>{state.total !== undefined ? amount(state.total) : state.supplyError ? 'Unavailable' : 'Snapshot pending'}</dd></>}
     {state.effective && <><dt>Your effective voter</dt><dd>{state.effective}</dd></>}
     {state.asset && <><dt>ERC-20 voting asset</dt><dd><code>{state.asset}</code></dd></>}
     {state.view && <><dt>ERC-20 view verifier</dt><dd><code>{state.view.verifier}</code></dd>

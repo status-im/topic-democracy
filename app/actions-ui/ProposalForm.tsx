@@ -1,28 +1,26 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, encodeFunctionData, encodePacked, keccak256, parseEventLogs, sha256, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex, PublicClient } from 'viem';
 import { encodeManifest, digestForCid } from '../../storage/manifest.ts';
 import type { Manifest } from '../../storage/manifest.ts';
 import { missingSelector } from '../../utils/legacyTrack.ts';
 import { useGovernance } from '../governance.tsx';
-import { same } from '../model.ts';
+import { sameAccounts } from '../model.ts';
 import { address, field, hex, MetadataFields, PeriodFields, publishOrImport, readPolicy, uint, useAction, useVotingToken, WalletPrompt } from './common.tsx';
 import type { TopicProps } from './common.tsx';
 import { governance, tokenAbi } from './contracts.ts';
 import { simulateAction } from './actionSimulation.ts';
 import { useERC20Weight } from './useERC20Weight.ts';
-import { checkClaimWindow, checkVotingSupply, requiresSupply, reviewExceptions } from './proofSnapshot.ts';
+import { checkClaimWindow, checkVotingSupply, exceptionTopics, requiresSupply, reviewExceptions, topicsCurrent, unchangedPolicy } from './proofSnapshot.ts';
 import { readFactory } from './spawnFactory.ts';
 import { decodeExceptions, ExceptionField, ExceptionList, ProposedExceptions, readQuorumExceptions } from './QuorumExceptions.tsx';
 
 type Review = { manifest: Manifest; cid: string; topicManifest?: Manifest; topicCid: string; bond: Address; guarded: boolean;
   destination: Address; data: Hex; start?: bigint; needsAllowance: boolean; allowance: bigint; account?: Address;
-  currentExceptions?: readonly Address[]; warnings: Awaited<ReturnType<typeof reviewExceptions>> };
+  currentExceptions?: readonly Address[] } & Awaited<ReturnType<typeof reviewExceptions>>;
 
 const changedExceptions = 'The current quorum exceptions changed. Review the proposal again before submitting.';
-function sameExceptions(a: readonly Address[], b: readonly Address[]) {
-  return a.length === b.length && a.every(owner => b.some(other => same(owner, other)));
-}
+const changedPolicy = 'The topics, voting source or factory settings changed. Review the proposal again before submitting.';
 
 async function readBond(client: PublicClient, democracy: Address, blockNumber?: bigint) {
   const contract = { abi: governance, address: democracy, blockNumber };
@@ -37,7 +35,7 @@ async function readBond(client: PublicClient, democracy: Address, blockNumber?: 
 }
 
 export function ProposalForm({ democracy, topic }: TopicProps) {
-  const { account, addresses, client, chainId, currentBlockHash, storage, topics, transact } = useGovernance();
+  const { account, addresses, client, chainId, currentBlock, currentBlockHash, storage, topics, transact } = useGovernance();
   const { token: votingToken } = useVotingToken(democracy.address);
   const nativeETH = !!votingToken && votingToken.toLowerCase() === addresses.NativeETHWeight?.toLowerCase();
   const erc20Layout = useERC20Weight(votingToken);
@@ -54,7 +52,11 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
   const task = useAction();
   const children = topics.filter(t => t.democracy.toLowerCase() === democracy.address.toLowerCase());
   const current = democracy.quorumExceptions ?? [];
-  const stale = review?.currentExceptions && !sameExceptions(review.currentExceptions, current);
+  const settings = exceptionTopics(children);
+  const latestSettings = useRef(settings);
+  useEffect(() => { latestSettings.current = settings; }, [settings]);
+  const stale = review?.currentExceptions && !sameAccounts(review.currentExceptions, current) ? changedExceptions
+    : review?.policy && (review.policy.topics !== settings || votingToken && review.policy.source !== votingToken) ? changedPolicy : undefined;
   async function checkExceptions(expected: readonly Address[], blockNumber?: bigint, allowLegacy = false) {
     const live = await client.readContract({ address: democracy.address, abi: governance, functionName: 'quorumExceptions', blockNumber })
       .catch(error => {
@@ -62,11 +64,21 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
         throw error;
       });
     if (live === undefined) return;
-    if (!sameExceptions(expected, live)) {
+    if (!sameAccounts(expected, live)) {
       setReview(undefined);
       throw Error(changedExceptions);
     }
     return expected;
+  }
+  async function recheck(r: Review) {
+    if (!r.currentExceptions) return;
+    const at = await client.getBlockNumber({ cacheTime: 0 });
+    await checkExceptions(r.currentExceptions, at);
+    if (r.policy && (!await topicsCurrent(client, democracy.address, children, currentBlock, at)
+      || !await unchangedPolicy(client, democracy.address, r.policy, at) || r.policy.topics !== latestSettings.current)) {
+      setReview(undefined);
+      throw Error(changedPolicy);
+    }
   }
   async function checkedStart(start?: bigint) {
     const earliest = await client.getBlockNumber({ cacheTime: 0 }) + topic.startDelay + 1n;
@@ -124,7 +136,10 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     const accounts = decodeExceptions(democracy.address, destination, data);
     const currentExceptions = accounts || topicManifest
       ? await checkExceptions(current, blockNumber, !!topicManifest && democracy.quorumExceptions === undefined) : undefined;
-    const warnings = accounts ? await reviewExceptions(client, democracy.address, children, accounts, blockNumber) : [];
+    if (accounts?.length && !await topicsCurrent(client, democracy.address, children, currentBlock, blockNumber)) {
+      throw Error(changedPolicy);
+    }
+    const checks = accounts ? await reviewExceptions(client, democracy.address, children, accounts, blockNumber) : { warnings: [] };
     const allowance = topic.stake && account ? await client.readContract({ abi: tokenAbi, address: bond, functionName: 'allowance', args: [account, democracy.address], blockNumber }) : 0n;
     const fixedStart = field(form, 'start');
     const start = fixedStart ? uint(fixedStart, 'voting start', 1n) : undefined;
@@ -132,11 +147,11 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     setReview({ manifest: { version: 1, kind: 'proposal', chainId, title: field(form, 'title'), description: field(form, 'description'),
       context: { democracy: democracy.address }, action: { topic: topic.id, destination, data } },
       cid: field(form, 'cid'), topicManifest, topicCid, bond, guarded, destination, data, start, needsAllowance: allowance < topic.stake, allowance, account,
-      currentExceptions, warnings });
+      currentExceptions, ...checks });
   }
   async function approveStake(r: Review) {
     if (!account || r.account !== account) throw Error('Review again with the connected wallet.');
-    if (r.currentExceptions) await checkExceptions(r.currentExceptions);
+    await recheck(r);
     const desired = r.allowance > 0n ? 0n : topic.stake;
     if ((await readBond(client, democracy.address)).bond !== r.bond) throw Error('The proposal bond asset changed. Review the proposal again.');
     await transact({ address: r.bond, abi: tokenAbi, functionName: 'approve', args: [democracy.address, desired], optionalApprovalReturn: true });
@@ -146,12 +161,12 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     return desired ? 'Stake allowance confirmed.' : 'Previous allowance cleared.';
   }
   async function submit(r: Review) {
-    if (r.currentExceptions) await checkExceptions(r.currentExceptions);
+    await recheck(r);
     if (r.topicManifest) await publishOrImport(storage, r.topicManifest, r.topicCid);
     const ref = await publishOrImport(storage, r.manifest, r.cid);
     const start = await checkedStart(r.start);
     // Publishing the manifest can span the execution of another replacement.
-    if (r.currentExceptions) await checkExceptions(r.currentExceptions);
+    await recheck(r);
     const call = { address: democracy.address, abi: governance, blockTag: 'pending' as const };
     const args = [topic.id, r.destination, r.data, start, ref.digest] as const;
     const receipt = r.guarded && topic.stake > 0n
@@ -192,7 +207,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
         <button type="submit">Review proposal</button>
       </fieldset>
     </form>
-    {stale ? <p role="alert">{changedExceptions}</p> : review && <div className="review"><h3>Proposal review</h3>
+    {stale ? <p role="alert">{stale}</p> : review && <div className="review"><h3>Proposal review</h3>
       {review.warnings.length > 0 && <div role="alert">
         <p>These topics may run out of time to post an optimistic tally after proving the excluded balances. Future proposals can still use a proof or recount.</p>
         <ul>{review.warnings.map(({ id, title, delay, required }) => <li key={id}>

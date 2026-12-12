@@ -1,4 +1,4 @@
-import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, parseAbi } from 'viem';
+import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, parseAbi, parseAbiItem } from 'viem';
 
 // An optional ABI probe may revert or return no data. Transport failures leave the policy unknown.
 export function unsupportedRead(error: unknown): undefined {
@@ -12,6 +12,9 @@ export const factory = parseAbi([
   'function spawnWithPolicy(address parent,bytes32 parentTopic,address token,(address source,bool specialize,address defaultDelegate) approval,(address source,bool specialize,address defaultDelegate) veto,uint256 stake,uint8 quorum,uint256[3] periods,bytes32 manifestHash,(address bondAsset,address proposalFactory,address[] quorumExceptions) policy) returns (address democracy)',
   'event DemocracySpawned(address indexed democracy,address indexed parent,bytes32 indexed parentTopic,bytes32 manifestHash)'
 ]);
+
+export const topicCreated = parseAbiItem('event TopicCreated(bytes32 indexed topic,bytes32 indexed parent,bytes32 manifestHash)');
+export const topicInfo = parseAbiItem('function topicInfo(bytes32) view returns ((bytes32 parent,address approveDelegation,address vetoDelegation,address proposalFactory,uint256 stakeValue,uint8 quorum,uint256 startBlockDelay,uint256 votingBlockDelay,uint256 tabulationBlockDelay))');
 
 export const governance = parseAbi([
   'function token() view returns (address)',
