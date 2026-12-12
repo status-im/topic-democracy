@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { getAddress, type Address, type Hex } from 'viem';
 import { leafFor, type SignedBallot } from '../app/actions-ui/ballotFiles.ts';
+import { Blank } from '../utils/signedVote.ts';
 export { leafFor as ballotId } from '../app/actions-ui/ballotFiles.ts';
 
 export type RelayStatus = {
@@ -13,7 +14,7 @@ export type RelayStatus = {
   error?: string;
 };
 export type RelayEntry = { id: Hex; vote: SignedBallot };
-export type RelayPending = { hash: Hex; raw: Hex; track: Address; ids: Hex[]; repair?: Hex };
+export type RelayPending = { hash: Hex; raw: Hex; track: Address; ids: Hex[]; blankCount: number; compatible?: Hex; repair?: Hex };
 export class QueueFullError extends Error {
   constructor(message = 'The relayer queue is full.') { super(message); }
 }
@@ -85,6 +86,9 @@ export class RelayStore {
         END;
         CREATE TABLE IF NOT EXISTS outbox (
           chain_id INTEGER PRIMARY KEY, track TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, raw TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS compatible_batches (
+          original TEXT PRIMARY KEY, raw TEXT, mined_hash TEXT
         );
         CREATE TABLE IF NOT EXISTS reservations (chain_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS inclusions (
@@ -165,7 +169,13 @@ export class RelayStore {
   }
 
   status(id: Hex): RelayStatus | undefined {
-    const row = this.db.prepare('SELECT id, track, state, tx_hash, batch, ordinal, error FROM ballots WHERE id = ?').get(id.toLowerCase());
+    // Keep the original positions for reorg recovery. Only a mined replacement
+    // changes the receipt hash and skips blank records in the displayed index.
+    const row = this.db.prepare(`SELECT id, track, state, COALESCE(c.mined_hash, b.tx_hash) AS tx_hash, batch, error,
+        CASE WHEN c.mined_hash IS NULL THEN ordinal ELSE (
+          SELECT COUNT(*) FROM ballots p WHERE p.tx_hash=b.tx_hash AND p.ordinal<b.ordinal AND p.choice<>?
+        ) END AS ordinal
+      FROM ballots b LEFT JOIN compatible_batches c ON c.original=b.tx_hash WHERE b.id=?`).get(Blank, id.toLowerCase());
     if (!row) return;
     return {
       id: row.id as Hex, track: row.track as Address, state: row.state as RelayStatus['state'],
@@ -175,11 +185,11 @@ export class RelayStore {
     };
   }
 
-  next(chainId: number, track: Address, limit: number): RelayEntry[] {
+  next(chainId: number, track: Address, limit: number, includeBlank = true): RelayEntry[] {
     if (!Number.isSafeInteger(limit) || limit < 1) throw Error('Invalid batch size.');
     return this.db.prepare(`SELECT id, voter, choice, signature FROM ballots
-      WHERE chain_id = ? AND track = ? AND state = 'queued' ORDER BY rowid LIMIT ?`)
-      .all(chainId, getAddress(track), limit).map(row => ({
+      WHERE chain_id = ? AND track = ? AND state = 'queued' AND (? OR choice <> ?) ORDER BY rowid LIMIT ?`)
+      .all(chainId, getAddress(track), Number(includeBlank), Blank, limit).map(row => ({
         id: row.id as Hex,
         vote: { voter: row.voter as Address, choice: row.choice as SignedBallot['choice'], signature: row.signature as Hex }
       }));
@@ -189,12 +199,14 @@ export class RelayStore {
     // A single SQLite snapshot returns the signed transaction once, together with its ordered records.
     const row = this.db.prepare(`SELECT hash, track, raw, repair, (
       SELECT json_group_array(b.id ORDER BY b.ordinal) FROM ballots b WHERE b.tx_hash = o.hash AND b.state = 'submitted'
-    ) AS ids FROM (
+    ) AS ids, (SELECT COUNT(*) FROM ballots b WHERE b.tx_hash = o.hash AND b.choice = ?) AS blanks,
+      (SELECT raw FROM compatible_batches WHERE original=o.hash) AS compatible FROM (
       SELECT hash,track,raw,repair,0 AS priority,rowid AS sequence FROM inclusions WHERE chain_id=? AND height IS NULL
       UNION ALL SELECT hash,track,raw,NULL,1,rowid FROM outbox WHERE chain_id=?
-    ) o ORDER BY priority,sequence LIMIT 1`).get(chainId, chainId);
+    ) o ORDER BY priority,sequence LIMIT 1`).get(Blank, chainId, chainId);
     if (!row) return;
     return { hash: row.hash as Hex, track: row.track as Address, raw: row.raw as Hex, ids: JSON.parse(String(row.ids)) as Hex[],
+      blankCount: Number(row.blanks), ...(row.compatible && { compatible: row.compatible as Hex }),
       ...(row.repair !== null && { repair: row.repair as Hex }) };
   }
 
@@ -235,10 +247,15 @@ export class RelayStore {
       ON CONFLICT(chain_id,block_hash) DO NOTHING`).run(hash, block.hash);
   }
 
-  confirm(hash: Hex, batch: bigint, block: { number: bigint; hash: Hex }) {
+  confirm(hash: Hex, batch: bigint, block: { number: bigint; hash: Hex }, blankSupported = true, replacement?: Hex) {
     if (batch < 0n) throw Error('Invalid inbox batch position.');
     this.write(() => {
       this.anchor(hash, block);
+      if (replacement) this.db.prepare('UPDATE compatible_batches SET mined_hash=? WHERE original=?').run(replacement, hash);
+      if (!blankSupported) {
+        this.db.prepare(`UPDATE ballots SET state = 'failed', error = 'The published batch could not include a supported blank vote.'
+          WHERE tx_hash = ? AND state = 'submitted' AND choice = ?`).run(hash.toLowerCase(), Blank);
+      }
       this.db.prepare("UPDATE ballots SET state = 'confirmed', batch = ? WHERE tx_hash = ? AND state = 'submitted'").run(batch.toString(), hash.toLowerCase());
       this.db.prepare('DELETE FROM outbox WHERE hash = ?').run(hash.toLowerCase());
     });
@@ -259,6 +276,11 @@ export class RelayStore {
 
   finalizeThrough(chainId: number, height: bigint, checkedRevision: number) {
     this.write(() => {
+      this.db.prepare(`UPDATE compatible_batches SET raw=NULL WHERE original IN (
+        SELECT hash FROM inclusions WHERE chain_id=? AND block_hash IN
+        (SELECT block_hash FROM observed_blocks WHERE chain_id=? AND height<=? AND revision<=?))`)
+        .run(chainId, chainId, height, checkedRevision);
+      this.db.prepare('DELETE FROM compatible_batches WHERE raw IS NULL AND mined_hash IS NULL').run();
       this.db.prepare(`DELETE FROM inclusions WHERE chain_id=? AND block_hash IN
         (SELECT block_hash FROM observed_blocks WHERE chain_id=? AND height<=? AND revision<=?)`)
         .run(chainId, chainId, height, checkedRevision);
@@ -274,6 +296,8 @@ export class RelayStore {
         SELECT e.id FROM ballot_expiries e JOIN observed_blocks b ON b.revision=e.revision
         WHERE b.chain_id=? AND b.block_hash=?)`).run(chainId, blockHash);
       if (restored.changes) this.failQueuedOutside(chainId, tracks);
+      this.db.prepare(`UPDATE compatible_batches SET mined_hash=NULL WHERE original IN
+        (SELECT hash FROM inclusions WHERE chain_id=? AND block_hash=?)`).run(chainId, blockHash);
       this.db.prepare(`UPDATE ballots SET state='submitted',batch=NULL,error=NULL WHERE state IN ('confirmed','failed') AND
         tx_hash IN (SELECT hash FROM inclusions WHERE chain_id=? AND block_hash=?)`).run(chainId, blockHash);
       const changed = this.db.prepare('UPDATE inclusions SET height=NULL,block_hash=NULL WHERE chain_id=? AND block_hash=?')
@@ -290,6 +314,17 @@ export class RelayStore {
       EXISTS (SELECT 1 FROM inclusions j WHERE j.chain_id=i.chain_id AND j.rowid>i.rowid AND j.height IS NULL))`).get(hash);
   }
 
+  reserveCompatible(hash: Hex, raw: Hex) {
+    return !!this.db.prepare(`INSERT INTO compatible_batches (original,raw)
+      SELECT ?,? WHERE EXISTS (SELECT 1 FROM ballots WHERE tx_hash=? AND state='submitted')
+      ON CONFLICT(original) DO NOTHING`).run(hash, raw, hash).changes;
+  }
+
+  failQueuedBlanks(chainId: number, track: Address) {
+    this.db.prepare(`UPDATE ballots SET state='failed', error='The finalized track does not support blank votes.'
+      WHERE chain_id=? AND track=? AND state='queued' AND choice=?`).run(chainId, getAddress(track), Blank);
+  }
+
   reserveNonceRepair(hash: Hex, raw: Hex) {
     return this.write(() => this.needsNonceRepair(hash) && !!this.db.prepare(
       'UPDATE inclusions SET repair=? WHERE hash=? AND height IS NULL AND repair IS NULL').run(raw, hash).changes);
@@ -299,6 +334,7 @@ export class RelayStore {
     this.write(() => {
       if (block) this.anchor(hash, block);
       this.db.prepare("UPDATE ballots SET state = 'failed', error = ? WHERE tx_hash = ? AND state = 'submitted'").run(message, hash.toLowerCase());
+      if (!block) this.db.prepare('DELETE FROM compatible_batches WHERE original=?').run(hash);
       this.db.prepare('DELETE FROM outbox WHERE hash = ?').run(hash.toLowerCase());
       if (!block) this.db.prepare('DELETE FROM inclusions WHERE hash=? AND height IS NULL').run(hash.toLowerCase());
     });

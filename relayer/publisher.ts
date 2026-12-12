@@ -2,13 +2,14 @@ import {
   BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, EstimateGasExecutionError,
   InsufficientFundsError, IntrinsicGasTooHighError, IntrinsicGasTooLowError, RpcRequestError, TransactionNotFoundError,
   TransactionReceiptNotFoundError, createPublicClient, decodeFunctionData, encodeFunctionData, getAddress, http,
-  isAddressEqual, isHex, keccak256, parseAbi, parseEventLogs, parseTransaction, size, toHex,
+  concatHex, isAddressEqual, isHex, keccak256, parseAbi, parseEventLogs, parseTransaction, size, sliceHex, toHex,
 } from 'viem';
 import type { Address, Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { packedAbi, packBallots } from '../app/actions-ui/packedInbox.ts';
 import { batchLimit } from '../app/actions-ui/ballotFiles.ts';
 import { supportsBlank } from '../app/actions-ui/contracts.ts';
+import { Blank } from '../utils/signedVote.ts';
 import type { RelayStore } from './store.ts';
 
 export interface PublisherSettings {
@@ -96,7 +97,7 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
     return 'uncertain';
   }
 
-  async function checkWindow(track: Address, head: bigint, hasBlank: boolean) {
+  async function checkWindow(track: Address, head: bigint) {
     const query = { address: track, abi: packedAbi, blockNumber: head };
     let start, end, recordSize;
     try {
@@ -114,10 +115,6 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
     if (recordSize !== 66n) throw new RelayTrackError('not_packed', 'Unsupported packed record size.');
     if (head + 1n < start) throw new RelayTrackError('not_open', 'Voting is not open for the next block.');
     if (head >= end) throw new RelayTrackError('closed', 'The voting deadline has passed.');
-    // Earlier tracks accept any 66-byte record but ignore blank votes during replay.
-    if (hasBlank && !await supportsBlank(client, chainId, track, head)) {
-      throw new RelayTrackError('not_packed', 'This track does not support blank votes.');
-    }
   }
 
   async function checkTrack(track: Address, hasBlank = false) {
@@ -126,7 +123,10 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
     const head = await client.getBlockNumber();
     const code = await client.getCode({ address: track, blockNumber: head });
     if (!code || code === '0x') throw new RelayTrackError('not_packed', 'Track has no deployed code.');
-    await checkWindow(track, head, hasBlank);
+    await checkWindow(track, head);
+    if (hasBlank && !await supportsBlank(client, chainId, track, head)) {
+      throw new RelayTrackError('not_packed', 'This track does not support blank votes.');
+    }
     store.noteTrackHeight(chainId, track, head);
   }
 
@@ -174,7 +174,8 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
     const stableNonce = await client.getTransactionCount({ address: account.address, blockNumber: head > finality ? head - finality : 0n });
     if (stableNonce > tx.nonce) {
       // One of the receipts may have arrived between reads. Let its normal verifier process it.
-      if (!await receiptFor(hash) && (!pending.repair || !await receiptFor(keccak256(pending.repair)))) store.fail(hash, message);
+      if (!await receiptFor(hash) && (!pending.repair || !await receiptFor(keccak256(pending.repair))) &&
+          (!pending.compatible || !await receiptFor(keccak256(pending.compatible)))) store.fail(hash, message);
       return;
     }
     if (await client.getTransactionCount({ address: account.address, blockTag: 'pending' }) !== tx.nonce ||
@@ -187,46 +188,74 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
       value: 0n, gas: 21_000n, maxFeePerGas: fee, maxPriorityFeePerGas: tip });
     if (store.reserveNonceRepair(hash, replacement)) await broadcast(replacement);
   }
+  // A mixed publication can lose its implementation in a reorg. Preserve the
+  // original nonce, fee caps and order, and track both hashes until finality.
+  async function publishCompatible(pending: Pending) {
+    if (pending.compatible) return broadcast(pending.compatible);
+    const tx = parseTransaction(pending.raw);
+    const call = decodeFunctionData({ abi: packedAbi, data: tx.data! });
+    if (tx.type !== 'eip1559' || !tx.to || !isAddressEqual(tx.to, pending.track) ||
+        call.functionName !== 'submitBallots' || keccak256(pending.raw) !== pending.hash) {
+      throw Error('Invalid stored ballot publication.');
+    }
+    const body = call.args[0];
+    const records: Hex[] = [];
+    for (let i = 0; i < size(body); i += 66) {
+      if (Number(sliceHex(body, i, i + 1)) !== Blank) records.push(sliceHex(body, i, i + 66));
+    }
+    if (!records.length || records.length !== pending.ids.length - pending.blankCount) throw Error('Inconsistent ballot count.');
+    const data = encodeFunctionData({ abi: packedAbi, functionName: 'submitBallots', args: [concatHex(records)] });
+    const raw = await account.signTransaction({ chainId, type: 'eip1559', to: pending.track, data,
+      nonce: tx.nonce, gas: tx.gas, maxFeePerGas: tx.maxFeePerGas, maxPriorityFeePerGas: tx.maxPriorityFeePerGas });
+    if (store.reserveCompatible(pending.hash, raw)) await broadcast(raw);
+  }
+
   async function reconcile(pending: Pending, observed: Head) {
     const head = observed.number;
     const { hash, track, raw } = pending;
-    const receipt = await receiptFor(hash);
+    const alternative = pending.compatible && keccak256(pending.compatible);
+    const original = await receiptFor(hash);
+    const receipt = original ?? (alternative && await receiptFor(alternative));
     if (receipt) {
+      const minedHash = original ? hash : alternative!;
+      const minedRaw = original ? raw : pending.compatible!;
       if (head < receipt.blockNumber + finality) return;
       const canonical = async () => (await client.getBlock({ blockNumber: receipt.blockNumber })).hash === receipt.blockHash;
       if (!await canonical()) return;
       if (!receipt.to || !isAddressEqual(receipt.to, track) || !isAddressEqual(receipt.from, account.address) ||
-          receipt.transactionHash !== hash) throw Error('RPC returned an inconsistent receipt for the publication.');
+          receipt.transactionHash !== minedHash) throw Error('RPC returned an inconsistent receipt for the publication.');
       const block = { number: receipt.blockNumber, hash: receipt.blockHash };
       if (receipt.status !== 'success') { store.fail(hash, 'On-chain ballot publication reverted.', block); return; }
-      const tx = parseTransaction(raw);
+      const tx = parseTransaction(minedRaw);
       const call = decodeFunctionData({ abi: packedAbi, data: tx.data! });
-      if (call.functionName !== 'submitBallots' || !tx.to || !isAddressEqual(tx.to, track) || keccak256(raw) !== hash) {
+      if (call.functionName !== 'submitBallots' || !tx.to || !isAddressEqual(tx.to, track) || keccak256(minedRaw) !== minedHash) {
         throw Error('Stored transaction does not match the signed publication.');
       }
       const body = call.args[0];
       const logs = parseEventLogs({ abi: packedAbi, eventName: 'BallotBatch', logs: receipt.logs, strict: true })
         .filter(log => isAddressEqual(log.address, track));
-      if (logs.some(log => log.removed || log.transactionHash !== hash || log.blockHash !== receipt.blockHash ||
+      if (logs.some(log => log.removed || log.transactionHash !== minedHash || log.blockHash !== receipt.blockHash ||
           log.blockNumber !== receipt.blockNumber)) throw Error('RPC returned an inconsistent log for the publication.');
       const batch = logs[0]?.args;
       if (logs.length !== 1 || !batch || batch.records !== body ||
-          batch.bodyHash !== keccak256(body) || size(body) !== pending.ids.length * 66) {
+          batch.bodyHash !== keccak256(body) || size(body) !== (pending.ids.length - (original ? 0 : pending.blankCount)) * 66) {
         store.fail(hash, 'Mined transaction has no matching packed ballot event.', block);
         return;
       }
       const indexed = await client.readContract({ address: track, abi: packedAbi, functionName: 'batchHash',
         args: [batch.batch], blockNumber: receipt.blockNumber });
+      // Older tracks emit the same event but silently skip blank records on replay.
+      const compatible = !pending.blankCount || (!!original && await supportsBlank(client, chainId, track, receipt.blockNumber));
       if (!await canonical()) return;
       if (indexed !== batch.bodyHash) { store.fail(hash, 'Indexed batch commitment differs from the mined event.', block); return; }
-      store.confirm(hash, batch.batch, block);
+      store.confirm(hash, batch.batch, block, compatible, original ? undefined : alternative);
       return;
     }
 
     // A transport failure (including a lost send response) never authorizes signing another transaction.
     if (pending.repair) { await retire(pending, head, 'Orphaned publication retired to unblock the next sponsor nonce.'); return; }
     // A pending or mined transaction without its receipt still owns the nonce.
-    if (await transactionFor(hash)) return;
+    if (await transactionFor(hash) || (alternative && await transactionFor(alternative))) return;
     if (!tracks.includes(getAddress(track))) {
       await retire(pending, head, 'Track sponsorship was withdrawn before the RPC observed the transaction.');
       return;
@@ -245,14 +274,29 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
     const minedNonce = await client.getTransactionCount({ address: account.address, blockNumber: head > finality ? head - finality : 0n });
     if (minedNonce > parseTransaction(raw).nonce!) {
       // Recheck the receipt because it may have arrived concurrently with the first lookup.
-      try { await client.getTransactionReceipt({ hash }); }
-      catch (error) {
-        if (!(error instanceof TransactionReceiptNotFoundError)) throw error;
+      if (!await receiptFor(hash) && (!alternative || !await receiptFor(alternative))) {
         store.fail(hash, 'Another transaction consumed the sponsor nonce.');
       }
       return;
     }
+    if (pending.blankCount && !await supportsBlank(client, chainId, track, head)) {
+      if ((await client.getBlock({ blockNumber: head })).hash !== observed.hash || await transactionFor(hash)) return;
+      if (pending.blankCount < pending.ids.length) return publishCompatible(pending);
+      const message = 'The replacement track does not support blank votes.';
+      if (store.needsNonceRepair(hash)) await retire(pending, head, message);
+      else store.fail(hash, message, observed);
+      return;
+    }
     await broadcast(raw);
+  }
+
+  async function releaseFinalizedBlanks(track: Address, head: bigint) {
+    const finalized = await client.getBlock({ blockTag: 'finalized' }).catch(() => undefined);
+    if (!finalized || finalized.number > head) return;
+    const code = await client.getCode({ address: track, blockNumber: finalized.number });
+    if (code && code !== '0x' && !await supportsBlank(client, chainId, track, finalized.number)) {
+      store.failQueuedBlanks(chainId, track);
+    }
   }
 
   async function run() {
@@ -307,7 +351,19 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
       if (!rows.length) continue;
       try {
         if (await trackState(track, block) !== 'present') continue;
-        await checkWindow(track, block.number, rows.some(row => row.vote.choice === 4));
+        await checkWindow(track, block.number);
+        if (rows.some(row => row.vote.choice === Blank)) {
+          const compatible = await supportsBlank(client, chainId, track, block.number).catch(error => {
+            lastError = error;
+            return undefined;
+          });
+          if (!compatible) {
+            if (compatible === false) await releaseFinalizedBlanks(track, block.number).catch(error => { lastError = error; });
+            // Filter before LIMIT so even a full batch of blanks cannot starve later votes.
+            rows = store.next(chainId, track, batchSize, false);
+            if (!rows.length) continue;
+          }
+        }
         const base = block.baseFeePerGas;
         if (base == null) throw Error('The sponsor requires an EIP-1559 chain.');
         if (base > maxFeePerGas) continue;

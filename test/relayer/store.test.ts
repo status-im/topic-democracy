@@ -84,7 +84,7 @@ test('durable signed batches retain their original transaction and calldata orde
     restarted.bind(chain, sponsor);
     assert.throws(() => restarted.bind(1, sponsor), /different chain or sponsor/);
     assert.throws(() => restarted.bind(chain, yes.voter), /different chain or sponsor/);
-    assert.deepEqual(restarted.pending(chain), { hash, raw, track, ids: [ids[1], ids[0]] });
+    assert.deepEqual(restarted.pending(chain), { hash, raw, track, ids: [ids[1], ids[0]], blankCount: 0 });
     restarted.expire(chain, track, block);
     assert.equal(restarted.hasAnchors(chain), false);
     // Retrying an accepted ballot is safe even after an operator lowers either limit.
