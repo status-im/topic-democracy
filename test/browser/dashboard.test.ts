@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { expect, type Page } from '@playwright/test'
 import { encodeFunctionData, getAddress, parseAbi, zeroHash, type Address } from 'viem'
-import { dashboardFixture } from './fixture.ts'
+import { dashboardFixture, waitForContractRead } from './fixture.ts'
 import { cidForDigest } from '../../storage/manifest.ts'
 
 const token = parseAbi(['function mint(uint256)', 'function approve(address,uint256) returns (bool)',
@@ -186,7 +186,7 @@ test('mixed-trust sub-democracy, independent discovery, portable approval ballot
     await expect(panel.getByText(getAddress(account), { exact: true })).toBeVisible(wait)
     const cached = encodeFunctionData({ abi: governance, functionName: 'cachedDelegateOf', args: [holder] })
     await Promise.all([
-      page.waitForRequest(r => r.url() === new URL(rpcUrl).href && r.method() === 'POST' && r.postDataJSON().params?.[0]?.data === cached),
+      waitForContractRead(page, rpcUrl, approval, cached),
       press(page, 'Find effective voter')
     ])
     await expect(page.getByRole('status').filter({ hasText: `Effective voter at snapshot block ${close} is ${getAddress(account)}.` })).toBeVisible(wait)

@@ -6,12 +6,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { preview } from 'vite'
-import { chromium, type BrowserContext } from '@playwright/test'
-import { createTestClient, http, publicActions, walletActions } from 'viem'
+import { chromium, type BrowserContext, type Page } from '@playwright/test'
+import { createTestClient, http, publicActions, walletActions, type Address, type Hex } from 'viem'
 import { foundry } from 'viem/chains'
 import { deployLocal } from '../../scripts/deploy-local.ts'
 import { createPublisher, publisherConfig } from '../../storage/server.ts'
 import { startKubo } from '../storage/kubo.ts'
+
+export function waitForContractRead(page: Page, rpcUrl: string, address: Address, data: Hex) {
+  const endpoint = new URL(rpcUrl).href
+  return page.waitForRequest(request => {
+    if (request.url() !== endpoint || request.method() !== 'POST') return false
+    const { method, params } = request.postDataJSON()
+    return method === 'eth_call' && params[0].data === data && params[0].to.toLowerCase() === address.toLowerCase()
+  })
+}
 
 export async function dashboardFixture(t: TestContext) {
   const temp = await mkdtemp(join(tmpdir(), 'topic-democracy-browser-'))

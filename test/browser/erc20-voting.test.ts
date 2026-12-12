@@ -7,7 +7,7 @@ import { storageWeightAbi } from '../../app/actions-ui/erc20Proof.ts';
 import { makeFile } from '../../app/actions-ui/ballotFiles.ts';
 import { packedAbi } from '../../app/actions-ui/packedInbox.ts';
 import { ballot } from '../../utils/signedVote.ts';
-import { dashboardFixture } from './fixture.ts';
+import { dashboardFixture, waitForContractRead } from './fixture.ts';
 
 test('the dashboard enrolls a regular ERC-20 holder, checks a sponsored ballot receipt, proves the snapshot and counts the packed vote',
   { timeout: 120_000 }, t => runPackedDashboard(t, false));
@@ -99,10 +99,11 @@ async function prepareERC20Proposal(t: TestContext, mode: 'whole' | 'enrolled' |
 
 test('an unused ERC-20 claims veto expires after its snapshot window and the approved action executes',
   { timeout: 120_000 }, async t => {
-    const { client, relayer, holder, page, wait, press, advance, token, child, adapter, proposalLink, proposal } =
+    const { client, rpcUrl, relayer, holder, page, wait, press, advance, token, child, adapter, proposalLink, proposal } =
       await prepareERC20Proposal(t, 'claims');
     const abi = parseAbi(['function voteDirect(uint8)', 'function blockStart() view returns (uint256)',
       'function voteBlockEnd() view returns (uint256)', 'function allowance(address,address) view returns (uint256)',
+      'function delegation() view returns (address)', 'function delegate(address)', 'function cachedDelegateOf(address) view returns (address)',
       'function pinBlock(uint256)', 'error BlockHashUnavailable()',
       'event ProposalCreated(address indexed approval,address indexed veto,bytes32 indexed topic,bytes32 manifestHash)']);
     const [created] = await client.getContractEvents({ address: child, abi, eventName: 'ProposalCreated', fromBlock: 0n, strict: true });
@@ -111,10 +112,17 @@ test('an unused ERC-20 claims veto expires after its snapshot window and the app
     const close = await client.readContract({ address: proposal, abi, functionName: 'voteBlockEnd' });
     const vetoClose = await client.readContract({ address: veto, abi, functionName: 'voteBlockEnd' });
     assert.equal(vetoClose, close + 8n);
+    const delegation = await client.readContract({ address: proposal, abi, functionName: 'delegation' });
+    const choice = await client.writeContract({ address: delegation, abi, functionName: 'delegate', args: [holder], account: relayer });
+    assert.equal((await client.waitForTransactionReceipt({ hash: choice })).status, 'success');
     await advance(await client.readContract({ address: proposal, abi, functionName: 'blockStart' }));
     await client.writeContract({ address: proposal, abi, functionName: 'voteDirect', args: [2], account: holder });
     await advance(close + 1n);
-    await proposalLink.click();
+    const cached = encodeFunctionData({ abi, functionName: 'cachedDelegateOf', args: [relayer] });
+    await Promise.all([waitForContractRead(page, rpcUrl, proposal, cached), proposalLink.click()]);
+    const approval = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Approval', exact: true }) });
+    await expect(approval.getByText('Your effective voter')).toBeVisible(wait);
+    await expect(approval.getByText(getAddress(holder), { exact: true })).toBeVisible(wait);
     await page.getByLabel('Voter or token holder').fill(holder);
     await press('Prove ERC-20 balance');
     await expect(page.getByRole('status').filter({ hasText: /balance for.*100 base units/ })).toBeVisible(wait);
@@ -257,7 +265,7 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
     assert.equal(await countInput(), encodeFunctionData({ abi: packedAbi, functionName: 'countHolders', args: [[zeroAddress]] }));
     const tabulated = encodeFunctionData({ abi: packedAbi, functionName: 'tabulated', args: [zeroAddress] });
     await Promise.all([
-      page.waitForRequest(r => r.url() === new URL(rpcUrl).href && r.method() === 'POST' && r.postDataJSON().params?.[0]?.data === tabulated),
+      waitForContractRead(page, rpcUrl, proposal, tabulated),
       press('Find effective voter')
     ]);
     await expect(page.getByRole('status').filter({ hasText: 'No delegate has voted.' })).toBeVisible(wait);
