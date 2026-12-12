@@ -55,7 +55,7 @@ export function PackedTally({ proposal, voting, verified, enrollment, proofEnabl
     return 'Complete tally proof accepted.';
   }
   return <fieldset disabled={!verified || !account || task.busy}><legend>{enrollment ? 'Enrolled electorate' : 'Complete token electorate'}</legend>
-    {enrollment && <p>Only addresses enrolled on this track during voting contribute their own balance. Anyone can enroll a holder. Delegates may vote without enrolling.</p>}
+    {enrollment && <p>Anyone can enroll a holder during voting.</p>}
     <label>Holder address<input placeholder={account} value={holder} onChange={e => setHolder(e.target.value)} /></label>
     {enrollment && <button type="button" disabled={!voting} onClick={() => void task.run(async () => {
       await transact({ ...contract, functionName: 'enroll', args: [[source()]], blockTag: 'pending' }); return 'Holder enrolled for this track.';

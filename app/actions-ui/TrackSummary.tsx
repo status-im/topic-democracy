@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { formatUnits, parseAbi, zeroHash } from 'viem';
 import type { Address, Hex, PublicClient } from 'viem';
 import { useGovernance } from '../governance.tsx';
+import { Blank } from '../../utils/signedVote.ts';
 import { explain } from './common.tsx';
 import { supportsBlank, tokenAbi, track, unsupportedRead, voteLabels } from './contracts.ts';
 import { readERC20Source, storageWeightAbi } from './erc20Proof.ts';
@@ -16,7 +17,7 @@ const progressAbi = parseAbi([
   'function countedHolders() view returns (uint256)', 'function enrolledCount() view returns (uint256)'
 ]);
 type Rules = { start: bigint; end: bigint; revealEnd: bigint; delegation: Address; token: Address; asset?: Address; weth?: boolean; view?: ViewPolicy; enrollment?: boolean; proofEnabled?: boolean; optimisticPolicy?: OptimisticPolicy; decimals: number; unit: string; quorum: number; blankEnabled: boolean };
-type State = { observedAt: bigint; last: bigint; result: number; approves: bigint; rejects: bigint; conflicts: bigint; blanks: bigint; total?: bigint; ownVote?: number; effective?: string; progress?: Awaited<ReturnType<typeof tallyProgress>>; optimistic?: OptimisticState };
+type State = { observedAt: bigint; last: bigint; result: number; approves: bigint; rejects: bigint; conflicts: bigint; blanks: bigint; total?: bigint; ownVote?: number; enrolled?: boolean; effective?: string; progress?: Awaited<ReturnType<typeof tallyProgress>>; optimistic?: OptimisticState };
 export type TrackState = Rules & State;
 export function acceptsVoteAt(state: Pick<Rules, 'start' | 'end'>, inclusionBlock: bigint) {
   return inclusionBlock >= state.start && inclusionBlock <= state.end;
@@ -93,20 +94,29 @@ export function useTrackState(address: Address) {
       const r = canonical ? previous.rules : await readRules(client, chainId, address, currentBlock);
       const readSupply = () => client.readContract({ address: r.token, abi: storageWeightAbi, functionName: 'totalSupplyAt', args: [r.end], blockNumber: currentBlock });
       const progressRead = r.enrollment !== undefined ? tallyProgress(client, address, currentBlock, r.enrollment) : Promise.resolve(undefined);
-      const ownVoteRead = account && currentBlock >= r.start
-        ? client.readContract({ ...query, functionName: 'voteMap', args: [account] }) : undefined;
-      const [last, result, approves, rejects, conflicts, blanks, total, ownVote, effective, progress, optimistic] = await Promise.all([
+      const ownVoteRead = account && currentBlock >= r.start ? (async () => {
+        const p = await progressRead;
+        // During partial replay only direct votes are final. Proofs and accepted assertions
+        // may leave replay unfinished forever. The closing block contains only direct votes.
+        if (currentBlock > r.end && p && p.replayed !== p.batches) {
+          return client.readContract({ ...query, functionName: 'voteMap', args: [account], blockNumber: r.end })
+            .catch(() => undefined); // A pruned RPC may lack the closing state.
+        }
+        return client.readContract({ ...query, functionName: 'voteMap', args: [account] });
+      })() : undefined;
+      const [last, result, approves, rejects, conflicts, blanks, total, ownVote, enrolled, effective, progress, optimistic] = await Promise.all([
         client.readContract({ ...query, functionName: 'tabulationBlockEnd' }),
         client.readContract({ ...query, functionName: 'result' }), client.readContract({ ...query, functionName: 'results', args: [2] }),
         client.readContract({ ...query, functionName: 'results', args: [1] }), client.readContract({ ...query, functionName: 'results', args: [3] }),
-        r.blankEnabled ? client.readContract({ ...query, functionName: 'results', args: [4] }) : 0n,
+        r.blankEnabled ? client.readContract({ ...query, functionName: 'results', args: [Blank] }) : 0n,
         currentBlock >= r.end && r.token.toLowerCase() !== addresses.NativeETHWeight?.toLowerCase()
           ? (r.asset ? cachedWeight(readSupply) : readSupply().catch(error => { if (r.quorum !== 2) throw error; return undefined; })) : undefined,
         ownVoteRead,
+        account && r.enrollment ? client.readContract({ ...query, abi: packedAbi, functionName: 'enrolled', args: [account] }) : undefined,
         account && currentBlock >= r.end ? (async () => {
+          if (await ownVoteRead) return account;
           const p = await progressRead;
           if (p && p.replayed !== p.batches) return undefined;
-          if (await ownVoteRead) return account;
           try { return await client.readContract({ ...query, functionName: 'delegateOf', args: [account] }); }
           catch (e) { return String(e).includes('No delegate voted') ? 'No delegate has voted' : 'Lookup unavailable'; }
         })() : undefined,
@@ -115,7 +125,7 @@ export function useTrackState(address: Address) {
       if ((await client.getBlock({ blockNumber: currentBlock })).hash !== currentBlockHash) throw Error('Chain reorganized during the track lookup.');
       if (active) {
         if (!canonical) anchor.current = { client, address, rules: r, height: currentBlock, hash: currentBlockHash };
-        setState({ ...r, observedAt: currentBlock, last, result, approves, rejects, conflicts, blanks, total, ownVote, effective, progress, optimistic }); setError('');
+        setState({ ...r, observedAt: currentBlock, last, result, approves, rejects, conflicts, blanks, total, ownVote, enrolled, effective, progress, optimistic }); setError('');
       }
     }
     void load().catch(e => { if (active) { setError(explain(e)); setState(undefined); } });
@@ -155,8 +165,8 @@ export function TrackSummary({ name, address, state, error, retry }: { name: str
     </>}
     {(state.total !== undefined || needsSupply(state)) && <><dt>{state.weth ? 'Reported WETH9 supply' : 'Voting supply'} at block {String(state.end)}</dt><dd>{state.total === undefined ? 'Snapshot pending' : amount(state.total)}</dd></>}
     {state.total !== undefined && state.quorum !== 2 && state.blanks > 0n && <><dt>Supply excluding blank votes</dt>
-      <dd>{state.blanks <= state.total ? amount(state.total - state.blanks) : 'Blank weight exceeds supply'}</dd></>}
-    {!!state.ownVote && (!p || state.observedAt <= state.end || p.replayed === p.batches) &&
+      <dd>{state.blanks < state.total ? amount(state.total - state.blanks) : 'No supply remains. This track rejects if finalized with these totals.'}</dd></>}
+    {!!state.ownVote &&
       <><dt>Your recorded ballot</dt><dd>{voteLabels[state.ownVote]}</dd></>}
     {state.effective && <><dt>Your effective voter</dt><dd>{state.effective}</dd></>}
     {state.asset && <><dt>ERC-20 voting asset</dt><dd><code>{state.asset}</code></dd></>}

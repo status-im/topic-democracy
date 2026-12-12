@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { keccak256, parseEventLogs } from 'viem';
 import type { Address, Hex } from 'viem';
-import { ballot, isChoice, type Choice } from '../../utils/signedVote.ts';
+import { ballot, Blank, isChoice, type Choice } from '../../utils/signedVote.ts';
 import { useGovernance } from '../governance.tsx';
 import { track, voteLabels } from './contracts.ts';
 import { uint, useAction } from './common.tsx';
@@ -39,11 +39,11 @@ export function BallotExchange({ proposal, blankEnabled, voting, tabulating, ver
   const prefix = 'ballots-' + chainId + '-' + proposal;
   const locked = !verified || !account || task.busy;
   const relay = mode ? relayerUrl : undefined;
-  const unsupported = !blankEnabled && votes.some(v => v.choice === 4);
+  const unsupported = !blankEnabled && votes.some(v => v.choice === Blank);
   const selectedId = relay && votes[selected] ? leafFor(chainId, proposal, votes[selected]) : undefined;
   async function signVote(sponsored = false) {
     if (!account || !verified || !voting) throw Error('A verified proposal and an open voting period are required.');
-    if (choice === 4 && !blankEnabled) throw Error('This track does not accept blank votes.');
+    if (choice === Blank && !blankEnabled) throw Error('This track does not accept blank votes.');
     const signature = await sign(ballot(chainId, proposal, choice));
     const file = makeFile(chainId, proposal, [{ choice, voter: account, signature }]);
     const { votes: checked } = await readBallotFile(JSON.stringify(file), chainId, proposal);
@@ -63,7 +63,7 @@ export function BallotExchange({ proposal, blankEnabled, voting, tabulating, ver
     let suggested = position;
     for (const file of files) {
       const batch = await readBallotFile(await file.text(), chainId, proposal);
-      if (!blankEnabled && batch.votes.some(v => v.choice === 4)) throw Error('This track does not accept blank votes.');
+      if (!blankEnabled && batch.votes.some(v => v.choice === Blank)) throw Error('This track does not accept blank votes.');
       const next = mergeBallots(chainId, proposal, [...merged, ...batch.votes]);
       if (next.length !== merged.length) suggested = '';
       if (batch.position !== undefined && treeFor(chainId, proposal, next).root === treeFor(chainId, proposal, batch.votes).root) suggested = batch.position;
@@ -113,7 +113,7 @@ export function BallotExchange({ proposal, blankEnabled, voting, tabulating, ver
         const value = Number(e.target.value);
         if (isChoice(value)) setChoice(value);
       }}>
-        {[2, 1, 4].map(value => (value !== 4 || blankEnabled) && <option key={value} value={value}>{voteLabels[value]}</option>)}
+        {[2, 1, Blank].map(value => (value !== Blank || blankEnabled) && <option key={value} value={value}>{voteLabels[value]}</option>)}
       </select></label>
       <small>If two different signed choices are proven on this track, your weight counts as a conflict. A direct vote overrides your signed choices.</small>
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => signVote())}>Sign ballot file</button>

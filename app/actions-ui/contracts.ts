@@ -1,5 +1,5 @@
 import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, hashTypedData, parseAbi, type Address, type PublicClient } from 'viem';
-import { ballot } from '../../utils/signedVote.ts';
+import { ballot, Blank } from '../../utils/signedVote.ts';
 
 // An optional ABI probe may revert or return no data. Transport failures leave the policy unknown.
 export function unsupportedRead(error: unknown): undefined {
@@ -62,6 +62,6 @@ export const track = parseAbi([
 
 // Older packed inboxes can accept a record they will silently skip during replay.
 export async function supportsBlank(client: PublicClient, chainId: number, address: Address, blockNumber: bigint) {
-  const digest = await client.readContract({ address, abi: track, functionName: 'getVoteHash', args: [4], blockNumber }).catch(unsupportedRead);
-  return digest === hashTypedData(ballot(chainId, address, 4));
+  const digest = await client.readContract({ address, abi: track, functionName: 'getVoteHash', args: [Blank], blockNumber }).catch(unsupportedRead);
+  return digest === hashTypedData(ballot(chainId, address, Blank));
 }

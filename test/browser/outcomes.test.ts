@@ -49,6 +49,7 @@ test('voting blank stops a delegate on approval and leaves the same delegate in 
   await page.goto(url + '/#/democracy/' + democracy + '/proposal/' + approval)
   await page.getByRole('button', { name: 'Connect wallet', exact: true }).first().click()
   await press('Vote blank')
+  await expect(page.getByText(/Tabulate direct vote.*after voting closes/)).toBeVisible(wait)
   await expect(panel('Approval').getByText('Blank', { exact: true })).toBeVisible(wait)
   const close = (address: typeof approval) => client.readContract({ address, abi, functionName: 'voteBlockEnd' })
   await client.mine({ blocks: Number(await close(approval) - await client.getBlockNumber()) })

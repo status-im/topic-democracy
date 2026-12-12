@@ -90,9 +90,9 @@ Sub democracies can implement their own rules and become governed by the same tr
 
 #### Blank votes
 
-Choose **Vote blank** to abstain on the selected approval or veto track. You can also select **Blank** under **Portable signed ballots**. If you do nothing, a delegate can still represent you. A recorded blank stops the chain at your address, so your weight and any weight you represent count as blank. Your delegations and ballots on other tracks stay unchanged.
+Choose **Vote blank** to abstain on the selected approval or veto track. You can also select **Blank** under **Portable signed ballots**. If you do nothing, a delegate can still represent you. A recorded blank stops the chain at your address, so your weight and any weight you represent count as blank. Your delegations and ballots on other tracks stay unchanged. On enrolled tracks, use **Enroll my wallet** before the voting deadline to include your own balance. You can still vote as a delegate without enrolling.
 
-Blank weight counts once, on neither side. Simple majority compares approvals with rejections. Absolute and qualified majorities use the reported closing supply minus counted blank weight. For example, with 100 units of supply and 40 blank, 31 approvals pass an absolute majority and 37 pass a qualified majority. Conflicts and unrepresented weight do not lower either threshold. Ties and all-blank votes fail.
+Blank weight counts once, on neither side. Approvals must outnumber rejections for every majority. Absolute and qualified majorities also use the reported closing supply minus counted blank weight. For example, with 100 units of supply and 40 blank, 31 approvals pass an absolute majority and 37 pass a qualified majority. Conflicts and unrepresented weight do not lower either threshold. If rounded holder balances make blank weight reach or exceed the reported supply, a supply-based majority fails. Ties and all-blank votes fail.
 
 #### Gasless voting
 
