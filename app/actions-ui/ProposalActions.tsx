@@ -146,7 +146,8 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
         (!window.optimistic || isTallyOpen(window.optimistic.phase))} />
     {window?.optimistic && window.optimisticPolicy && <OptimisticTally track={selected} state={window.optimistic} policy={window.optimisticPolicy}
       verified={verified} settled={proposal.settled !== undefined || window.result !== 0} end={window.end} recountComplete={completeRecount(window)}
-      wholeElectorate={window.enrollment === false} supplyQuorum={window.quorum !== 2} supply={window.total} />}
+      wholeElectorate={window.enrollment === false} supplyQuorum={window.quorum !== 2}
+      supply={window.asset && window.observedAt <= window.end ? undefined : window.total} />}
     <fieldset><legend>Tabulation</legend>
       <label>Voter or token holder<input value={holder} placeholder={account || '0x…'} onChange={e => setHolder(e.target.value)} /></label>
       {(nativeETH || window?.asset) && window && <>

@@ -17,7 +17,7 @@ const progressAbi = parseAbi([
   'function countedHolders() view returns (uint256)', 'function enrolledCount() view returns (uint256)'
 ]);
 type Rules = { start: bigint; end: bigint; revealEnd: bigint; delegation: Address; token: Address; asset?: Address; weth?: boolean; view?: ViewPolicy; enrollment?: boolean; proofEnabled?: boolean; optimisticPolicy?: OptimisticPolicy; decimals: number; unit: string; quorum: number; blankEnabled: boolean };
-type State = { observedAt: bigint; last: bigint; result: number; approves: bigint; rejects: bigint; conflicts: bigint; blanks: bigint; total?: bigint; ownVote?: number; enrolled?: boolean; effective?: string; progress?: Awaited<ReturnType<typeof tallyProgress>>; optimistic?: OptimisticState };
+type State = { observedAt: bigint; last: bigint; result: number; approves: bigint; rejects: bigint; conflicts: bigint; blanks: bigint; total?: bigint; ownVote?: number | 'unavailable'; enrolled?: boolean; effective?: string; progress?: Awaited<ReturnType<typeof tallyProgress>>; optimistic?: OptimisticState };
 export type TrackState = Rules & State;
 export function acceptsVoteAt(state: Pick<Rules, 'start' | 'end'>, inclusionBlock: bigint) {
   return inclusionBlock >= state.start && inclusionBlock <= state.end;
@@ -100,7 +100,7 @@ export function useTrackState(address: Address) {
         // may leave replay unfinished forever. The closing block contains only direct votes.
         if (currentBlock > r.end && p && p.replayed !== p.batches) {
           return client.readContract({ ...query, functionName: 'voteMap', args: [account], blockNumber: r.end })
-            .catch(() => undefined); // A pruned RPC may lack the closing state.
+            .catch(() => 'unavailable' as const); // A pruned RPC may lack the closing state.
         }
         return client.readContract({ ...query, functionName: 'voteMap', args: [account] });
       })() : undefined;
@@ -114,7 +114,9 @@ export function useTrackState(address: Address) {
         ownVoteRead,
         account && r.enrollment ? client.readContract({ ...query, abi: packedAbi, functionName: 'enrolled', args: [account] }) : undefined,
         account && currentBlock >= r.end ? (async () => {
-          if (await ownVoteRead) return account;
+          const vote = await ownVoteRead;
+          if (vote === 'unavailable') return undefined;
+          if (vote) return account;
           const p = await progressRead;
           if (p && p.replayed !== p.batches) return undefined;
           try { return await client.readContract({ ...query, functionName: 'delegateOf', args: [account] }); }
@@ -166,8 +168,9 @@ export function TrackSummary({ name, address, state, error, retry }: { name: str
     {(state.total !== undefined || needsSupply(state)) && <><dt>{state.weth ? 'Reported WETH9 supply' : 'Voting supply'} at block {String(state.end)}</dt><dd>{state.total === undefined ? 'Snapshot pending' : amount(state.total)}</dd></>}
     {state.total !== undefined && state.quorum !== 2 && state.blanks > 0n && <><dt>Supply excluding blank votes</dt>
       <dd>{state.blanks < state.total ? amount(state.total - state.blanks) : 'No supply remains. This track rejects if finalized with these totals.'}</dd></>}
-    {!!state.ownVote &&
-      <><dt>Your recorded ballot</dt><dd>{voteLabels[state.ownVote]}</dd></>}
+    {!!state.ownVote && <><dt>Your recorded ballot</dt><dd>{state.ownVote === 'unavailable'
+      ? <>Unavailable. The RPC could not read your ballot at block {String(state.end)}. <button type="button" onClick={retry}>Retry ballot lookup</button></>
+      : voteLabels[state.ownVote]}</dd></>}
     {state.effective && <><dt>Your effective voter</dt><dd>{state.effective}</dd></>}
     {state.asset && <><dt>ERC-20 voting asset</dt><dd><code>{state.asset}</code></dd></>}
     {state.view && <><dt>ERC-20 view verifier</dt><dd><code>{state.view.verifier}</code></dd>
