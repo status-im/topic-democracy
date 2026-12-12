@@ -14,16 +14,25 @@ import { pinWeightBlock } from './proofSnapshot.ts';
 
 type ActionProps = { democracy: DemocracyItem; proposal: ProposalItem; verified: boolean };
 export function ProposalActions(props: ActionProps) {
-  const { client, refresh } = useGovernance();
+  const { client, currentBlock, refresh } = useGovernance();
   const [role, setRole] = useState<'approval' | 'veto'>('approval');
-  // A one-block veto can open and close between directory polls. Watch only
-  // the height here and keep snapshot and reorg checks in the normal refresh.
+  // A one-block veto can open or reopen between directory scans. The usual
+  // block-number watcher skips decreasing heights after a short reorg.
   useEffect(() => {
     if (props.proposal.settled !== undefined) return;
-    return client.watchBlockNumber({
-      emitOnBegin: true, emitMissed: false, pollingInterval: 500, onBlockNumber: refresh
-    });
-  }, [client, refresh, props.proposal.settled]);
+    let live = true;
+    async function checkHeight() {
+      try {
+        const head = await client.getBlockNumber({ cacheTime: 0 });
+        if (live && head !== currentBlock) refresh();
+      } catch {
+        // The normal directory scan reports network errors and checks the canonical hash.
+      }
+      if (live) timer = window.setTimeout(checkHeight, 500);
+    }
+    let timer = window.setTimeout(checkHeight, 500);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [client, currentBlock, refresh, props.proposal.settled]);
   const approval = useTrackState(props.proposal.approval);
   const veto = useTrackState(props.proposal.veto);
   const selected = role === 'approval' ? approval : veto;

@@ -165,6 +165,14 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   await client.mine({ blocks: 1 });
   await page.clock.fastForward(1_500);
   await expect(rejectVeto).toBeEnabled(wait);
+  // A short reorg can reopen the exact same window on the already open page.
+  const beforeClose = await client.snapshot();
+  await client.mine({ blocks: 1 });
+  await page.clock.fastForward(1_000);
+  await expect(rejectVeto).toBeDisabled(wait);
+  await client.revert({ id: beforeClose });
+  await page.clock.fastForward(1_000);
+  await expect(rejectVeto).toBeEnabled(wait);
   await page.clock.resume();
   await press(page, 'Vote reject');
   await status(page, /Rejection vote recorded/);
