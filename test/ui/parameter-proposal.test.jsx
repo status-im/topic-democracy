@@ -45,7 +45,7 @@ it('omits parameter controls on a legacy democracy without the getter', async ()
   expect(screen.queryByRole('button', { name: 'Retry parameter lookup' })).toBeNull();
 });
 
-function setup({ final = false, firstWeight = () => 3n, deadline = () => 7300n, hash = toHex } = {}) {
+function setup({ final = false, firstWeight = () => 3n, deadline = () => 7300n, hash = toHex, values = parameter.values } = {}) {
   const optionResult = final ? 2 : 0;
   const client = {
     getBlock: async ({ blockNumber }) => ({ hash: hash(blockNumber) }),
@@ -63,12 +63,23 @@ function setup({ final = false, firstWeight = () => 3n, deadline = () => 7300n, 
       start: 1n, end: 50n, last: 99n, revealEnd: 99n, token: address, quorum: 2,
       result: block < 100n ? 0 : track === approval ? 2 : track === veto ? 1 : optionResult
     } }));
-    return <ProposalActions {...props} />;
+    return <ProposalActions {...props} proposal={{ ...props.proposal, parameter: { ...parameter, values } }} />;
   }
   return { show, transact };
 }
 
 const settle = () => screen.getByRole('button', { name: 'Settle proposal' });
+
+it('distinguishes large amounts in both the tally and the ballot selector', async () => {
+  const amounts = [10n ** 18n, 2n * 10n ** 18n];
+  const { show } = setup({ values: amounts.map(n => toHex(n, { size: 32 })) });
+  await act(async () => { render(show(10n, alice)); });
+  amounts.forEach((amount, i) => {
+    const name = `Option ${i + 1} · ${amount}`;
+    expect(screen.getByRole('option', { name }).value).toBe('option-' + i);
+    expect(screen.getByText(name, { selector: 'dt' })).toBeTruthy();
+  });
+});
 
 it('uses finalized option results from a canonical block while a newer lookup is pending', async () => {
   const earlier = Promise.withResolvers(), later = Promise.withResolvers();

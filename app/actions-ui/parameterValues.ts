@@ -18,3 +18,29 @@ export function parameterValues(input: string): Hex[] {
   if (new Set(values).size !== values.length) throw Error('Allowed values must be distinct.');
   return values;
 }
+
+/** Keep the selector compact without guessing the argument type from a 32-byte word. */
+export function parameterLabels(values: readonly Hex[]): string[] {
+  const labels = values.map(value => {
+    const number = BigInt(value);
+    const decimal = number.toString();
+    if (decimal.length <= 20) return decimal;
+    const hex = number.toString(16);
+    return `0x${hex.slice(0, 6)}…${hex.slice(-4)}`;
+  });
+  if (new Set(labels).size === labels.length) return labels;
+
+  // Keep a digit only when it separates two words. Eight choices need at most seven such digits.
+  const words = values.map(value => value.toLowerCase());
+  let prefixes = words.map(() => '0x');
+  let next = 2;
+  const suffixStart = words[0].length - 4;
+  for (let i = next; i < suffixStart; i++) {
+    const extended = prefixes.map((prefix, j) => prefix + (i === next ? '' : '…') + words[j][i]);
+    if (new Set(extended).size === new Set(prefixes).size) continue;
+    prefixes = extended;
+    next = i + 1;
+  }
+  return labels.map((label, i) => labels.indexOf(label) === labels.lastIndexOf(label) ? label :
+    prefixes[i] + (next === suffixStart ? '' : '…') + words[i].slice(suffixStart));
+}

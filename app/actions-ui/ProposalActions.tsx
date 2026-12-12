@@ -1,7 +1,6 @@
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import type { Address, Hex } from 'viem';
 import { useGovernance } from '../governance.tsx';
-import { shorten } from '../model.ts';
 import type { DemocracyItem, ProposalItem } from '../model.ts';
 import { address, useAction, WalletPrompt } from './common.tsx';
 import { governance, track, unsupportedRead } from './contracts.ts';
@@ -15,6 +14,7 @@ import { pinWeightBlock } from './proofSnapshot.ts';
 import { OptimisticTally } from './OptimisticTally.tsx';
 import { expiredClaim, isTallyOpen, Phase } from './optimistic.ts';
 import { parameterWinner } from './parameterResults.ts';
+import { parameterLabels } from './parameterValues.ts';
 import { useBlockRead } from './useBlockRead.ts';
 
 type ActionProps = { democracy: DemocracyItem; proposal: ProposalItem; verified: boolean };
@@ -32,11 +32,6 @@ function useOptionResults(tracks?: readonly Address[]) {
   })), [client, tracks]);
   const { state: results, error, retry } = useBlockRead(tracks ? load : undefined);
   return { results, failed: !!error, retry };
-}
-
-function optionLabel(index: number, value: Hex) {
-  const number = BigInt(value);
-  return `Option ${index + 1} · ${number <= Number.MAX_SAFE_INTEGER ? number : shorten(value)}`;
 }
 
 export function ProposalActions(props: ActionProps) {
@@ -72,8 +67,9 @@ export function ProposalActions(props: ActionProps) {
     await transact({ address: props.democracy.address, abi: governance, functionName: 'executeProposal', args: [props.proposal.approval] });
     return 'Proposal settled.';
   }
+  const labels = parameterLabels(parameter?.values ?? []);
   const choices = parameter?.values.map((value, i) => ({
-    id: 'option-' + i, label: optionLabel(i, value), address: parameter.tracks[i], value
+    id: 'option-' + i, label: `Option ${i + 1} · ${labels[i]}`, address: parameter.tracks[i], value
   })) ?? [];
   const tracks = [
     { id: 'approval', label: 'Approval', address: props.proposal.approval, state: approval.state },

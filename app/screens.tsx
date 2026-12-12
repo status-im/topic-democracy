@@ -106,7 +106,7 @@ function ProposalDetail({ d, p }: {d: DemocracyItem; p: ProposalItem}) {
       <dt>{parameter ? 'Function selector' : 'Calldata'}</dt><dd><code>{action.data}</code></dd>
       {parameter?.values.map((value, i) => <Fragment key={value}>
         <dt>Option {i + 1}</dt><dd><code>{value}</code>
-          {BigInt(value) <= Number.MAX_SAFE_INTEGER && <> ({String(BigInt(value))} as uint256)</>}
+          <div>As uint256 <code>{BigInt(value).toString()}</code></div>
           <details><summary>Exact calldata</summary><code>{concatHex([action.data, value])}</code></details>
         </dd>
       </Fragment>)}
@@ -114,7 +114,7 @@ function ProposalDetail({ d, p }: {d: DemocracyItem; p: ProposalItem}) {
     </dl> : <p>Action details unavailable.</p>}
       {!p.verified && <p role="status">Signing is disabled until the manifest and all on-chain action hashes are verified.</p>}<ManifestInfo item={p}/></section>
     <Suspense fallback={<Blank>Loading voting controls…</Blank>}>
-      {/* A replacement block can reuse every track address for different values. Discard loaded ballots in that case. */}
+      {/* A replacement block can reuse the same action and track addresses with a different manifest. */}
       <ProposalActions key={p.approval + ':' + p.creationBlockHash} democracy={d} proposal={p} verified={p.verified}/>
     </Suspense>
   </>;
