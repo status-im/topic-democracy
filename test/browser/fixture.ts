@@ -32,13 +32,16 @@ export async function holdWalletResponse(page: Page, rpcUrl: string, method: str
 }
 
 export async function dashboardFixture(t: TestContext) {
+  // Close Chromium and the preview server before deleting files they may still be serving.
+  const cleanup = new AsyncDisposableStack()
+  t.after(() => cleanup.disposeAsync())
   const temp = await mkdtemp(join(tmpdir(), 'topic-democracy-browser-'))
-  t.after(() => rm(temp, { recursive: true, force: true, maxRetries: 3 }))
+  cleanup.defer(() => rm(temp, { recursive: true, force: true, maxRetries: 3 }))
   await cp('dist', join(temp, 'dist'), { recursive: true })
   const anvil = spawn('anvil', ['--port','0','--host','127.0.0.1','--chain-id','31337','--hardfork','cancun'],
     { stdio: ['ignore','pipe','pipe'], windowsHide: true })
   const stopped = new Promise<void>(resolve => anvil.once('close', () => resolve()))
-  t.after(async () => { anvil.kill(); await stopped })
+  cleanup.defer(async () => { anvil.kill(); await stopped })
   const rpcUrl = await new Promise<string>((resolve, reject) => {
     let out = ''
     const timer = setTimeout(() => reject(new Error('Timed out starting Anvil.')), 15_000)
@@ -54,7 +57,7 @@ export async function dashboardFixture(t: TestContext) {
   const client = createTestClient({ mode: 'anvil', chain: foundry, cacheTime: 0, transport: http(rpcUrl) })
     .extend(publicActions).extend(walletActions)
   const kubo = await startKubo(process.env.KUBO_BINARY || 'ipfs')
-  t.after(() => kubo.close())
+  cleanup.defer(() => kubo.close())
   const origins: string[] = []
   const publisher = createPublisher({ ...publisherConfig({}), kuboRpc: kubo.kuboRpc, origins })
   function origin(server: { address(): string | AddressInfo | null }) {
@@ -62,7 +65,7 @@ export async function dashboardFixture(t: TestContext) {
   }
   publisher.listen(0, '127.0.0.1')
   await once(publisher, 'listening')
-  t.after(() => publisher.close())
+  cleanup.use(publisher)
   const deployment = { ...manifest, gateways: [kubo.gateway], publishUrl: origin(publisher) + '/manifests' }
   const frontend = await preview({ configFile: false, root: temp, logLevel: 'error', build: { outDir: 'dist' },
     preview: { host: '127.0.0.1', port: 0 }, plugins: [{
@@ -76,12 +79,12 @@ export async function dashboardFixture(t: TestContext) {
         })
       }
     }] })
-  t.after(() => frontend.close())
+  cleanup.defer(() => frontend.close())
   const url = origin(frontend.httpServer)
   origins.push(url)
   if (!(await fetch(url + '/')).ok) throw new Error('Build the production dashboard before running browser tests.')
   const browser = await chromium.launch()
-  t.after(() => browser.close())
+  cleanup.defer(() => browser.close())
 
   async function installWallet(context: BrowserContext, accountIndex = 0) {
     // Only points at this fixture's ephemeral Anvil unlocked test account.
