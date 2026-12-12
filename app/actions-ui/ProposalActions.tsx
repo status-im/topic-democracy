@@ -27,7 +27,9 @@ export function ProposalActions(props: ActionProps) {
       <option value="approval">Approval</option><option value="veto">Veto</option>
     </select></label>
     {role === 'veto' && <p>An approval on this track supports vetoing the proposal.</p>}
-    <TrackActions key={props.proposal[role]} {...props} selected={props.proposal[role]} window={selected.state} otherResult={other.state?.result} />
+    <div hidden={!selected.state}>
+      <TrackActions key={props.proposal[role]} {...props} selected={props.proposal[role]} window={selected.state} otherResult={other.state?.result} />
+    </div>
     {props.proposal.settled === undefined && (approval.state?.result === 0 || veto.state?.result === 0) &&
       <UnfinishedRecovery key={'recovery-' + props.proposal.approval} {...props} />}
   </section>;
