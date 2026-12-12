@@ -83,12 +83,10 @@ export function readSpawnPolicy(data: FormData, addresses: Deployment['addresses
   if (factory === 'receipt' && !field(data, 'receiptFactory')) throw Error('Prepare the enrolled receipt factory before reviewing the democracy.');
   if (factory === 'whole' && (!field(data, 'confirmedConservation') || !field(data, 'receiptFactory'))) throw Error('Confirm the token accounting and prepare its complete-electorate factory.');
   const prepared = factory === 'receipt' || factory === 'whole';
-  const instance = {
-    bondAsset: bond ? address(bond, 'ERC-20 bond asset') : zeroAddress,
-    proposalFactory: factory ? address(prepared ? field(data, 'receiptFactory') : factory === 'custom' ? field(data, 'customTallyFactory') : factory, 'proposal factory') : zeroAddress
-  };
-  const selected = instance.proposalFactory === zeroAddress ? addresses.ProposalFactory : instance.proposalFactory;
+  // The deployment's default can differ from the immutable default of the clone factory.
+  const selected = factory ? address(prepared ? field(data, 'receiptFactory') : factory === 'custom' ? field(data, 'customTallyFactory') : factory, 'proposal factory') : addresses.ProposalFactory;
+  const instance = { bondAsset: bond ? address(bond, 'ERC-20 bond asset') : zeroAddress, proposalFactory: selected };
   const mode = prepared ? factory : !factory ? 'default' : factory === 'custom' ? 'custom'
     : selected === addresses.EnrolledProposalFactory ? 'enrolled' : selected === addresses.PackedProposalFactory ? 'complete' : 'custom';
-  return { instance, selected, mode, model: prepared ? address(field(data, 'receiptModel'), 'proposal implementation') : undefined } as const;
+  return { instance, mode, model: prepared ? address(field(data, 'receiptModel'), 'proposal implementation') : undefined } as const;
 }

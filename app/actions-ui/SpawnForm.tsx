@@ -87,11 +87,11 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
   async function prepare(data: FormData) {
     setReview(undefined); setCreated(undefined);
     if (assetMode === 'erc20' && !erc20Adapter) throw Error('Find or deploy the ERC-20 adapter before reviewing the democracy.');
-    const { instance, selected, mode, model } = readSpawnPolicy(data, addresses);
+    const { instance, mode, model } = readSpawnPolicy(data, addresses);
     const launch: Launch = { approval: readTrust(data, 'approval'), veto: readTrust(data, 'veto'), policy: readPolicy(data),
       token: address(weightSource ?? '', 'voting weight source'), instance, title: field(data, 'title'), description: field(data, 'description'), cid: field(data, 'cid') };
     const at = await client.getBlockNumber({ cacheTime: 0 });
-    const ballot = await readFactory(client, selected, at);
+    const ballot = await readFactory(client, instance.proposalFactory, at);
     const { packed } = ballot;
     if ((mode === 'enrolled' && (!packed?.enrolled || packed.verifier !== zeroAddress)) ||
         (mode === 'complete' && packed?.enrolled !== false)) {
@@ -123,9 +123,8 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
     setReview({ ...launch, controllers, ballot });
   }
   async function submit(r: Review) {
-    const customPolicy = r.instance.bondAsset !== zeroAddress || r.instance.proposalFactory !== zeroAddress;
     const manifest = await publishOrImport(storage, { version: 1, kind: 'democracy', title: r.title, description: r.description, chainId,
-      context: { parent: democracy.address, parentTopic: topic.id, token: r.token, approval: r.approval, veto: r.veto, policy: r.policy, ...(customPolicy ? r.instance : {}) } }, r.cid);
+      context: { parent: democracy.address, parentTopic: topic.id, token: r.token, approval: r.approval, veto: r.veto, policy: r.policy, ...r.instance } }, r.cid);
     const at = await client.getBlockNumber({ cacheTime: 0 });
     const [ballot, controllers] = await Promise.all([
       readFactory(client, r.ballot.address, at, r.ballot), readControllers(client, r, at)
@@ -137,9 +136,9 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
     const p = r.policy;
     const args = [
       democracy.address, topic.id, r.token, r.approval, r.veto, BigInt(p.stake), p.quorum,
-      [BigInt(p.startDelay), BigInt(p.votingDelay), BigInt(p.tabulationDelay)], manifest.digest
+      [BigInt(p.startDelay), BigInt(p.votingDelay), BigInt(p.tabulationDelay)], manifest.digest, r.instance
     ];
-    const receipt = await transact({ address: addresses.DemocracyFactory, abi: factory, functionName: customPolicy ? 'spawnWithPolicy' : 'spawn', args: customPolicy ? [...args, r.instance] : args });
+    const receipt = await transact({ address: addresses.DemocracyFactory, abi: factory, functionName: 'spawnWithPolicy', args });
     const event = parseEventLogs({ abi: factory, logs: receipt.logs, eventName: 'DemocracySpawned' }).find(e => e.address.toLowerCase() === addresses.DemocracyFactory.toLowerCase());
     setCreated(event?.args.democracy); setReview(undefined);
     return 'Sub-democracy created.';
