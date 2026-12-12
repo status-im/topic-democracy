@@ -29,6 +29,24 @@ contract StatusTest is Test {
         assertEq(token.balanceOf(holder), 100);
     }
 
+    function testOwnershipTransferCanBeCancelledAndAcceptedOnce() public {
+        vm.startPrank(owner);
+        network.changeOwner(payable(holder));
+        network.changeOwner(payable(address(0)));
+        vm.stopPrank();
+        vm.prank(holder);
+        network.acceptOwnership();
+        assertEq(network.owner(), owner);
+        assertEq(network.newOwner(), address(0));
+
+        vm.prank(owner);
+        network.changeOwner(payable(holder));
+        vm.prank(holder);
+        network.acceptOwnership();
+        assertEq(network.owner(), holder);
+        assertEq(network.newOwner(), address(0));
+    }
+
     function testOwnerCanBurnMintedSupply() public {
         vm.startPrank(owner);
         network.generateTokens(holder, 100);
