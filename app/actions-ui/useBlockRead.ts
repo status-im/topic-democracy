@@ -6,9 +6,9 @@ import { explain } from './common.tsx';
 type Head = { number: bigint; hash: Hex };
 type Reader<T> = (block: bigint, previous?: T) => Promise<T>;
 
-// Finish one canonical read even if the chain advances faster than the RPC.
-// Coalesce intervening blocks into the newest one and discard work on reorgs.
-export function useBlockRead<T>(read?: Reader<T>) {
+// Coalesce excess blocks into the newest one. A late response must never
+// replace more recent data, including after a retry at the same height.
+export function useBlockRead<T>(read?: Reader<T>, maxInFlight: 1 | 2 = 1) {
   const { client, currentBlock, currentBlockHash, chainRevision } = useGovernance();
   const [snapshot, setSnapshot] = useState<{ read: Reader<T>; chainRevision: number; state?: T; error?: string }>();
   const [attempt, retry] = useState(0);
@@ -16,25 +16,31 @@ export function useBlockRead<T>(read?: Reader<T>) {
 
   useEffect(() => {
     if (!read) return;
-    let active = true, busy = false;
+    let active = true;
+    let inFlight = 0, started = 0, applied = 0;
     let queued: Head | undefined;
     let previous: T | undefined;
     const run = async (head: Head) => {
-      if (busy) { queued = head; return; }
-      busy = true;
+      if (inFlight === maxInFlight) { queued = head; return; }
+      inFlight++;
+      const request = ++started;
       try {
         const state = await read(head.number, previous);
-        if (!active) return;
+        if (!active || request < applied) return;
         const block = await client.getBlock({ blockNumber: head.number });
         if (block.hash !== head.hash) throw Error('Chain reorganized during the lookup.');
-        if (active) {
+        if (active && request > applied) {
+          applied = request;
           previous = state;
           setSnapshot({ read, chainRevision, state });
         }
       } catch (error) {
-        if (active) setSnapshot({ read, chainRevision, error: explain(error) });
+        if (active && request > applied) {
+          applied = request;
+          setSnapshot({ read, chainRevision, error: explain(error) });
+        }
       } finally {
-        busy = false;
+        inFlight--;
         if (active && queued) {
           const next = queued;
           queued = undefined;
@@ -44,11 +50,11 @@ export function useBlockRead<T>(read?: Reader<T>) {
     };
     schedule.current = run;
     return () => { active = false; schedule.current = undefined; };
-  }, [client, read, chainRevision]);
+  }, [client, read, chainRevision, maxInFlight]);
 
   useEffect(() => {
     if (currentBlockHash !== zeroHash) schedule.current?.({ number: currentBlock, hash: currentBlockHash });
-  }, [client, read, chainRevision, currentBlock, currentBlockHash, attempt]);
+  }, [client, read, chainRevision, currentBlock, currentBlockHash, attempt, maxInFlight]);
 
   const current = snapshot && snapshot.read === read && snapshot.chainRevision === chainRevision ? snapshot : undefined;
   return { state: current?.state, error: current?.error, retry: () => retry(n => n + 1) };
