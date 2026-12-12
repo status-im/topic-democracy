@@ -6,7 +6,7 @@ import type { Manifest } from '../../storage/manifest.ts';
 import { useGovernance } from '../governance.tsx';
 import { address, explain, field, hex, MetadataFields, PeriodFields, publishOrImport, readPolicy, uint, useAction, useVotingToken, WalletPrompt } from './common.tsx';
 import type { TopicProps } from './common.tsx';
-import { governance, tokenAbi } from './contracts.ts';
+import { governance, tokenAbi, unsupportedRead } from './contracts.ts';
 import { simulateAction } from './actionSimulation.ts';
 import { parameterValues } from './parameterValues.ts';
 import { useERC20Weight } from './useERC20Weight.ts';
@@ -32,13 +32,17 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
   const { token: votingToken } = useVotingToken(democracy.address);
   const nativeETH = !!votingToken && votingToken.toLowerCase() === addresses.NativeETHWeight?.toLowerCase();
   const erc20Layout = useERC20Weight(votingToken);
-  const [supportsParameters, setSupportsParameters] = useState(false);
+  const [supportsParameters, setSupportsParameters] = useState<boolean | 'unavailable'>(false);
+  const [parameterAttempt, retryParameters] = useState(0);
   useEffect(() => {
     let active = true;
+    setSupportsParameters(false);
     void client.readContract({ address: democracy.address, abi: governance, functionName: 'MAX_PARAMETER_CHOICES' })
-      .then(limit => { if (active) setSupportsParameters(limit >= BigInt(MAX_PARAMETER_CHOICES)); }, () => {});
+      .catch(unsupportedRead)
+      .then(limit => { if (active) setSupportsParameters((limit ?? 0n) >= BigInt(MAX_PARAMETER_CHOICES)); },
+        () => { if (active) setSupportsParameters('unavailable'); });
     return () => { active = false; };
-  }, [client, democracy.address]);
+  }, [client, democracy.address, parameterAttempt]);
   const [bondConfig, setBondConfig] = useState<Awaited<ReturnType<typeof readBond>>>();
   useEffect(() => { setBondConfig(undefined); }, [client, democracy.address]);
   useEffect(() => {
@@ -156,9 +160,12 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
         <label>Action<select aria-label="Action" value={mode} onChange={e => setMode(e.target.value)}>
           <option value="topic">Add topic</option><option value="allowance" disabled={!children.some(t => t.id !== zeroHash)}>Change topic permission</option>
           {bondConfig?.guarded && <option value="bond">Change proposal bond asset</option>}
-          {supportsParameters && <option value="parameter">Choose a parameter</option>}
+          {supportsParameters === true && <option value="parameter">Choose a parameter</option>}
           <option value="advanced">Advanced calldata</option>
         </select></label>
+        {supportsParameters === 'unavailable' && <p role="status">Could not check whether this democracy supports parameter proposals.{' '}
+          <button type="button" onClick={() => retryParameters(n => n + 1)}>Retry parameter lookup</button>
+        </p>}
         {mode === 'topic' && <>
           <label>New topic name<input name="topicTitle" required maxLength={160} /></label>
           <label>Topic description<textarea name="topicDescription" rows={2} /></label>

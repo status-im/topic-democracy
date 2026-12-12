@@ -1,8 +1,9 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { toHex } from 'viem';
+import { ContractFunctionZeroDataError, toHex, zeroHash } from 'viem';
 import { ProposalActions } from '../../app/actions-ui/ProposalActions.tsx';
+import { ProposalForm } from '../../app/actions-ui/ProposalForm.tsx';
 import { useTrackState } from '../../app/actions-ui/TrackSummary.tsx';
 import { useGovernance } from '../../app/governance.tsx';
 
@@ -14,6 +15,35 @@ vi.mock('../../app/actions-ui/TrackSummary.tsx', async original => ({
 const [alice, bob, address, approval, veto, first, second] = [1, 2, 3, 4, 5, 6, 7].map(n => toHex(n, { size: 20 }));
 const parameter = { tracks: [first, second], values: [1, 2].map(n => toHex(n, { size: 32 })) };
 const props = { democracy: { address }, proposal: { approval, veto, parameter }, verified: true };
+
+async function showForm(probe) {
+  const topic = { id: zeroHash, democracy: address, title: 'Root', stake: 0n, quorum: 2, startDelay: 1n,
+    votingDelay: 5n, tabulationDelay: 12n, proposalFactory: address };
+  const client = { readContract: async ({ functionName }) => {
+    if (functionName === 'MAX_PARAMETER_CHOICES') return probe();
+    if (functionName === 'bondAsset') return address;
+  } };
+  useGovernance.mockReturnValue({ account: alice, addresses: {}, topics: [topic], client });
+  await act(async () => { render(<ProposalForm democracy={{ address }} topic={topic} />); });
+}
+
+it('lets the proposer retry a failed parameter lookup without reopening the form', async () => {
+  const probe = vi.fn().mockRejectedValueOnce(Error('RPC offline')).mockResolvedValue(8n);
+  await showForm(probe);
+  expect(screen.queryByRole('option', { name: 'Choose a parameter' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry parameter lookup' }));
+  await screen.findByRole('option', { name: 'Choose a parameter' });
+  expect(probe).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('button', { name: 'Retry parameter lookup' })).toBeNull();
+});
+
+it('omits parameter controls on a legacy democracy without the getter', async () => {
+  const probe = vi.fn().mockRejectedValue(new ContractFunctionZeroDataError({ functionName: 'MAX_PARAMETER_CHOICES' }));
+  await showForm(probe);
+  expect(probe).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('option', { name: 'Choose a parameter' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Retry parameter lookup' })).toBeNull();
+});
 
 function setup() {
   const client = {
