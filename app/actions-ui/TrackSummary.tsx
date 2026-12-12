@@ -15,7 +15,7 @@ const progressAbi = parseAbi([
   'function processedBatches() view returns (uint256)', 'function coveredWeight() view returns (uint256)', 'function unrepresented() view returns (uint256)',
   'function countedHolders() view returns (uint256)', 'function enrolledCount() view returns (uint256)'
 ]);
-type Rules = { start: bigint; end: bigint; revealEnd: bigint; delegation: Address; token: Address; asset?: Address; weth?: boolean; view?: ViewPolicy; enrollment?: boolean; proofEnabled?: boolean; optimisticPolicy?: OptimisticPolicy; decimals: number; unit: string; quorum: number };
+type Rules = { start: bigint; end: bigint; revealEnd: bigint; delegation: Address; token: Address; asset?: Address; weth?: boolean; view?: ViewPolicy; enrollment?: boolean; stepsPerHolder?: bigint; proofEnabled?: boolean; optimisticPolicy?: OptimisticPolicy; decimals: number; unit: string; quorum: number };
 type State = { observedAt: bigint; last: bigint; result: number; approves: bigint; rejects: bigint; conflicts: bigint; total?: bigint; effective?: string; progress?: Awaited<ReturnType<typeof tallyProgress>>; optimistic?: OptimisticState };
 export type TrackState = Rules & State;
 export function acceptsVoteAt(state: Pick<Rules, 'start' | 'end'>, inclusionBlock: bigint) {
@@ -58,9 +58,10 @@ async function readRules(client: PublicClient, address: Address, blockNumber: bi
     client.readContract({ ...query, functionName: 'token' }), client.readContract({ ...query, functionName: 'quorum' }),
     client.readContract({ ...query, abi: progressAbi, functionName: 'enrollmentRequired' }).catch(unsupportedRead)
   ]);
-  const [layout, imageId] = await Promise.all([
+  const [layout, imageId, stepsPerHolder] = await Promise.all([
     readERC20Source(client, token, blockNumber).catch(unsupportedRead),
-    enrollment === undefined ? zeroHash : client.readContract({ ...query, abi: packedAbi, functionName: 'imageId' })
+    enrollment === undefined ? zeroHash : client.readContract({ ...query, abi: packedAbi, functionName: 'imageId' }),
+    enrollment === undefined ? undefined : client.readContract({ ...query, abi: packedAbi, functionName: 'STEPS_PER_HOLDER' }).catch(unsupportedRead)
   ]);
   const metadata = { address: layout?.asset ?? token, abi: tokenAbi, blockNumber };
   const metadataReads = Promise.allSettled([
@@ -70,7 +71,7 @@ async function readRules(client: PublicClient, address: Address, blockNumber: bi
   const [[decimals, symbol], optimisticPolicy] = await Promise.all([metadataReads, imageId !== zeroHash ? readOptimisticPolicy(client, address, blockNumber) : undefined]);
   const hasDecimals = decimals.status === 'fulfilled';
   return { start, end, revealEnd, delegation, token, optimisticPolicy, proofEnabled: imageId !== zeroHash, asset: layout?.asset, view: layout && 'verifier' in layout ? layout : undefined,
-    weth: !!layout && 'totalSupplySlot' in layout && layout.totalSupplySlot === undefined, enrollment, quorum, decimals: hasDecimals ? decimals.value : 0,
+    weth: !!layout && 'totalSupplySlot' in layout && layout.totalSupplySlot === undefined, enrollment, stepsPerHolder, quorum, decimals: hasDecimals ? decimals.value : 0,
     unit: hasDecimals ? (symbol.status === 'fulfilled' ? symbol.value : 'tokens') : 'base units' };
 }
 export function useTrackState(address: Address) {

@@ -83,7 +83,9 @@ function UnfinishedRecovery({ democracy, proposal, verified }: ActionProps) {
 function TrackActions({ democracy, proposal, verified, selected, window, otherResult }: ActionProps & { selected: Address; window?: TrackState; otherResult?: number }) {
   const { account, addresses, client, currentBlock, transact } = useGovernance();
   const [holder, setHolder] = useState('');
-  const packed = window?.enrollment === undefined ? undefined : { enrollmentRequired: window.enrollment, proofEnabled: !!window.proofEnabled };
+  const packed = window?.enrollment === undefined ? undefined : {
+    enrollmentRequired: window.enrollment, proofEnabled: !!window.proofEnabled, stepsPerHolder: window.stepsPerHolder
+  };
   const task = useAction();
   const nextBlock = currentBlock + 1n;
   const voting = !!window && acceptsVoteAt(window, nextBlock);

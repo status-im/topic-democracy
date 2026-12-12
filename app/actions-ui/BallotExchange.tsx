@@ -27,7 +27,7 @@ function RelayStatus({ url, proposal, id }: { url: string; proposal: Address; id
 
 export function BallotExchange({ proposal, voting, tabulating, verified, mode, canCount }: {
   proposal: Address; voting: boolean; tabulating: boolean; verified: boolean;
-  mode?: { enrollmentRequired: boolean; proofEnabled: boolean }; canCount: boolean
+  mode?: { enrollmentRequired: boolean; proofEnabled: boolean; stepsPerHolder?: bigint }; canCount: boolean
 }) {
   const { account, chainId, client, sign, transact, relayerUrl } = useGovernance();
   const [votes, setVotes] = useState<SignedBallot[]>([]);
@@ -129,6 +129,6 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
     </fieldset>}
     {task.notice}
     {mode && <PackedTally proposal={proposal} voting={voting} verified={verified} canCount={canCount}
-      enrollment={mode.enrollmentRequired} proofEnabled={mode.proofEnabled} />}
+      enrollment={mode.enrollmentRequired} proofEnabled={mode.proofEnabled} stepsPerHolder={mode.stepsPerHolder} />}
   </details>;
 }

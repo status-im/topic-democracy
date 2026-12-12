@@ -5,6 +5,7 @@ import { expect } from '@playwright/test';
 import { encodeFunctionData, getAddress, parseAbi, toFunctionSelector, zeroAddress, zeroHash, type Abi, type Hex } from 'viem';
 import { storageWeightAbi } from '../../app/actions-ui/erc20Proof.ts';
 import { makeFile } from '../../app/actions-ui/ballotFiles.ts';
+import { packedAbi } from '../../app/actions-ui/packedInbox.ts';
 import { ballot } from '../../utils/signedVote.ts';
 import { dashboardFixture } from './fixture.ts';
 
@@ -144,23 +145,26 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
   const { client, rpcUrl, relayer, holder, page, wait, press, advance, token, abi, child, adapter, proposalLink, proposal } =
     await prepareERC20Proposal(t, whole ? 'whole' : 'enrolled');
   if (whole) {
-    const selector = toFunctionSelector('enrollmentRequired()');
-    let unavailable = true;
+    const stepsSelector = toFunctionSelector('STEPS_PER_HOLDER()');
+    let unavailable: Hex | undefined = toFunctionSelector('enrollmentRequired()');
     await page.route(rpcUrl, route => {
       const request = route.request().postDataJSON();
-      if (unavailable && request.method === 'eth_call' && request.params[0].data === selector &&
-        request.params[0].to.toLowerCase() === proposal.toLowerCase()) {
-        return route.fulfill({ status: 503, body: 'Temporary RPC outage' });
+      if (request.method === 'eth_call' && request.params[0].to?.toLowerCase() === proposal.toLowerCase()) {
+        if (unavailable && request.params[0].data === unavailable) return route.fulfill({ status: 503, body: 'Temporary RPC outage' });
+        // Older packed tracks have countHolders but no configurable step limit.
+        if (request.params[0].data === stepsSelector) return route.fulfill({ json: { jsonrpc: '2.0', id: request.id, result: '0x' } });
       }
       return route.continue();
     });
     await proposalLink.click();
     const approval = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Approval', exact: true }) });
-    await expect(approval.getByRole('status')).toContainText(/HTTP request failed/i, wait);
-    await expect(page.getByRole('button', { name: 'Vote approve' })).toHaveCount(0);
     const height = await client.getBlockNumber();
-    unavailable = false;
-    await approval.getByRole('button', { name: 'Retry track lookup' }).click();
+    for (const next of [stepsSelector, undefined]) {
+      await expect(approval.getByRole('status')).toContainText(/HTTP request failed/i, wait);
+      await expect(page.getByRole('button', { name: 'Vote approve' })).toHaveCount(0);
+      unavailable = next;
+      await approval.getByRole('button', { name: 'Retry track lookup' }).click();
+    }
     await expect(approval.getByText('Complete token electorate')).toBeVisible(wait);
     assert.equal(await client.getBlockNumber(), height);
   } else {
@@ -224,17 +228,29 @@ async function runPackedDashboard(t: TestContext, whole: boolean) {
   await press('Process next 64 records');
   await expect(page.getByRole('status').filter({ hasText: 'Processed 1 of 1' })).toBeVisible(wait);
   await expect(page.getByRole('button', { name: 'Find effective voter' })).toBeEnabled(wait);
-  if (!whole) await page.getByLabel('Delegation steps per transaction').selectOption('8');
+  const steps = page.getByLabel('Delegation steps per transaction');
+  if (whole) await expect(steps).toHaveCount(0);
+  else {
+    await expect(steps).toHaveValue('32');
+    await expect(steps.locator('option')).toHaveText(['32 (default)', '8', '1']);
+    await steps.selectOption('8');
+  }
   await press('Count closing weight');
   await expect.poll(() => client.readContract({ address: proposal, abi, functionName: 'results', args: [2] }), wait).toBe(100n);
+  const countInput = async () => (await client.getBlock({ includeTransactions: true })).transactions[0].input;
+  assert.equal(await countInput(), whole
+    ? encodeFunctionData({ abi: packedAbi, functionName: 'countHolders', args: [[holder]] })
+    : encodeFunctionData({ abi: packedAbi, functionName: 'countHoldersWithLimit', args: [[holder], 8n] }));
   if (!whole) {
     await page.getByLabel('Voter or token holder').fill(zeroAddress);
     await press('Prove ERC-20 balance');
     await expect(page.getByRole('status').filter({ hasText: 'balance for ' + zeroAddress + ' proven at block ' + close + ' (0 base units)' })).toBeVisible(wait);
     await page.getByLabel('Holder address', { exact: true }).fill(zeroAddress);
+    await steps.selectOption('32');
     await press('Count closing weight');
     await expect.poll(() => client.readContract({ address: proposal, abi: parseAbi(['function counted(address) view returns (bool)']),
       functionName: 'counted', args: [zeroAddress] }), wait).toBe(true);
+    assert.equal(await countInput(), encodeFunctionData({ abi: packedAbi, functionName: 'countHolders', args: [[zeroAddress]] }));
   }
   if (whole) {
     await advance(close + 45n);

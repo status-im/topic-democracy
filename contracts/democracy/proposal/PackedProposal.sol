@@ -25,7 +25,7 @@ contract PackedProposal is Proposal {
 
     uint256 public constant RECORD_SIZE = 66;
     uint256 private constant HALF_ORDER = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0;
-    uint256 private constant STEPS_PER_HOLDER = 32;
+    uint256 public constant STEPS_PER_HOLDER = 32;
     MiniMeToken public immutable pinnedSource;
     bool public immutable enrollmentRequired;
     IReceiptVerifier public immutable verifier;
