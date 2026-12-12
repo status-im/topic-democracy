@@ -166,7 +166,11 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
         <PeriodFields topic={topic} nativeETH={nativeETH} proofWeight={assetMode === 'erc20' || !!layout} separateBond={separateBond} /><button type="submit">Review sub-democracy</button>
       </fieldset>
     </form>
-    {review && <div className="review"><h3>Launch review</h3><dl>
+    {review && <div className="review"><h3>Launch review</h3>
+      {dispute && <p><strong>An incorrect tally can authorize execution if nobody challenges it.</strong> Arrange independent
+        monitoring for both approval and veto. Check that observers can fund each challenge and that a proof or recount
+        can finish within the response window.</p>}
+      <dl>
       <dt>Voting asset</dt><dd>{nativeETH && 'Native ETH · '}{review.token}</dd><dt>Approval</dt><dd>{relationship(review.approval, review.controllers)}</dd><dt>Veto</dt><dd>{relationship(review.veto, review.controllers)}</dd>
       {layout && <><dt>Underlying ERC-20</dt><dd>{layout.asset}</dd></>}
       {layout && 'verifier' in layout && <><dt>ERC-20 view verifier</dt><dd>{layout.verifier}</dd><dt>ERC-20 view program</dt><dd>{layout.imageId}</dd></>}

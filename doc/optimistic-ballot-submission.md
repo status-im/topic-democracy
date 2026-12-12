@@ -31,6 +31,21 @@ The dashboard checks the allowance after each approval, including when the token
 
 If the track misses its 256-block pinning window, it can no longer accept an assertion or a receipt. A full on-chain recount can still finish the election if the weight source can supply the required historical balances and any required supply. Otherwise the proposal can reach the cancellation deadline. [Snapshot pinning and recount](../contracts/democracy/proposal/PackedProposal.sol)
 
+### Review before using this policy for governance
+
+An incorrect tally can authorize execution or prevent a valid action if nobody challenges it. The contract checks that the four outcome weights sum to the claimed eligible weight. For whole-supply elections, it also checks that weight against the closing supply. Neither check establishes how holders voted. A larger bond alone cannot correct a missed challenge.
+
+Record these decisions for each deployment. Repeat the review when a controller changes the implementation for future tracks.
+
+| Decision | Evidence for the human reviewers |
+| --- | --- |
+| Who watches both tracks? | Name the primary and backup observers. Demonstrate that each can reconstruct the tally from public records without the asserter’s evidence server. Test the alert and handoff with approval and veto windows overlapping. |
+| Who can post each bond? | Record the collateral address, units, assertion and challenge amounts, treasury and reviewer recipients. Check how much can be tied up on concurrent tracks, who can fund a challenge and how they will cover gas. Compare those amounts with the actions this democracy can authorize and the cost of independent review. |
+| Do the windows fit this deployment? | Measure detection, replay, funding, any allowance changes and transaction inclusion on the intended network. Separately time a proof or full recount at representative election size. Record the margins in blocks for each deadline, including operator downtime and retries. |
+| What happens if a response is late? | Rehearse expiry, withdrawals and the fallback tally. Identify who will finalize both tracks or cancel an unfinished pair. Cancellation refunds the proposal stake. Expiry and withdrawal of dispute deposits are separate calls on each track. |
+
+For each track, record the closing block, assertion block, last challenge block, last response block if challenged, and recovery block. A challenge mined in the last review block still counts. A response mined in the last response block still determines the dispute payouts. Cancellation is available at the **later** recovery block if either track remains unfinished. The [paired Anvil test](../test/integration/optimistic-settlement.test.ts) checks execution and cancellation from the same pre-decision state. Its token amounts and short deadlines are test fixtures. Deployment-specific security and economic approval remains a human decision.
+
 ## Which part of submission can be optimistic?
 
 | Operation | What the chain can enforce | What an observer checks |

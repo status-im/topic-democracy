@@ -37,6 +37,7 @@ test('the root topic uses the reviewed deployment default even when the on-chain
   await page.getByLabel('Tabulation period (blocks)').fill('1');
   await press('Review sub-democracy');
   await expect(page.locator('.review')).toContainText('Enrolled holders', wait);
+  await expect(page.locator('.review')).not.toContainText('An incorrect tally can authorize execution');
   await press('Create sub-democracy');
   const link = page.getByRole('link', { name: 'Open sub-democracy' });
   await expect(link).toBeVisible(wait);
@@ -87,6 +88,8 @@ test('new, custom and default factories expose and recheck the same optimistic p
     await press('Review sub-democracy');
     const value = (label: string) => page.locator('.review').getByText(label, { exact: true }).locator('+ dd');
     await expect(value('Proposal factory')).toHaveText(expected, wait);
+    await expect(page.locator('.review')).toContainText('An incorrect tally can authorize execution if nobody challenges it.');
+    await expect(page.locator('.review')).toContainText('monitoring for both approval and veto');
     await expect(value('Proposal implementation')).toHaveText(model);
     await expect(value('Dispute collateral')).toHaveText(addresses.MiniMeToken);
     await expect(value('Assertion / challenge bonds (base units)')).toHaveText('80 / 25');
