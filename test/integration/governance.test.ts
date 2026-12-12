@@ -39,9 +39,12 @@ const factoryEvents = parseAbi(['event InstanceCreated(address instance)']);
 
 test('an odd-sized ballot batch produces a proof for every distinct leaf', () => {
   const leaves = ['three', 'one', 'two'].map(value => keccak256(stringToHex(value)));
-  const tree = ballotTree([...leaves, leaves[0]]);
+  const uppercaseLeaf: Hex = `0x${leaves[0].slice(2).toUpperCase()}`;
+  const tree = ballotTree([...leaves, leaves[0], uppercaseLeaf]);
   assert.equal(tree.root, ballotTree(leaves.toReversed()).root);
   for (const leaf of leaves) assert.equal(tree.proof(leaf).reduce(hashPair, leaf), tree.root);
+  assert.deepEqual(tree.proof(uppercaseLeaf), tree.proof(leaves[0]));
+  assert.throws(() => tree.proof(zeroHash), /Ballot absent from tree/);
   assert.deepEqual(ballotTree([leaves[0]]).proof(leaves[0]), []);
 });
 

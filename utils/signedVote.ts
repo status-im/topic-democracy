@@ -23,6 +23,8 @@ export function hashPair(a: Hex, b: Hex) {
 export function ballotTree(leaves: readonly Hex[]) {
   if (!leaves.length || leaves.some(leaf => size(leaf) !== 32)) throw new Error('Expected 32-byte ballot leaves');
   const first = [...new Set(leaves.map(leaf => leaf.toLowerCase() as Hex))].sort();
+  const leafIndices = new Map<Hex, number>();
+  first.forEach((leaf, index) => leafIndices.set(leaf, index));
   const levels = [first];
   let layer = first;
   while (layer.length > 1) {
@@ -36,8 +38,8 @@ export function ballotTree(leaves: readonly Hex[]) {
   return {
     root: layer[0],
     proof(leaf: Hex) {
-      let index = first.indexOf(leaf.toLowerCase() as Hex);
-      if (index < 0) throw new Error('Ballot absent from tree');
+      let index = leafIndices.get(leaf.toLowerCase() as Hex);
+      if (index === undefined) throw new Error('Ballot absent from tree');
       const siblings: Hex[] = [];
       for (const level of levels.slice(0, -1)) {
         const sibling = index % 2 === 0 ? index + 1 : index - 1;
