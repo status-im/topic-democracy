@@ -14,19 +14,12 @@ contract ProposalInit is ProposalAbstract {
         token = MiniMeToken(payable(address(type(uint160).max)));
     }
 
-    function createProposal(
-        MiniMeToken _token,
-        Delegation _delegation,
-        bytes32 _dataHash,
-        uint256 _tabulationBlockDelay,
-        uint256 _blockStart,
-        uint256 _blockEndDelay,
-        Proposal.QuorumType _quorum
-    )
+    /// @dev Only ProposalFactory can resolve the caller before the constructor's delegatecall.
+    function createProposal(MiniMeToken, Delegation, bytes32, uint256, uint256, uint256, Proposal.QuorumType)
         external
+        pure
     {
-        createProposal(_token, _delegation, _dataHash, _tabulationBlockDelay,
-            _blockStart, _blockEndDelay, _quorum, payable(msg.sender));
+        revert("Explicit controller required");
     }
 
     function createProposal(

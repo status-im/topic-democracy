@@ -17,6 +17,7 @@ contract PrototypeRegistry is Controlled {
 
     mapping(address => Prototype) public prototypes;
     mapping(address => bool) private bases;
+    mapping(address => uint256) private emergencyUses;
     mapping(bytes32 => bool) private upgradable;
     mapping(bytes32 => bool) private extensions;
 
@@ -38,7 +39,7 @@ contract PrototypeRegistry is Controlled {
     }
 
     function isBase(InstanceAbstract _base) external view returns(bool){
-        return bases[address(_base)];
+        return bases[address(_base)] || emergencyUses[address(_base)] != 0;
     }
 
     function isUpgradable(InstanceAbstract _baseFrom, InstanceAbstract _baseTo) external view returns(bool){
@@ -58,20 +59,29 @@ contract PrototypeRegistry is Controlled {
         
     }
 
-    function newPrototype(InstanceAbstract _base, InstanceAbstract _init, InstanceAbstract _emergency) internal {
+    function newPrototype(InstanceAbstract _base, InstanceAbstract _init, InstanceAbstract _emergency) internal virtual {
+        removeEmergencyReference(_base);
         prototypes[address(_base)] = Prototype(_init, _emergency);
         bases[address(_base)] = true;
         if(address(_emergency) != address(0)){
-            bases[address(_emergency)] = true;  
+            ++emergencyUses[address(_emergency)];
             setUpgradable(_base, _emergency, true);
             setUpgradable(_emergency, _base, true);
         }
         emit PrototypeAdd(_base,_init,_emergency);
     }
 
-    function clearPrototype(InstanceAbstract _base) internal {
+    // Existing instances retain their upgrade and extension approvals until separately revoked.
+    function clearPrototype(InstanceAbstract _base) internal virtual {
+        removeEmergencyReference(_base);
         delete prototypes[address(_base)];
+        delete bases[address(_base)];
         emit PrototypeDel(_base);
+    }
+
+    function removeEmergencyReference(InstanceAbstract _base) private {
+        address emergency = address(prototypes[address(_base)].emergency);
+        if (emergency != address(0)) --emergencyUses[emergency];
     }
 
     function setUpgradable(InstanceAbstract _baseFrom, InstanceAbstract _baseTo, bool _approve) internal {

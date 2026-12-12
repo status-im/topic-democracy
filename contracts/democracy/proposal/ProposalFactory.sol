@@ -10,7 +10,7 @@ import "./ProposalAbstract.sol";
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
  * @dev Creates Proposal instances. 
  */
-contract ProposalFactory is InstanceFactory {
+contract ProposalFactory is InitializedInstanceFactory {
 
     constructor(InstanceAbstract _base, InstanceAbstract _init, InstanceAbstract _emergency) 
         InstanceFactory(_base, _init, _emergency)
@@ -53,8 +53,14 @@ contract ProposalFactory is InstanceFactory {
         external
         returns (ProposalAbstract instance)
     {
-        instance = ProposalAbstract(address(new Instance(base, prototypes[address(base)].init, msg.data)));
-        emit InstanceCreated(instance);
+        return ProposalAbstract(address(defaultCreate()));
     }
 
+    // A delegatecall in the proxy constructor sees the factory as msg.sender.
+    function validateSelector(bytes4 selector) internal pure override {
+        require(
+            selector == bytes4(keccak256("createProposal(address,address,bytes32,uint256,uint256,uint256,uint8,address)")),
+            "Explicit controller required"
+        );
+    }
 }

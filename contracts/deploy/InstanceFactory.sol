@@ -37,6 +37,7 @@ contract InstanceFactory is PrototypeRegistry {
         bytes memory _data,
         uint256 _salt
     ) public returns (Instance createdContract) {
+        validateCreation(_base, _init, bytes4(_data));
         bool failed;
         bytes memory _code = abi.encodePacked(type(Instance).creationCode, abi.encode(_base,_init,_data));
         assembly {
@@ -66,14 +67,45 @@ contract InstanceFactory is PrototypeRegistry {
         base = _base;
     }
 
-        /** 
+    function clearPrototype(InstanceAbstract _base) internal override {
+        require(address(_base) != address(base), "Active prototype");
+        super.clearPrototype(_base);
+    }
+
+    // The generic factory also supports instances without an initializer.
+    function validateCreation(InstanceAbstract, InstanceAbstract, bytes4) internal view virtual {}
+
+    /**
      * @notice creates instance, passing msg.data to Instance constructor that delegatecalls to init 
      * @dev should be the same method signature of `init` function 
      */
     function defaultCreate()
         internal returns (Instance instance)
     {
-        instance = new Instance(base, prototypes[address(base)].init, msg.data);
+        InstanceAbstract init = prototypes[address(base)].init;
+        validateCreation(base, init, msg.sig);
+        instance = new Instance(base, init, msg.data);
         emit InstanceCreated(instance);
     }
+}
+
+/// @dev Typed factories require a registered pair and an actual initialization call.
+abstract contract InitializedInstanceFactory is InstanceFactory {
+    function newPrototype(InstanceAbstract _base, InstanceAbstract _init, InstanceAbstract _emergency) internal override {
+        requireCode(_base, _init);
+        super.newPrototype(_base, _init, _emergency);
+    }
+
+    function validateCreation(InstanceAbstract _base, InstanceAbstract _init, bytes4 selector) internal view override {
+        requireCode(_base, _init);
+        require(address(prototypes[address(_base)].init) == address(_init), "Unregistered initializer");
+        validateSelector(selector);
+    }
+
+    function requireCode(InstanceAbstract _base, InstanceAbstract _init) private view {
+        require(address(_base).code.length != 0, "Invalid base");
+        require(address(_init).code.length != 0, "Invalid initializer");
+    }
+
+    function validateSelector(bytes4 selector) internal pure virtual;
 }

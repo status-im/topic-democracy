@@ -10,7 +10,7 @@ import "./DelegationAbstract.sol";
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
  * @dev Upgradable delegation proxy factory
  */
-contract DelegationFactory is InstanceFactory {
+contract DelegationFactory is InitializedInstanceFactory {
 
     constructor(DelegationAbstract _base, DelegationAbstract _init, DelegationAbstract _emergency) 
         InstanceFactory(_base, _init, _emergency)
@@ -35,6 +35,12 @@ contract DelegationFactory is InstanceFactory {
     {
         return DelegationAbstract(address(defaultCreate()));
     }
-    
 
+    function validateSelector(bytes4 selector) internal pure override {
+        require(
+            selector == bytes4(keccak256("createDelegation(address)"))
+                || selector == bytes4(keccak256("createDelegation(address,address,address)")),
+            "Invalid delegation initializer"
+        );
+    }
 }
