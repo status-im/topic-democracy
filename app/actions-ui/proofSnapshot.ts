@@ -26,15 +26,16 @@ const tallyPolicy = parseAbi(['function base() view returns (address)', 'functio
 
 // After observing close + 1, a fresh claim needs a header, a balance proof and a tabulation.
 // Packed tracks can finish counting past their nominal tabulation deadline.
-export async function checkClaimWindow(client: PublicClient, source: Address, factory: Address, delay: string, blockNumber: bigint) {
-  if (BigInt(delay) >= 4n) return;
+export async function checkClaimWindow(client: PublicClient, source: Address, factory: Address | { packed: boolean }, delay: string, blockNumber: bigint) {
+  if (BigInt(delay) >= 4n || (typeof factory !== 'string' && factory.packed)) return;
   const anchor = await client.readContract({ address: source, abi: anchorAbi, functionName: 'blockHashes', args: [0n], blockNumber }).catch(unsupportedRead);
   if (anchor === undefined) return;
-  const base = await client.readContract({ address: factory, abi: tallyPolicy, functionName: 'base', blockNumber }).catch(unsupportedRead);
-  const enrollment = base && await client.readContract({ address: base, abi: tallyPolicy, functionName: 'enrollmentRequired', blockNumber }).catch(unsupportedRead);
-  if (enrollment === undefined) {
-    throw Error('Set the tabulation period to at least 4 blocks for balance proofs and vote counting on each track. Allow more time for additional voters and confirmation delays.');
+  if (typeof factory === 'string') {
+    const base = await client.readContract({ address: factory, abi: tallyPolicy, functionName: 'base', blockNumber }).catch(unsupportedRead);
+    const enrollment = base && await client.readContract({ address: base, abi: tallyPolicy, functionName: 'enrollmentRequired', blockNumber }).catch(unsupportedRead);
+    if (enrollment !== undefined) return;
   }
+  throw Error('Set the tabulation period to at least 4 blocks for balance proofs and vote counting on each track. Allow more time for additional voters and confirmation delays.');
 }
 
 export async function pinWeightBlock(client: PublicClient, transact: SubmitProof, adapter: Address, close: bigint) {

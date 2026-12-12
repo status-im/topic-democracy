@@ -1,28 +1,9 @@
 import { useState } from 'react';
-import { parseAbi, zeroAddress, zeroHash, type Address, type Hex, type PublicClient } from 'viem';
+import { zeroAddress, zeroHash, type Address } from 'viem';
+import type { Deployment } from '../config.ts';
 import { useGovernance } from '../governance.tsx';
 import { address, field, useAction, WalletPrompt } from './common.tsx';
-
-const factoryAbi = parseAbi(['constructor(address source,address verifier,bytes32 imageId)', 'function base() view returns (address)', 'function controller() view returns (address)']);
-const modelAbi = parseAbi(['function pinnedSource() view returns (address)', 'function enrollmentRequired() view returns (bool)',
-  'function verifier() view returns (address)', 'function imageId() view returns (bytes32)']);
-type Settings = { source: Address; verifier: Address; imageId: Hex; enrolled: boolean };
-
-export async function checkReceiptFactory(client: PublicClient, factory: Address, settings: Settings, expectedModel?: Address, blockNumber?: bigint) {
-  const height = blockNumber ?? await client.getBlockNumber({ cacheTime: 0 });
-  const query = { address: factory, abi: factoryAbi, blockNumber: height };
-  const [base, controller] = await Promise.all([client.readContract({ ...query, functionName: 'base' }), client.readContract({ ...query, functionName: 'controller' })]);
-  if (expectedModel && base.toLowerCase() !== expectedModel.toLowerCase()) throw Error('The factory controller changed its implementation. Prepare a new factory.');
-  const model = { address: base, abi: modelAbi, blockNumber: height };
-  const [source, enrollment, verifier, imageId] = await Promise.all([
-    client.readContract({ ...model, functionName: 'pinnedSource' }), client.readContract({ ...model, functionName: 'enrollmentRequired' }),
-    client.readContract({ ...model, functionName: 'verifier' }), client.readContract({ ...model, functionName: 'imageId' })
-  ]);
-  if (enrollment !== settings.enrolled || source.toLowerCase() !== settings.source.toLowerCase() || verifier.toLowerCase() !== settings.verifier.toLowerCase() || imageId !== settings.imageId.toLowerCase()) {
-    throw Error('The deployed factory does not match the selected voting source, electorate, verifier and program.');
-  }
-  return { base, controller };
-}
+import { factoryAbi, readFactory, sameSettings, type Settings } from './spawnFactory.ts';
 
 function ReceiptFactorySetup({ source, verifier, imageId, enrolled }: Omit<Settings, 'source'> & { source?: Address }) {
   const { account, client, chainId, deploy } = useGovernance();
@@ -44,8 +25,11 @@ function ReceiptFactorySetup({ source, verifier, imageId, enrolled }: Omit<Setti
       created = { key, factory: receipt.contractAddress, block: receipt.blockNumber };
       setCandidate(created);
     }
-    const checked = await checkReceiptFactory(client, created.factory, { source, verifier, imageId, enrolled }, undefined, created.block);
-    setCandidate({ ...created, ...checked });
+    const { base, controller, packed } = await readFactory(client, created.factory, created.block);
+    if (!controller || !sameSettings(packed, { source, verifier, imageId, enrolled })) {
+      throw Error('The deployed factory does not match the selected voting source, electorate, verifier and program.');
+    }
+    setCandidate({ ...created, base, controller });
   }
   return <fieldset disabled={task.busy}><legend>{enrolled ? 'Enrolled tally with validity proofs' : 'Complete token electorate'}</legend>
     <p>Deploy a proposal factory for this voting source. Its controller can select the implementation for future proposals.</p>
@@ -93,14 +77,18 @@ export function SpawnPolicyFields({ separateBond, setSeparateBond, tallyFactory,
   </fieldset>;
 }
 
-export function readSpawnPolicy(data: FormData) {
+export function readSpawnPolicy(data: FormData, addresses: Deployment['addresses']) {
   const bond = field(data, 'bondAsset');
   const factory = field(data, 'tallyFactory');
   if (factory === 'receipt' && !field(data, 'receiptFactory')) throw Error('Prepare the enrolled receipt factory before reviewing the democracy.');
   if (factory === 'whole' && (!field(data, 'confirmedConservation') || !field(data, 'receiptFactory'))) throw Error('Confirm the token accounting and prepare its complete-electorate factory.');
   const prepared = factory === 'receipt' || factory === 'whole';
-  return {
+  const instance = {
     bondAsset: bond ? address(bond, 'ERC-20 bond asset') : zeroAddress,
     proposalFactory: factory ? address(prepared ? field(data, 'receiptFactory') : factory === 'custom' ? field(data, 'customTallyFactory') : factory, 'proposal factory') : zeroAddress
   };
+  const selected = instance.proposalFactory === zeroAddress ? addresses.ProposalFactory : instance.proposalFactory;
+  const mode = prepared ? factory : !factory ? 'default' : factory === 'custom' ? 'custom'
+    : selected === addresses.EnrolledProposalFactory ? 'enrolled' : selected === addresses.PackedProposalFactory ? 'complete' : 'custom';
+  return { instance, selected, mode, model: prepared ? address(field(data, 'receiptModel'), 'proposal implementation') : undefined } as const;
 }
