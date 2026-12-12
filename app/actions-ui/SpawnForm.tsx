@@ -6,7 +6,7 @@ import type { TopicItem } from '../model.ts';
 import { delegation, factory, tokenAbi, unsupportedRead } from './contracts.ts';
 import { ERC20WeightSetup, type PreparedAdapter } from './ERC20WeightSetup.tsx';
 import { useERC20Weight } from './useERC20Weight.ts';
-import { checkClaimWindow } from './proofSnapshot.ts';
+import { checkClaimWindow, checkVotingSupply, requiresSupply } from './proofSnapshot.ts';
 import { SpawnPolicyFields, parseDisputePolicy, readSpawnPolicy } from './SpawnPolicyFields.tsx';
 import { readFactory, sameDispute, sameSettings } from './spawnFactory.ts';
 import { ExceptionList } from './QuorumExceptions.tsx';
@@ -122,7 +122,7 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
     ]);
     const [controllers] = await Promise.all([readControllers(client, launch, at), ...trustReads,
       client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'balanceOfAt', args: [account ?? zeroAddress, at], blockNumber: at }),
-      (launch.policy.quorum !== 2 || packed?.enrolled === false) && client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'totalSupplyAt', args: [at], blockNumber: at }),
+      requiresSupply(launch.policy.quorum, packed?.enrolled) && checkVotingSupply(client, launch.token, instance.quorumExceptions, at),
       launch.policy.stake !== '0' && client.readContract({ address: launch.instance.bondAsset === zeroAddress ? launch.token : launch.instance.bondAsset, abi: tokenAbi, functionName: 'allowance', args: [account ?? zeroAddress, democracy.address], blockNumber: at })
     ]);
     setReview({ ...launch, controllers, ballot });

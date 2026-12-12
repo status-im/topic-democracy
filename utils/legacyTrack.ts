@@ -3,7 +3,7 @@ import type { Address, PublicClient } from 'viem';
 
 const policy = parseAbi(['function quorumPolicyCodeHash() view returns (bytes32)']);
 
-function missingSelector(error: unknown) {
+export function missingSelector(error: unknown) {
   return error instanceof BaseError && error.walk(cause =>
     cause instanceof ContractFunctionZeroDataError ||
     (cause instanceof ContractFunctionRevertedError && (!cause.raw || cause.raw === '0x') &&

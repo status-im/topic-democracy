@@ -2,7 +2,7 @@ import { BaseError, ContractFunctionRevertedError, keccak256, parseAbi, toHex, t
 import type { Address, Hex, PublicClient, RpcBlock } from 'viem';
 import type { useGovernance } from '../governance.tsx';
 import type { TopicItem } from '../model.ts';
-import { governance, unsupportedRead } from './contracts.ts';
+import { governance, tokenAbi, unsupportedRead } from './contracts.ts';
 import { packedTallyRetryBlocks, type DisputePolicy } from './optimistic.ts';
 import { readFactory } from './spawnFactory.ts';
 
@@ -27,47 +27,76 @@ export async function closedHead(client: PublicClient, close: bigint) {
 const anchorAbi = parseAbi(['function blockHashes(uint256) view returns (bytes32)', 'function pinBlock(uint256) returns (bytes32)']);
 const storageRoot = parseAbi(['function storageRoots(uint256) view returns (bytes32)']);
 
-async function assertionProofBlocks(client: PublicClient, source: Address, blockNumber: bigint, exceptions: number) {
+// A whole-electorate tally checks coverage against supply even for simple majority.
+export function requiresSupply(quorum: number, enrolled?: boolean) {
+  return quorum !== 2 || enrolled === false;
+}
+
+// Preview one consistent snapshot. The contracts check again with each track's actual closing balances.
+export async function checkVotingSupply(client: PublicClient, source: Address, accounts: readonly Address[], blockNumber: bigint) {
+  const query = { address: source, abi: tokenAbi, blockNumber };
+  const [supply, ...balances] = await Promise.all([
+    client.readContract({ ...query, functionName: 'totalSupplyAt', args: [blockNumber] }),
+    ...accounts.map(owner => client.readContract({ ...query, functionName: 'balanceOfAt', args: [owner, blockNumber] }))
+  ]);
+  if (balances.reduce((sum, balance) => sum + balance, 0n) > supply) {
+    throw Error('Excluded balances exceed the reported supply. Check the accounts and voting source before using this tally policy.');
+  }
+}
+
+const proofTransactions = (exceptionCount: number, storageProof = true) =>
+  (storageProof ? 2n : 1n) + BigInt(exceptionCount);
+
+async function assertionProofBlocks(client: PublicClient, source: Address, blockNumber: bigint, exceptionCount: number) {
   const query = { address: source, args: [0n], blockNumber } as const;
   const anchor = await client.readContract({ ...query, abi: anchorAbi, functionName: 'blockHashes' }).catch(unsupportedRead);
   if (anchor === undefined) return 0n;
   // A view receipt is one transaction. Storage proofs authenticate the token, then its supply.
   // Both adapters also need one closing balance proof for each excluded holder.
   const root = await client.readContract({ ...query, abi: storageRoot, functionName: 'storageRoots' }).catch(unsupportedRead);
-  return (root === undefined ? 1n : 2n) + BigInt(exceptions);
+  return proofTransactions(exceptionCount, root !== undefined);
 }
 
 // Reserve one confirmation after close, any prerequisite transactions, and the post.
-const longestPostingDelay = (exceptions: number) => 5n + BigInt(exceptions);
+const confirmationAndPost = 2n;
+const collateralApproval = 1n;
+const longestPostingDelay = (exceptionCount: number) => confirmationAndPost + collateralApproval + proofTransactions(exceptionCount);
 
 function minimumTabulation(dispute: DisputePolicy, proofBlocks: bigint) {
   const spare = packedTallyRetryBlocks - dispute.reviewBlocks - dispute.responseBlocks;
-  const approval = dispute.collateral === zeroAddress ? 0n : 1n;
-  return 2n + approval + proofBlocks - spare;
+  const approval = dispute.collateral === zeroAddress ? 0n : collateralApproval;
+  return confirmationAndPost + approval + proofBlocks - spare;
 }
 
 export async function checkAssertionWindow(client: PublicClient, source: Address, whole: boolean,
-  dispute: DisputePolicy, delay: string, blockNumber: bigint, exceptions = 0) {
+  dispute: DisputePolicy, delay: string, blockNumber: bigint, exceptionCount = 0) {
   const tabulation = BigInt(delay) || 1n;
-  const proofBlocks = whole && tabulation < minimumTabulation(dispute, 2n + BigInt(exceptions))
-    ? await assertionProofBlocks(client, source, blockNumber, exceptions) : 0n;
+  const proofBlocks = whole && tabulation < minimumTabulation(dispute, proofTransactions(exceptionCount))
+    ? await assertionProofBlocks(client, source, blockNumber, exceptionCount) : 0n;
   const required = minimumTabulation(dispute, proofBlocks);
   if (tabulation < required) {
     throw Error(`Set the tabulation period to at least ${required} blocks for an optimistic tally or shorten the dispute windows. Allow extra time for publishing evidence and transaction delays.`);
   }
 }
 
-export async function exceptionWindowWarnings(client: PublicClient, democracy: Address, topics: TopicItem[],
-  exceptions: number, blockNumber: bigint) {
-  const candidates = topics.filter(topic => topic.tabulationDelay < longestPostingDelay(exceptions));
-  if (!candidates.length) return [];
+export async function reviewExceptions(client: PublicClient, democracy: Address, topics: TopicItem[],
+  accounts: readonly Address[], blockNumber: bigint) {
+  if (!accounts.length || !topics.length) return [];
+  const candidates = topics.filter(topic => topic.tabulationDelay < longestPostingDelay(accounts.length));
+  const supplyQuorum = topics.some(topic => requiresSupply(topic.quorum));
+  // If all topics use simple majority, inspect even long windows for whole-electorate factories.
+  const factories = new Set((supplyQuorum ? candidates : topics).map(topic => topic.proposalFactory));
+  const ballots = await Promise.all(Array.from(factories, factory => readFactory(client, factory, blockNumber)));
+  const whole = ballots.filter(ballot => ballot.packed?.enrolled === false);
+  if (!supplyQuorum && !whole.length) return [];
   const source = await client.readContract({ address: democracy, abi: governance, functionName: 'token', blockNumber });
-  const proofBlocks = await assertionProofBlocks(client, source, blockNumber, exceptions);
+  await checkVotingSupply(client, source, accounts, blockNumber);
+  if (!candidates.length || !whole.some(ballot => ballot.dispute)) return [];
+  const proofBlocks = await assertionProofBlocks(client, source, blockNumber, accounts.length);
   if (!proofBlocks) return [];
   const minimums = new Map<Address, bigint>();
-  for (const factory of new Set(candidates.map(topic => topic.proposalFactory))) {
-    const { packed, dispute } = await readFactory(client, factory, blockNumber);
-    if (packed && !packed.enrolled && dispute) minimums.set(factory, minimumTabulation(dispute, proofBlocks));
+  for (const { address, dispute } of whole) {
+    if (dispute) minimums.set(address, minimumTabulation(dispute, proofBlocks));
   }
   return candidates.flatMap(topic => {
     const required = minimums.get(topic.proposalFactory);
@@ -79,12 +108,12 @@ export async function exceptionWindowWarnings(client: PublicClient, democracy: A
 // After observing close + 1, a fresh claim needs a header, a balance proof and a tabulation.
 // Packed tracks can finish counting past their nominal tabulation deadline.
 export async function checkClaimWindow(client: PublicClient, source: Address, factory: Address | Awaited<ReturnType<typeof readFactory>>,
-  delay: string, blockNumber: bigint, exceptions = 0) {
+  delay: string, blockNumber: bigint, exceptionCount = 0) {
   // Include exception proofs even when both dispute windows use the full retry period.
-  if (BigInt(delay) >= longestPostingDelay(exceptions)) return;
+  if (BigInt(delay) >= longestPostingDelay(exceptionCount)) return;
   const ballot = typeof factory === 'string' ? await readFactory(client, factory, blockNumber) : factory;
   if (ballot.packed && ballot.dispute) {
-    return checkAssertionWindow(client, source, !ballot.packed.enrolled, ballot.dispute, delay, blockNumber, exceptions);
+    return checkAssertionWindow(client, source, !ballot.packed.enrolled, ballot.dispute, delay, blockNumber, exceptionCount);
   }
   if (ballot.packed || BigInt(delay) >= 4n) return;
   const anchor = await client.readContract({ address: source, abi: anchorAbi, functionName: 'blockHashes', args: [0n], blockNumber }).catch(unsupportedRead);

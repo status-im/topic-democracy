@@ -8,7 +8,7 @@ import { tokenAbi, track, unsupportedRead } from './contracts.ts';
 import { readERC20Source, storageWeightAbi } from './erc20Proof.ts';
 import { ExceptionList } from './QuorumExceptions.tsx';
 import type { ViewPolicy } from './viewWeight.ts';
-import { cachedWeight } from './proofSnapshot.ts';
+import { cachedWeight, requiresSupply } from './proofSnapshot.ts';
 import { packedAbi } from './packedInbox.ts';
 import { Phase, optimisticStatus, readOptimisticPolicy, readOptimisticState, type OptimisticPolicy, type OptimisticState } from './optimistic.ts';
 
@@ -18,7 +18,8 @@ const progressAbi = parseAbi([
   'function countedHolders() view returns (uint256)', 'function enrolledCount() view returns (uint256)'
 ]);
 type Rules = { start: bigint; end: bigint; revealEnd: bigint; delegation: Address; token: Address; asset?: Address; weth?: boolean; view?: ViewPolicy; enrollment?: boolean; proofEnabled?: boolean; optimisticPolicy?: OptimisticPolicy; decimals: number; unit: string; quorum: number; exceptions: readonly Address[]; legacy: boolean };
-type State = { observedAt: bigint; last: bigint; result: number; approves: bigint; rejects: bigint; conflicts: bigint; total?: bigint; effective?: string; progress?: Awaited<ReturnType<typeof tallyProgress>>; optimistic?: OptimisticState };
+type State = { observedAt: bigint; last: bigint; result: number; approves: bigint; rejects: bigint; conflicts: bigint; total?: bigint;
+  cachedExceptions?: bigint; supplyError?: string; effective?: string; progress?: Awaited<ReturnType<typeof tallyProgress>>; optimistic?: OptimisticState };
 export type TrackState = Rules & State;
 export function acceptsVoteAt(state: Pick<Rules, 'start' | 'end'>, inclusionBlock: bigint) {
   return inclusionBlock >= state.start && inclusionBlock <= state.end;
@@ -26,7 +27,7 @@ export function acceptsVoteAt(state: Pick<Rules, 'start' | 'end'>, inclusionBloc
 export function needsSupply(state: TrackState) {
   // Only a snapshot that includes the last tabulation block can rule out a late approval.
   if (state.enrollment === undefined && state.observedAt >= state.last && state.approves === 0n) return false;
-  return state.quorum !== 2 || state.enrollment === false;
+  return requiresSupply(state.quorum, state.enrollment);
 }
 async function tallyProgress(client: PublicClient, address: Address, blockNumber: bigint, enrollment: boolean) {
   const query = { address, abi: progressAbi, blockNumber };
@@ -96,13 +97,22 @@ export function useTrackState(address: Address) {
       const readSupply = () => r.legacy
         ? client.readContract({ address: r.token, abi: storageWeightAbi, functionName: 'totalSupplyAt', args: [r.end], blockNumber: currentBlock })
         : client.readContract({ ...query, functionName: 'quorumSupply' });
+      const supplySource = currentBlock >= r.end && r.token.toLowerCase() !== addresses.NativeETHWeight?.toLowerCase();
+      const canBatch = supplySource && !r.asset && r.exceptions.length > 0 && requiresSupply(r.quorum, r.enrollment);
+      let supplyError: string | undefined;
+      const supply = !supplySource ? undefined : r.asset ? cachedWeight(readSupply) : readSupply().catch(error => {
+        // Keep the batch action reachable if an RPC gas cap prevents the single supply read.
+        if (canBatch) supplyError = explain(error);
+        else if (requiresSupply(r.quorum, r.enrollment)) throw error;
+        return undefined;
+      });
       const progressRead = r.enrollment !== undefined ? tallyProgress(client, address, currentBlock, r.enrollment) : Promise.resolve(undefined);
-      const [last, result, approves, rejects, conflicts, total, effective, progress, optimistic] = await Promise.all([
+      const [last, result, approves, rejects, conflicts, total, cachedExceptions, effective, progress, optimistic] = await Promise.all([
         client.readContract({ ...query, functionName: 'tabulationBlockEnd' }),
         client.readContract({ ...query, functionName: 'result' }), client.readContract({ ...query, functionName: 'results', args: [2] }),
         client.readContract({ ...query, functionName: 'results', args: [1] }), client.readContract({ ...query, functionName: 'results', args: [3] }),
-        currentBlock >= r.end && r.token.toLowerCase() !== addresses.NativeETHWeight?.toLowerCase()
-          ? (r.asset ? cachedWeight(readSupply) : readSupply().catch(error => { if (r.quorum !== 2) throw error; return undefined; })) : undefined,
+        supply,
+        canBatch ? client.readContract({ ...query, functionName: 'cachedExceptionCount' }).catch(unsupportedRead) : undefined,
         account && currentBlock >= r.end ? (async () => {
           if (r.exceptions.includes(account)) return 'Your balance is excluded';
           const p = await progressRead;
@@ -117,7 +127,8 @@ export function useTrackState(address: Address) {
       if ((await client.getBlock({ blockNumber: currentBlock })).hash !== currentBlockHash) throw Error('Chain reorganized during the track lookup.');
       if (active) {
         if (!canonical) anchor.current = { client, address, rules: r, height: currentBlock, hash: currentBlockHash };
-        setState({ ...r, observedAt: currentBlock, last, result, approves, rejects, conflicts, total, effective, progress, optimistic }); setError('');
+        setState({ ...r, observedAt: currentBlock, last, result, approves, rejects, conflicts, total, cachedExceptions, supplyError,
+          effective, progress, optimistic }); setError('');
       }
     }
     void load().catch(e => { if (active) { setError(explain(e)); setState(undefined); } });
@@ -162,5 +173,5 @@ export function TrackSummary({ name, address, state, error, retry }: { name: str
       <dt>ERC-20 view program</dt><dd><code>{state.view.imageId}</code></dd></>}
     <dt>Track address</dt><dd><code>{address}</code></dd>
     <dt>Voting weight source</dt><dd><code>{state.token}</code></dd><dt>Delegation contract</dt><dd><code>{state.delegation}</code></dd>
-  </dl></article>;
+  </dl>{state.supplyError && <p role="alert">Voting supply unavailable. {state.supplyError} <button type="button" onClick={retry}>Retry supply lookup</button></p>}</article>;
 }

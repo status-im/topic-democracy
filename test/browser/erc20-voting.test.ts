@@ -125,7 +125,19 @@ test('ERC-20 claims use the exception proof after tabulation while an unused vet
     await advance(close + 1n);
     assert.equal(await client.getBlockNumber(), close + 1n);
     await proposalLink.click();
-    await page.getByLabel('Voter or token holder').fill(holder);
+    // The connected account is excluded on this track. Only eligible balances can be tabulated.
+    const direct = page.getByRole('button', { name: 'Tabulate direct vote' });
+    const delegated = page.getByRole('button', { name: 'Tabulate delegated weight' });
+    const owner = page.getByLabel('Voter or token holder');
+    await expect(page.getByRole('button', { name: /Prove excluded balance for/ })).toBeEnabled(wait);
+    await expect(page.getByText(/This balance is excluded from direct and delegated totals/)).toBeVisible(wait);
+    await expect(direct).toBeDisabled(wait);
+    await expect(delegated).toBeDisabled(wait);
+    await owner.fill(relayer.toLowerCase());
+    await expect(direct).toBeDisabled(wait);
+    await owner.fill(holder);
+    await expect(direct).toBeEnabled(wait);
+    await expect(delegated).toBeEnabled(wait);
     await press('Prove ERC-20 balance');
     await expect(page.getByRole('status').filter({ hasText: /balance for.*100 base units/ })).toBeVisible(wait);
     assert.equal(await client.getBlockNumber(), close + 3n);

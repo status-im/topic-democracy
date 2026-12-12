@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Address } from 'viem';
 import { useGovernance } from '../governance.tsx';
-import type { DemocracyItem, ProposalItem } from '../model.ts';
+import { same, type DemocracyItem, type ProposalItem } from '../model.ts';
 import { address, useAction, WalletPrompt } from './common.tsx';
 import { governance, track, unsupportedRead } from './contracts.ts';
 import { BallotExchange } from './BallotExchange.tsx';
@@ -83,6 +83,7 @@ function UnfinishedRecovery({ democracy, proposal, verified }: ActionProps) {
 function TrackActions({ democracy, proposal, verified, selected, window, otherResult }: ActionProps & { selected: Address; window?: TrackState; otherResult?: number }) {
   const { account, addresses, client, currentBlock, transact } = useGovernance();
   const [holder, setHolder] = useState('');
+  const [batchSize, setBatchSize] = useState('8');
   const packed = window?.enrollment === undefined ? undefined : { enrollmentRequired: window.enrollment, proofEnabled: !!window.proofEnabled };
   const task = useAction();
   const nextBlock = currentBlock + 1n;
@@ -98,11 +99,13 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
     await transact({ address: selected, abi: track, functionName, args, blockTag: 'pending' });
     return message;
   }
-  const source = () => address(holder.trim() || account || '', 'token holder', true);
+  const selectedHolder = holder.trim() || account || '';
+  const excluded = window?.exceptions.some(owner => same(owner, selectedHolder));
+  const source = () => address(selectedHolder, 'token holder', true);
   const nativeETH = !!window && window.token.toLowerCase() === addresses.NativeETHWeight?.toLowerCase();
   async function resolve() {
     const who = source();
-    if (window?.exceptions.includes(who)) return `The balance of ${who} is excluded on this track.`;
+    if (excluded) return `The balance of ${who} is excluded on this track.`;
     const voted = await client.readContract({ address: selected, abi: track, functionName: 'voteMap', args: [who] });
     if (voted !== 0) return `Voting address ${who} recorded its own ballot.`;
     const voter = await client.readContract({ address: selected, abi: track, functionName: 'delegateOf', args: [who] });
@@ -129,6 +132,17 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
       wholeElectorate={window.enrollment === false} supply={window.total} />}
     <fieldset><legend>Tabulation</legend>
       <label>Voter or token holder<input value={holder} placeholder={account || '0x…'} onChange={e => setHolder(e.target.value)} /></label>
+      {excluded && tabulating && !packed && <p>This balance is excluded from direct and delegated totals. Select an eligible holder to tabulate their weight.</p>}
+      {canProveSupply && window?.cachedExceptions !== undefined && window.cachedExceptions < window.exceptions.length &&
+        <details><summary>Process excluded balances in batches</summary>
+          <p>If reading all balances exceeds the gas limit, save up to eight closing balances per transaction before finalizing.
+            {' '}{String(window.cachedExceptions)} of {window.exceptions.length} processed.</p>
+          <label>Accounts per batch<select value={batchSize} onChange={e => setBatchSize(e.target.value)}>
+            {[1, 2, 4, 8].map(size => <option key={size} value={size}>{size}</option>)}
+          </select></label>
+          <button type="button" disabled={locked} onClick={() => void task.run(() =>
+            send('cacheQuorumExceptions', [BigInt(batchSize)], 'Saved a batch of excluded balances.'))}>Process next batch of excluded balances</button>
+        </details>}
       {(nativeETH || window?.asset) && window && <>
         <p>Pin the balance snapshot within 256 blocks of closing, or submit its first proof during that window.</p>
         <button type="button" disabled={locked || !(canProve || canProveSupply)} onClick={() => void task.run(() => pinWeightBlock(client, transact, window.token, window.end))}>Pin balance snapshot</button>
@@ -156,8 +170,8 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
       {window && (!window.progress || window.progress.replayed === window.progress.batches) &&
         <button type="button" disabled={task.busy || currentBlock < window.end} onClick={() => void task.run(resolve)}>Find effective voter</button>}
       {!packed && <>
-      <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDirect', [source()], 'Direct vote tabulated.'))}>Tabulate direct vote</button>
-      <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDelegated', [source(), false], 'Delegated weight tabulated.'))}>Tabulate delegated weight</button></>}
+      <button type="button" disabled={locked || !tabulating || excluded} onClick={() => void task.run(() => send('tabulateDirect', [source()], 'Direct vote tabulated.'))}>Tabulate direct vote</button>
+      <button type="button" disabled={locked || !tabulating || excluded} onClick={() => void task.run(() => send('tabulateDelegated', [source(), false], 'Delegated weight tabulated.'))}>Tabulate delegated weight</button></>}
     </fieldset>
     <div className="button-row">
       <button type="button" disabled={locked || !window || !canFinalizeAt(window, nextBlock)} onClick={() => void task.run(() => send('finalize', [], 'Track finalized.'))}>Finalize track</button>

@@ -1,26 +1,32 @@
+import { useState } from 'react';
 import { decodeFunctionData, type Address, type Hex } from 'viem';
 import { same, uniqueAccounts } from '../model.ts';
 import { address, field } from './common.tsx';
 import { governance } from './contracts.ts';
+
+const maxExceptions = 32; // QuorumExceptions.MAX_ACCOUNTS
 
 export function readQuorumExceptions(form: FormData) {
   const entries = field(form, 'quorumExceptions');
   if (!entries) return [];
   const accounts = entries.split(/[\s,]+/).map(entry => address(entry, 'quorum exception'));
   const unique = uniqueAccounts(accounts);
-  if (unique.length > 32) throw Error('Enter at most 32 distinct quorum exception addresses.');
+  if (unique.length > maxExceptions) throw Error(`Enter at most ${maxExceptions} distinct quorum exception addresses.`);
   return unique;
 }
 
 export function ExceptionField({ current }: { current?: readonly Address[] }) {
+  const live = current?.join('\n') ?? '';
+  const [draft, setDraft] = useState<string>();
   return <fieldset><legend>Quorum exceptions</legend>
     <p>These balances have no voting weight, even through delegation. Each track subtracts them from the supply at its closing block.
       Listed accounts can still represent other holders.</p>
     {current && <p>This replaces the entire list for future proposals. Clear the field to remove all exceptions.
       For optimistic ERC-20 tallies covering the full supply, allow time to prove every excluded balance before posting.</p>}
     <label>Excluded accounts<textarea name="quorumExceptions" rows={3} spellCheck={false}
-      defaultValue={current?.join('\n')} placeholder="One address per line" /></label>
-    <small>Enter up to 32 distinct nonzero addresses, separated by commas or whitespace. Duplicates count once.</small>
+      value={draft ?? live} onChange={e => setDraft(e.target.value === live ? undefined : e.target.value)}
+      placeholder="One address per line" /></label>
+    <small>Enter up to {maxExceptions} distinct nonzero addresses, separated by commas or whitespace. Duplicates count once.</small>
   </fieldset>;
 }
 
