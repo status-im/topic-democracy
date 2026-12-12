@@ -1,13 +1,15 @@
-import { decodeFunctionData, encodePacked, keccak256, parseAbi, parseAbiItem, zeroAddress, zeroHash } from 'viem';
+import { decodeFunctionData, encodePacked, isAddress, keccak256, parseAbi, parseAbiItem, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex, PublicClient } from 'viem';
 import { factory } from './actions-ui/contracts.ts';
 import { createManifestStore } from '../storage/manifest.ts';
 import type { JsonValue, Manifest } from '../storage/manifest.ts';
 import type { Deployment } from './config.ts';
-import { same, shorten } from './model.ts';
+import { same, shorten, uniqueAccounts } from './model.ts';
 import type { DemocracyItem, Directory, ProposalItem, TopicItem, TrustChoice } from './model.ts';
 
 const spawn = parseAbiItem('event DemocracySpawned(address indexed democracy,address indexed parent,bytes32 indexed parentTopic,bytes32 manifestHash)');
+// Keep the previous tuple for historical transactions only. New launches use the current factory ABI.
+const launchAbi = [...factory, parseAbiItem('function spawnWithPolicy(address,bytes32,address,(address source,bool specialize,address defaultDelegate),(address source,bool specialize,address defaultDelegate),uint256,uint8,uint256[3],bytes32,(address bondAsset,address proposalFactory))')] as const;
 const entries = parseAbi([
   'event TopicCreated(bytes32 indexed topic,bytes32 indexed parent,bytes32 manifestHash)',
   'event ProposalCreated(address indexed approval,address indexed veto,bytes32 indexed topic,bytes32 manifestHash)',
@@ -56,6 +58,14 @@ function checkRole(value: JsonValue | undefined, role: TrustChoice) {
   checkContext(value.source, role.source, 'delegation source');
   checkContext(value.defaultDelegate, role.defaultDelegate, 'default delegate');
 }
+function checkExceptions(value: JsonValue | undefined, initial: readonly Address[] = []) {
+  if (value === undefined) return;
+  if (Array.isArray(value) && value.every((v): v is Address => typeof v === 'string' && isAddress(v, { strict: false }))) {
+    const declared = uniqueAccounts(value);
+    if (declared.length === initial.length && initial.every(a => declared.includes(a))) return;
+  }
+  throw new Error('Manifest quorum exceptions differ from the launch.');
+}
 const logsFrom = (client: PublicClient, address: Address[], from: bigint, to: bigint) =>
   chunks(from, to, (fromBlock, toBlock) => client.getLogs({ address, events: entries, strict: true, fromBlock, toBlock }));
 
@@ -93,9 +103,11 @@ export class GovernanceIndex {
       // Pruned transaction bodies and nested calls still have authoritative discovery logs and topic roots.
       const tx = await client.getTransaction({ hash: log.transactionHash }).catch(() => undefined);
       if (tx?.to && same(tx.to, this.config.addresses.DemocracyFactory) && tx.blockHash === log.blockHash) {
-        const { args } = decodeFunctionData({ abi: factory, data: tx.input });
+        const { args } = decodeFunctionData({ abi: launchAbi, data: tx.input });
         const [from, topic, token, approval, veto] = args;
-        if (same(from, parent) && topic === parentTopic && digest === args[8]) launch = { token, approval, veto, ...args[9] };
+        if (same(from, parent) && topic === parentTopic && digest === args[8]) {
+          launch = { token, approval, veto, bondAsset: args[9]?.bondAsset, proposalFactory: args[9]?.proposalFactory };
+        }
       }
       democracies.push({ address, parent, parentTopic, digest, launch, title: same(address, this.config.addresses.Democracy) ? 'Root democracy' : 'Democracy ' + shorten(address) });
       keys.push({ democracy: address, id: zeroHash, digest: zeroHash });
@@ -108,7 +120,13 @@ export class GovernanceIndex {
     for (const log of logs) {
       if (log.eventName === 'QuorumExceptionsConfigured') {
         const democracy = democracies.find(d => same(d.address, log.address));
-        if (democracy) democracy.quorumExceptions = log.args.accounts;
+        if (!democracy) continue;
+        // Initialization emits before DemocracySpawned, even for a nested launch. Later votes change only the live list.
+        const creation = launches.find(l => same(l.args.democracy, log.address));
+        if (creation?.transactionHash === log.transactionHash && log.logIndex < creation.logIndex) {
+          democracy.initialQuorumExceptions = log.args.accounts;
+        }
+        democracy.quorumExceptions = log.args.accounts;
       }
       if (log.eventName === 'TopicCreated') keys.push({ democracy: log.address, id: log.args.topic, digest: log.args.manifestHash });
       if (log.eventName === 'ProposalCreated') proposals.push({ democracy: log.address, topic: log.args.topic, approval: log.args.approval, veto: log.args.veto, digest: log.args.manifestHash, title: 'Proposal ' + shorten(log.args.approval), verified: false });
@@ -144,16 +162,11 @@ export class GovernanceIndex {
           checkContext(context.parent, item.parent, 'parent');
           checkContext(context.parentTopic, item.parentTopic, 'parent topic');
           checkPolicy(context.policy, item.rootTopic);
+          checkExceptions(context.quorumExceptions, item.initialQuorumExceptions);
           if (item.launch) {
             checkContext(context.token, item.launch.token, 'launch token');
             checkContext(context.bondAsset, item.launch.bondAsset ?? zeroAddress, 'configured bond asset');
             checkContext(context.proposalFactory, item.launch.proposalFactory ?? zeroAddress, 'configured proposal factory');
-            const initial = item.launch.quorumExceptions ?? [];
-            const declared = context.quorumExceptions;
-            if (declared !== undefined && (!Array.isArray(declared) || declared.length !== initial.length ||
-                declared.some((value, i) => typeof value !== 'string' || !same(value, initial[i])))) {
-              throw new Error('Manifest quorum exceptions differ from the launch.');
-            }
             checkRole(context.approval, item.launch.approval); checkRole(context.veto, item.launch.veto);
           }
         }

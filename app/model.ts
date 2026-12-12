@@ -1,4 +1,4 @@
-import type { Address, Hex } from 'viem';
+import { getAddress, type Address, type Hex } from 'viem';
 import type { Manifest } from '../storage/manifest.ts';
 
 export interface RecordMetadata {
@@ -12,8 +12,9 @@ export interface DemocracyItem extends RecordMetadata {
   parent: Address;
   parentTopic: Hex;
   rootTopic?: TopicItem;
+  initialQuorumExceptions?: readonly Address[];
   quorumExceptions?: readonly Address[];
-  launch?: { token: Address; approval: TrustChoice; veto: TrustChoice; bondAsset?: Address; proposalFactory?: Address; quorumExceptions?: readonly Address[] };
+  launch?: { token: Address; approval: TrustChoice; veto: TrustChoice; bondAsset?: Address; proposalFactory?: Address };
 }
 export interface TrustChoice { source: Address; specialize: boolean; defaultDelegate: Address }
 export interface TopicItem extends RecordMetadata {
@@ -48,4 +49,7 @@ export function shorten(value: string) {
   return value.slice(0, 6) + '…' + value.slice(-4);
 }
 export function same(a: string, b: string) { return a.toLowerCase() === b.toLowerCase(); }
+export function uniqueAccounts(accounts: readonly Address[]) {
+  return [...new Set(accounts.map(account => getAddress(account)))];
+}
 export const outcomes = ['Executed', 'Rejected', 'Vetoed', 'Permission revoked', 'Cancelled with unfinished tally'];
