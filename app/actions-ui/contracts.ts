@@ -15,6 +15,7 @@ export const factory = parseAbi([
 ]);
 
 export const governance = parseAbi([
+  'function topicInfo(bytes32) view returns ((bytes32 parent,address approveDelegation,address vetoDelegation,address proposalFactory,uint256 stakeValue,uint8 quorum,uint256 startBlockDelay,uint256 votingBlockDelay,uint256 tabulationBlockDelay))',
   'function token() view returns (address)',
   'function bondAsset() view returns (address)',
   'function setBondAsset(address)',

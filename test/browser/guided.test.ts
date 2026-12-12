@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
-import { getAddress, parseAbi, parseAbiItem, toFunctionSelector, zeroHash } from 'viem';
+import { encodeFunctionData, getAddress, parseAbi, parseAbiItem, toFunctionSelector, zeroHash } from 'viem';
 import type { Address, Hash } from 'viem';
 import { dashboardFixture } from './fixture.ts';
 
@@ -89,4 +89,25 @@ test('guided topic and permission proposals execute and standalone delegation ca
   await page.getByLabel('Permission', { exact: true }).selectOption('false');
   await pass(await propose());
   assert.equal(await allowed(), false);
+
+  // A separate governance action may replace the topic factory after the review.
+  await page.goto(root + '/new');
+  await page.getByLabel('Proposal name').fill('Change root factory');
+  await page.getByLabel('Action', { exact: true }).selectOption('advanced');
+  await page.getByLabel('Destination contract').fill(democracy);
+  await page.getByLabel('Calldata', { exact: true }).fill(encodeFunctionData({
+    abi: parseAbi(['function setProposalFactory(bytes32,address)']), functionName: 'setProposalFactory',
+    args: [zeroHash, addresses.EnrolledProposalFactory]
+  }));
+  const replacement = await propose();
+  await page.getByLabel('Proposal name').fill('Another proposal');
+  await page.getByRole('button', { name: 'Review proposal' }).click();
+  await expect(page.getByRole('button', { name: 'Submit proposal' })).toBeEnabled();
+  await pass(replacement);
+  const nonce = await client.getTransactionCount({ address: account });
+  await page.getByRole('button', { name: 'Submit proposal' }).click();
+  const opened = page.getByRole('link', { name: 'Open proposal' });
+  await expect(page.getByRole('alert').or(opened)).toBeVisible();
+  assert.equal(await client.getTransactionCount({ address: account }), nonce);
+  await expect(page.getByRole('alert')).toContainText(/topic factory changed/i);
 });

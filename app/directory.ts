@@ -1,6 +1,6 @@
 import { decodeFunctionData, encodePacked, keccak256, parseAbi, parseAbiItem, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex, PublicClient } from 'viem';
-import { factory } from './actions-ui/contracts.ts';
+import { factory, governance } from './actions-ui/contracts.ts';
 import { createManifestStore } from '../storage/manifest.ts';
 import type { JsonValue, Manifest } from '../storage/manifest.ts';
 import type { Deployment } from './config.ts';
@@ -14,7 +14,6 @@ const entries = parseAbi([
   'event ProposalSettled(address indexed approval,uint8 outcome)',
 ]);
 const views = parseAbi([
-  'function topicInfo(bytes32) view returns ((bytes32 parent,address approveDelegation,address vetoDelegation,address proposalFactory,uint256 stakeValue,uint8 quorum,uint256 startBlockDelay,uint256 votingBlockDelay,uint256 tabulationBlockDelay))',
   'function proposalAction(address) view returns (address destination,bytes data)',
   'function dataHash() view returns (bytes32)',
 ]);
@@ -113,7 +112,7 @@ export class GovernanceIndex {
       }
     }
     const topics: TopicItem[] = await batched(keys, async key => {
-      const info = await client.readContract({ address: key.democracy, abi: views, functionName: 'topicInfo', args: [key.id], blockNumber: head });
+      const info = await client.readContract({ address: key.democracy, abi: governance, functionName: 'topicInfo', args: [key.id], blockNumber: head });
       return { ...key, title: key.id === zeroHash ? 'Root topic' : 'Topic ' + shorten(key.id), parent: info.parent, approveDelegation: info.approveDelegation, vetoDelegation: info.vetoDelegation,
         stake: info.stakeValue, quorum: info.quorum, startDelay: info.startBlockDelay, votingDelay: info.votingBlockDelay, tabulationDelay: info.tabulationBlockDelay, proposalFactory: info.proposalFactory };
     });
