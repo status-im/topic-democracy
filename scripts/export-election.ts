@@ -84,7 +84,9 @@ async function visit<T>(items: readonly T[], fn: (item: T) => Promise<void>) {
 export async function exportElection(client: PublicClient, track: Address, suggestions?: readonly Address[]) {
   const contract = { abi: rules, address: track };
   const close = await client.readContract({ ...contract, functionName: 'voteBlockEnd' });
-  if (await client.getBlockNumber({ cacheTime: 0 }) <= close) throw Error('The voting window has not closed');
+  // A mined closing block already includes its last votes. Waiting for another
+  // block would consume the only posting slot on some existing optimistic tracks.
+  if (await client.getBlockNumber({ cacheTime: 0 }) < close) throw Error('The voting window has not closed');
   const height = Number(close);
   if (!Number.isSafeInteger(height)) throw Error('Unsupported closing height');
   const blockHash = (await client.getBlock({ blockNumber: close })).hash;

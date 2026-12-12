@@ -57,6 +57,11 @@ test('new, custom and default factories expose and recheck the same optimistic p
   for (const [name, value] of Object.entries({ collateral: addresses.MiniMeToken, assertionBond: '80', challengeBond: '25',
     reviewBlocks: '3599', responseBlocks: '3601', treasury })) await page.locator('input[name=' + name + ']').fill(value);
   const before = await nonce();
+  await tabulation.fill('2');
+  await press('Deploy optimistic factory');
+  const tooShort = /Set the tabulation period to at least 3 blocks for an optimistic tally/;
+  await expect(page.getByRole('alert')).toContainText(tooShort, wait);
+  assert.equal(await nonce(), before);
   await tabulation.fill('3');
 
   // Inconsistent RPC data must stop verification even if the implementation address is unchanged.
@@ -91,6 +96,10 @@ test('new, custom and default factories expose and recheck the same optimistic p
   await review(factory);
   await processing.selectOption('custom');
   await page.getByLabel('Proposal factory address').fill(factory);
+  await tabulation.fill('2');
+  await press('Review sub-democracy');
+  await expect(page.getByRole('alert')).toContainText(tooShort, wait);
+  await expect(page.locator('.review')).toHaveCount(0);
   await tabulation.fill('3');
   await review(factory);
 
