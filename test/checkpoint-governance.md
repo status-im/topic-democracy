@@ -27,4 +27,6 @@ Additional checks cover the strict qualified-majority threshold and fuzz all thr
 
 The [ballot tests](foundry/ProposalBallots.t.sol) clear a child's default on the final voting block and verify that the tally retains the historical parent default and individual delegations. The [settlement tests](foundry/StakeRefund.t.sol) retry failed token payments, check the refund and recipient balances, and cover calls that legitimately return zero or no data.
 
-The [Anvil integration test](integration/governance.test.ts) verifies each proof and the total weight for batches of five and six signers. Both proposals request the same allowance starting from zero. A veto blocks the first action and the second succeeds without a veto.
+The [factory tests](foundry/Factory.t.sol) cover prototype replacement, shared emergency bases, initialization failures and explicit deterministic controllers. The settlement suite also exercises overlapping deposits, allowance isolation, fee forfeiture and refunds after the voting token changes.
+
+The [Anvil integration test](integration/governance.test.ts) verifies each proof and the total weight for approval batches of five and six signers. The first round also verifies a rejection in a second batch using the position emitted by the proposal. Both proposals request the same allowance starting from zero. A veto blocks the first action and the second succeeds without a veto.

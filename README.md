@@ -72,7 +72,7 @@ Anyone can be a volunteer to include merkle root of voters signatures in the pro
 - Volunteering voters could include their signed vote along other user’s vote.
 - Voters should wait for volunteer merkle proof response and verify vote inclusion.
 Gas intense operations are done in tabulation, using signatures and merkle proofs provided by volunteers or collected from whisper channels. 
-Counting starts in the block after voting ends. The topic's tabulation delay sets the length of the counting period, with a minimum of one block. If a voter or relayer submitted a signed ballot root, anyone can reveal ballots through `signedRevealBlockEnd`. The proposal then allows one more period of the same length to count direct votes and update delegated balances. If a reveal changes the nearest delegate who voted, call `tabulateDelegated` for each affected holder.
+Counting starts in the block after voting ends. The topic's tabulation delay sets the length of the counting period, with a minimum of one block. If a voter or relayer submitted a signed ballot root, anyone can reveal ballots through `signedRevealBlockEnd`. The proposal then allows one more period of the same length to count direct votes and update delegated balances. For signed proposals, the simplest way to count delegated balances is to wait until the first block after `signedRevealBlockEnd`. If you count them earlier, compare `tabulated(holder)` with `delegateOf(holder)` after the final reveal for each holder who has not voted. Call `tabulateDelegated` again for each changed delegate before the deadline. Finalization uses the recorded weights and does not repeat those lookups.
 
 Without a signed root, counting ends after the first period. In both cases, `tabulationBlockEnd` is the last block in which votes can be counted. The deadline is fixed when voting closes. Anyone can finalize in the next block. A proposal with no counted votes is rejected, so an unused veto can expire.
 
@@ -129,16 +129,34 @@ npm run build
 npm test
 ```
 
-`npm test` runs the Forge suites, checks TypeScript, and exercises a signed ballot, a child-topic action and a veto on a fresh Anvil node. The integration suite starts and stops its own node. [Governance coverage](test/checkpoint-governance.md) · [Token and delegation coverage](test/checkpoint-token.md)
+`npm run build` compiles the contracts and builds the delegation app from the generated ABIs. `npm test` runs the Forge suites, checks TypeScript, exercises the governance lifecycle on disposable Anvil nodes, and runs the React and helper tests with simulated providers. [Governance coverage](test/checkpoint-governance.md) · [Token and delegation coverage](test/checkpoint-token.md)
 
 ### Local deployment
 
 Start `anvil --hardfork cancun --chain-id 31337` in one terminal. Run `npm run deploy:local` in another. Set `ANVIL_RPC_URL` to use a different local port. The script deploys the token and governance factories, hands the token to the test mint controller, and writes the verified contract addresses to `deployments/31337.json`. The local root topic uses simple majority, zero stake, and start, voting and tabulation delays of 3, 7 and 12 blocks. [Deployment script](script/DeployLocal.s.sol)
 
+The deployer checks the manifest destination before broadcasting. If publication fails after Forge has written receipts, the error gives their location. Check `broadcast/DeployLocal.s.sol/31337/run-latest.json` in that run before retrying. A new invocation deploys new instances.
+
+### Delegation app
+
+1. Start Anvil and run the local deployment above.
+2. Run `npm run dev`. Open the local URL printed by Vite and connect an EIP-1193 wallet configured for that Anvil node on chain 31337. Use a funded local test account.
+3. Create a delegation or open `#/<delegation-address>`. Review the chain before confirming a change. Set the delegate to your account to end the chain or to zero to restore inheritance.
+
+For a static preview, run `npm run build` after deploying, then `npm run preview`. Rebuild after replacing the deployment manifest. ENS lookup requires a resolver on the connected network. A standard local Anvil node uses hexadecimal addresses.
+
+The form creates standalone delegations. Democracy creates its own approval and veto delegations for each topic. The example editors and chat poll helper are tested separately. `TopicPoll` accepts a connected client with `joinChat(topic)` and `sendGroupMessage(topic, text)`.
+
+### Factories and snapshots
+
+A typed factory needs a deployed implementation and initializer. Switch the active implementation before removing its prototype. Existing upgrade and extension approvals remain until explicitly revoked. Normal `ProposalFactory.createProposal` calls can omit the controller. For deterministic creation with `newInstance`, encode the eight-argument initializer with an explicit controller.
+
+A token clone inherits the closing state of the selected block. Wait until the next block before transferring, minting or burning in the clone.
+
 ### Action execution
+
+Approve the Democracy contract to collect the proposal deposit. It sends the deposit directly to its `stakeEscrow()`, separately from treasury funds and spending allowances. Settlement refunds an approved, unvetoed proposal in its original token. A rejected or vetoed proposal forfeits its deposit to the treasury at settlement. If the topic's permission was revoked, an approved proposal still receives its refund and the action is skipped.
 
 Finalized proposals keep their results on chain. If the target reverts or the stake refund fails, the transaction rolls back. Anyone can retry `executeProposal` after the cause is resolved. A successful retry executes the action and refunds the stake once. A finalized proposal's controller can recover its ETH separately with `withdrawEther(recipient)`.
 
 For direct calls with the ERC-20 selectors `transfer`, `transferFrom` and `approve`, Democracy requires a returned value to be ABI-encoded `true`. The proposal's original stake token must always return this value. Other contracts with these selectors can omit the return value. A returned `false` rolls back the action and refund. Democracy passes through the return data of other calls without interpreting it as a boolean.
-
-The React delegation app is retained for a separate frontend migration. Commit `61136a9` contains its Embark environment and the Solidity 0.7.3 checkpoint.
