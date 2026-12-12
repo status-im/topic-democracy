@@ -48,6 +48,31 @@ contract FactoryTest is DemocracyFixture {
         assertEq(token.allowance(address(democracy), delegate), 1);
     }
 
+    function testExceptionUpdateRechecksEveryActiveFactoryAtExecution() public {
+        Proposal replacement = Proposal(deployCode("Proposal.sol:Proposal"));
+        ProposalFactory childFactory = new ProposalFactory(Proposal(address(proposalFactory.base())));
+        vm.prank(address(democracy));
+        democracy.addTopic(keccak256("child"), childFactory, 0, 0, SIMPLE, 3, 7, 12, new address[](0), new bytes4[](0));
+
+        address[] memory owners = new address[](1);
+        owners[0] = delegate;
+        (Proposal approval, Proposal veto) = _propose(0, address(democracy), abi.encodeCall(democracy.setQuorumExceptions, (owners)));
+        _decide(approval, veto, false);
+        // The child factory selects a model built against a different exception policy after the vote.
+        vm.mockCall(address(replacement), abi.encodeCall(replacement.quorumPolicyCodeHash, ()), abi.encode(bytes32(0)));
+        childFactory.setImplementation(replacement);
+        vm.expectRevert("Incompatible quorum policy");
+        democracy.executeProposal(approval);
+        assertEq(democracy.quorumExceptions().length, 0);
+
+        childFactory.setImplementation(proposalFactory.base());
+        democracy.executeProposal(approval);
+        assertEq(democracy.quorumExceptions(), owners);
+        childFactory.setImplementation(replacement);
+        _pass(0, address(democracy), abi.encodeCall(democracy.setQuorumExceptions, (new address[](0))));
+        assertEq(democracy.quorumExceptions().length, 0);
+    }
+
     function testTypedFactoriesRequireDeployedCodeForTheirUnifiedModel() public {
         IInstance implementation = proposalFactory.base();
         vm.expectRevert(abi.encodeWithSelector(ERC1167.MissingCode.selector, voter));

@@ -72,7 +72,7 @@ abstract contract DemocracyCore is QuorumPolicy {
         uint256 topicCount;
     }
 
-    // Check each active factory/quorum combination once on source rotation, even when many topics share it.
+    // Check each active factory/quorum combination once, even when many topics share it.
     FactoryPolicy[] private factoryPolicies;
     mapping(ProposalFactory => mapping(IProposal.QuorumType => uint256)) private policyIndexPlusOne;
 
@@ -88,6 +88,8 @@ abstract contract DemocracyCore is QuorumPolicy {
 
     /// @notice Replace the ignored balance owners for future proposal pairs. An empty list clears the policy.
     function setQuorumExceptions(address[] calldata accounts) external selfOnly {
+        // Factory controllers may have changed models since the vote. Clearing needs no policy support.
+        if (accounts.length != 0) _checkFactories(token);
         _configureQuorumExceptions(accounts);
     }
 
@@ -394,11 +396,15 @@ abstract contract DemocracyCore is QuorumPolicy {
         if (needsTokenBonds && address(configuredBondAsset) == address(0)) {
             WeightRequirements.requireTokenBond(ERC20Token(address(_token)));
         }
+        _checkFactories(_token);
+        token = _token;
+    }
+
+    function _checkFactories(MiniMeToken source) private view {
         for (uint256 i; i < factoryPolicies.length; ++i) {
             FactoryPolicy storage policy = factoryPolicies[i];
-            _checkFactory(policy.factory, _token, policy.quorum);
+            _checkFactory(policy.factory, source, policy.quorum);
         }
-        token = _token;
     }
 
     function _checkFactory(ProposalFactory factory, MiniMeToken source, IProposal.QuorumType quorum) private view {
