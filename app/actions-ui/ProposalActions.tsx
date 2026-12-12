@@ -14,7 +14,16 @@ import { pinWeightBlock } from './proofSnapshot.ts';
 
 type ActionProps = { democracy: DemocracyItem; proposal: ProposalItem; verified: boolean };
 export function ProposalActions(props: ActionProps) {
+  const { client, refresh } = useGovernance();
   const [role, setRole] = useState<'approval' | 'veto'>('approval');
+  // A one-block veto can open and close between directory polls. Watch only
+  // the height here and keep snapshot and reorg checks in the normal refresh.
+  useEffect(() => {
+    if (props.proposal.settled !== undefined) return;
+    return client.watchBlockNumber({
+      emitOnBegin: true, emitMissed: false, pollingInterval: 500, onBlockNumber: refresh
+    });
+  }, [client, refresh, props.proposal.settled]);
   const approval = useTrackState(props.proposal.approval);
   const veto = useTrackState(props.proposal.veto);
   const selected = role === 'approval' ? approval : veto;
