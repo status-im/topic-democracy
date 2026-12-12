@@ -75,7 +75,7 @@ Tabulation opens in the block after voting ends and closes at the proposal's fix
 #### Delegations
 
 Every address have a delegate, which by default is address `0x0000000000000000000000000000000000000000` (default delegate). Circular delegations are possible.
-For root delegation, the default delegate (`0x0000000000000000000000000000000000000000`) always delegates to `0x0000000000000000000000000000000000000000`, but for sub delegations it may delegate to another address (defined by the sub delegation), which becomes the default delegatee of that sub democracy.  
+A root with no parent starts with the zero address as its default delegate. An approved root proposal can change the default for approval votes or veto votes. A child delegation can set its own default or inherit its parent's default.
 When an address defines the delegate to itself, it means an delegation endpoint (equivalent to "not having a delegate"), but in practice is a ciruclar delegation to itself.
 At tabulation, cached and uncached lookups use the delegation as of the final voting block. They select the first delegate with a recorded vote. If a chain repeats without reaching one, the lookup reverts with `No delegate voted` and the balance stays uncounted.
 
