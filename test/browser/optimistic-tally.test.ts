@@ -132,7 +132,7 @@ async function election(t: TestContext, native: boolean) {
     await openElection(t, native ? 'native' : 'token');
   await mineTo(close + 1n);
   await link.click();
-  for (const [label, value] of [['Approve', '9'], ['Reject', '0'], ['Conflict', '0'], ['Unrepresented', '0'], ['Eligible weight', '9']]) {
+  for (const [label, value] of [['Approve', '9'], ['Reject', '0'], ['Conflict', '0'], ['Blank', '4'], ['Unrepresented', '0'], ['Eligible weight', '13']]) {
     await page.getByLabel(label + ' total', { exact: true }).fill(value);
   }
   await page.getByLabel('Evidence location').fill('ipfs://approval-evidence');
@@ -141,6 +141,7 @@ async function election(t: TestContext, native: boolean) {
   await expect(panel('Approval').getByText('Assertion under review', { exact: true })).toBeVisible(wait);
   await expect(panel('Veto').getByText('Awaiting tally', { exact: true })).toBeVisible(wait);
   await expect(bonded.getByText('ipfs://approval-evidence')).toBeVisible();
+  await expect(bonded.locator('dt', { hasText: /^Blank$/ }).locator('+ dd')).toHaveText('4');
   await expect(bonded.locator('dt', { hasText: 'Dispute treasury' }).locator('+ dd')).toHaveText(getAddress(holder));
   await expect(bonded.locator('dt', { hasText: 'Assertion reviewer' }).locator('+ dd')).toHaveText(getAddress(voter));
   assert.equal(await client.readContract({ address: approval, abi: track, functionName: 'results', args: [2] }), 0n);
@@ -152,7 +153,7 @@ async function election(t: TestContext, native: boolean) {
     await mined(client.writeContract({ address: collateral, abi: tokenAbi, account: asserter, functionName: 'approve', args: [veto, 100n], gas: 300_000n }));
   }
   await mined(client.writeContract({ address: veto, abi: optimisticAbi, account: asserter, functionName: 'assertTally',
-    args: [[3n, 0n, 0n, 0n, 3n], 'ipfs://veto-evidence', asserter], value: native ? 100n : 0n, gas: 1_000_000n }));
+    args: [[3n, 0n, 0n, 0n, 0n, 3n], 'ipfs://veto-evidence', asserter], value: native ? 100n : 0n, gas: 1_000_000n }));
   const lastChallenge = await client.readContract({ address: veto, abi: optimisticAbi, functionName: 'reviewEnd' });
   if (!native) await mineTo(lastChallenge - 1n);
   await press('Post bonded challenge');
@@ -178,6 +179,7 @@ async function election(t: TestContext, native: boolean) {
   await expect(panel('Approval').getByText('Asserted eligible weight', { exact: true })).toBeVisible();
   await expect(panel('Approval').getByText('Counted weight', { exact: true })).toHaveCount(0);
   assert.equal(await client.readContract({ address: approval, abi: optimisticAbi, functionName: 'phase' }), Phase.Accepted);
+  assert.equal(await client.readContract({ address: approval, abi: track, functionName: 'results', args: [4] }), 4n);
   await page.getByLabel('Ballot track').selectOption('veto');
   await press('Finalize track');
   await expect(panel('Veto').getByText('Rejected', { exact: true })).toBeVisible(wait);

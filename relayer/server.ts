@@ -83,7 +83,7 @@ export function relayServer(config: RelayConfig, store: RelayStore, publisher: A
         catch { throw new HttpError(400, 'Invalid portable ballot or signature for this track.'); }
         const ids = ballots.votes.map(v => ballotId(config.chainId, track, v));
         if (!ids.every(id => store.status(id))) {
-          await publisher.checkTrack(track);
+          await publisher.checkTrack(track, ballots.votes.some(vote => vote.choice === 4));
           store.enqueue(config.chainId, track, ballots.votes, config.queueLimit, config.trackLimit);
         }
         res.writeHead(202).end(JSON.stringify({ ids }));

@@ -90,6 +90,43 @@ contract PackedProposalTest is GovernanceFixture {
         holders[0] = who;
     }
 
+    function testPackedBlankRecountConservesWeightAndKeepsTheStrictThreshold() public {
+        address signer = vm.addr(1);
+        _mint(signer, 2);
+        _mint(voter, 5);
+        _mint(delegate, 3);
+        _mint(defaultVoter, 6);
+        _mint(vm.addr(2), 4);
+        _delegate(voter, signer);
+        _delegate(signer, defaultVoter);
+        PackedProposal p = PackedProposal(
+            address(whole.createProposal(token, delegation, bytes32(0), 4, block.number, 5, IProposal.QuorumType.Qualified))
+        );
+        bytes memory batch = bytes.concat(
+            _record(p, 1, BLANK), _record(p, 1, BLANK), _record(p, 2, NO), _record(p, 2, BLANK),
+            _record(p, 3, YES), abi.encodePacked(uint8(255), new bytes(65))
+        );
+        _delegate(delegate, vm.addr(3));
+        _vote(p, vm.addr(3), BLANK); // A direct blank overrides the signed approval.
+        _vote(p, defaultVoter, YES);
+        p.submitBallots(batch);
+        _tabulation(p);
+        p.processBatchRange(0, batch, 3);
+        p.processBatch(0, batch);
+        p.countHolders(_one(signer));
+        p.countHolders(_one(voter));
+        p.countHolders(_one(delegate));
+        p.countHolders(_one(defaultVoter));
+        p.countHolders(_one(vm.addr(2)));
+        assertEq(p.tabulated(voter), signer);
+        assertEq(p.results(uint8(BLANK)), 10);
+        assertEq(p.results(uint8(CONFLICT)), 4);
+        assertEq(p.results(uint8(YES)), 6);
+        assertEq(p.coveredWeight(), 20);
+        _finalize(p);
+        assertFalse(p.isApproved(), "exactly 60% of non-blank supply");
+    }
+
     function testPackedRecountOverEntireElectorate() public {
         address first = vm.addr(1);
         address next = vm.addr(2);
@@ -229,16 +266,16 @@ contract PackedProposalTest is GovernanceFixture {
         vm.setBlockhash(p.voteBlockEnd(), keccak256("canonical close"));
         p.pinSnapshot();
         veto.pinSnapshot();
-        uint256[5] memory totals = [uint256(7), 0, 0, 0, 7];
+        uint256[6] memory totals = [uint256(7), 0, 0, 0, 0, 7];
         assertNotEq(p.journalDigest(totals), veto.journalDigest(totals));
         receiver.allow(p.journalDigest(totals));
         vm.expectRevert(PackedProposal.TallyNotReady.selector);
-        p.submitTallyProof("receipt", 7, 0, 0, 1, 8);
+        p.submitTallyProof("receipt", 7, 0, 0, 0, 1, 8);
         vm.expectRevert("Invalid receipt");
-        veto.submitTallyProof("receipt", 7, 0, 0, 0, 7);
+        veto.submitTallyProof("receipt", 7, 0, 0, 0, 0, 7);
         vm.expectRevert("Invalid receipt");
-        p.submitTallyProof("receipt", 0, 7, 0, 0, 7);
-        p.submitTallyProof("receipt", 7, 0, 0, 0, 7);
+        p.submitTallyProof("receipt", 0, 7, 0, 0, 0, 7);
+        p.submitTallyProof("receipt", 7, 0, 0, 0, 0, 7);
         assertTrue(p.tallyProven());
         vm.expectRevert(PackedProposal.TallyNotReady.selector);
         p.countHolders(_one(voter));
@@ -294,10 +331,10 @@ contract PackedProposalTest is GovernanceFixture {
         _tabulation(p);
         vm.setBlockhash(p.voteBlockEnd(), keccak256("enrolled close"));
         p.pinSnapshot();
-        receiver.allow(p.journalDigest([uint256(3), 0, 0, 0, 3]));
+        receiver.allow(p.journalDigest([uint256(3), 0, 0, 0, 0, 3]));
         vm.expectRevert("Invalid receipt");
-        p.submitTallyProof("receipt", 100, 0, 0, 0, 100);
-        p.submitTallyProof("receipt", 3, 0, 0, 0, 3);
+        p.submitTallyProof("receipt", 100, 0, 0, 0, 0, 100);
+        p.submitTallyProof("receipt", 3, 0, 0, 0, 0, 3);
         _finalize(p);
         assertEq(p.coveredWeight(), 3);
         assertFalse(p.isApproved());

@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { getAddress, keccak256, toHex, type Address } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { ballot } from '../../utils/signedVote.ts';
+import { ballot, type Choice } from '../../utils/signedVote.ts';
 import { ballotId, QueueFullError, RelayStore } from '../../relayer/store.ts';
 
 const chain = 31337;
@@ -15,7 +16,7 @@ const sponsor = privateKeyToAccount(toHex(1, { size: 32 })).address;
 const raw = '0xf00d';
 const hash = keccak256(raw);
 const block = { number: 10n, hash: keccak256('0x10') };
-async function sign(key: number, choice: 1 | 2, subject = track) {
+async function sign(key: number, choice: Choice, subject = track) {
   const account = privateKeyToAccount(toHex(key, { size: 32 }));
   return { voter: account.address, choice, signature: await account.signTypedData(ballot(chain, subject, choice)) };
 }
@@ -25,6 +26,44 @@ function database(t: TestContext) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return path;
 }
+
+test('opening a two-choice queue preserves its records and capacity when adding blank ballots', async t => {
+  const path = database(t);
+  const [yes, no, blank] = await Promise.all([sign(2, 2), sign(3, 1), sign(4, 4)]);
+  const legacy = new DatabaseSync(path);
+  try {
+    legacy.exec(`
+      CREATE TABLE ballots (
+        id TEXT NOT NULL UNIQUE, chain_id INTEGER NOT NULL, track TEXT NOT NULL,
+        voter TEXT NOT NULL, choice INTEGER NOT NULL CHECK(choice IN (1, 2)), signature TEXT NOT NULL,
+        state TEXT NOT NULL, tx_hash TEXT, ordinal INTEGER, batch TEXT, error TEXT
+      );
+      CREATE TABLE track_usage (
+        chain_id INTEGER NOT NULL, track TEXT NOT NULL, admitted INTEGER NOT NULL, outstanding INTEGER NOT NULL,
+        PRIMARY KEY (chain_id, track)
+      );
+    `);
+    const insert = legacy.prepare(`INSERT INTO ballots (id, chain_id, track, voter, choice, signature, state)
+      VALUES (?, ?, ?, ?, ?, ?, 'queued')`);
+    for (const vote of [yes, no]) insert.run(ballotId(chain, track, vote), chain, track, vote.voter, vote.choice, vote.signature);
+    legacy.prepare('INSERT INTO track_usage VALUES (?, ?, 2, 2)').run(chain, track);
+  } finally { legacy.close(); }
+
+  const store = new RelayStore(path);
+  try {
+    assert.throws(() => store.enqueue(chain, track, [blank], 2), QueueFullError);
+    store.enqueue(chain, track, [blank], 3, 3);
+    assert.deepEqual(store.next(chain, track, 3).map(r => r.vote), [yes, no, blank]);
+    store.markSubmitted(chain, track, [ballotId(chain, track, yes)], hash, raw);
+    store.confirm(hash, 0n, block);
+  } finally { store.close(); }
+  const reopened = new RelayStore(path);
+  try {
+    assert.equal(reopened.status(ballotId(chain, track, yes))?.state, 'confirmed');
+    assert.deepEqual(reopened.next(chain, track, 3).map(r => r.vote), [no, blank]);
+    reopened.enqueue(chain, track, [await sign(5, 4)], 3, 4);
+  } finally { reopened.close(); }
+});
 
 test('durable signed batches retain their original transaction and calldata order across restart', async t => {
   const path = database(t);

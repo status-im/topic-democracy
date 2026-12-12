@@ -1,16 +1,16 @@
 import { encodeAbiParameters, hashTypedData, isHex, keccak256, maxUint256, recoverAddress, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex } from 'viem';
-import { ballot } from './signedVote.ts';
+import { ballot, isChoice, type Choice } from './signedVote.ts';
 
 /** Packed journal and assertedTotals storage order. */
-export const tallyKeys = ['approve', 'reject', 'conflict', 'unrepresented', 'eligibleWeight'] as const;
+export const tallyKeys = ['approve', 'reject', 'conflict', 'blank', 'unrepresented', 'eligibleWeight'] as const;
 
 export type InboxEntry = { batch: Hex } | { direct: { voter: Address; choice: number } };
 export type Election = {
   chainId: number; track: Address; action: Hex; token: Address; delegation: Address;
   close: number; quorum: number; inbox: InboxEntry[]; holders: Address[]; nodes: Address[];
 };
-export type Outcome = 0 | 1 | 2 | 3;
+export type Outcome = 0 | Choice | 3;
 const halfOrder = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n;
 const batchWords = [{ type: 'bytes32' }, { type: 'uint8' }, { type: 'bytes32' }, { type: 'uint256' }] as const;
 const directWords = [{ type: 'bytes32' }, { type: 'uint8' }, { type: 'address' }, { type: 'uint8' }] as const;
@@ -21,13 +21,17 @@ export async function replayInbox(chainId: number, track: Address, inbox: readon
   let digest: Hex = zeroHash, count = 0n;
   const signed = new Map<Address, Outcome>();
   const direct = new Map<Address, Outcome>();
-  const hashes = [zeroHash, hashTypedData(ballot(chainId, track, 1)), hashTypedData(ballot(chainId, track, 2))];
+  const hashes = {
+    1: hashTypedData(ballot(chainId, track, 1)),
+    2: hashTypedData(ballot(chainId, track, 2)),
+    4: hashTypedData(ballot(chainId, track, 4))
+  };
   // A byte-identical record can affect its signer only once. Bound memory independently of distinct record count.
   const seen = new Set<string>();
   for (const entry of inbox) {
     if ('direct' in entry) {
       const { voter, choice } = entry.direct;
-      if (choice !== 1 && choice !== 2) throw Error('Invalid direct choice');
+      if (!isChoice(choice)) throw Error('Invalid direct choice');
       digest = keccak256(encodeAbiParameters(directWords, [digest, 2, voter, choice]));
       ++count;
       direct.set(key(voter), choice);
@@ -44,7 +48,7 @@ export async function replayInbox(chainId: number, track: Address, inbox: readon
       if (seen.size === 4096) seen.clear();
       seen.add(record);
       const choice = Number.parseInt(record.slice(0, 2), 16);
-      if (choice !== 1 && choice !== 2) continue;
+      if (!isChoice(choice)) continue;
       const v = Number.parseInt(record.slice(130), 16);
       if (v !== 0 && v !== 1 && v !== 27 && v !== 28 || BigInt('0x' + record.slice(66, 130)) > halfOrder) continue;
       let voter: Address;
@@ -63,7 +67,7 @@ export async function replayInbox(chainId: number, track: Address, inbox: readon
 export function allocateWeight(weights: ReadonlyMap<Address, bigint>, edges: ReadonlyMap<Address, Address>,
   choices: ReadonlyMap<Address, Outcome>, expectedWeight: bigint) {
   const outcomes = new Map(choices);
-  const totals = [0n, 0n, 0n, 0n];
+  const totals = [0n, 0n, 0n, 0n, 0n];
   let sum = 0n;
   for (const [holder, weight] of weights) {
     if (weight < 0n || (sum += weight) > maxUint256) throw Error('Invalid or overflowing holder weight');
@@ -81,5 +85,5 @@ export function allocateWeight(weights: ReadonlyMap<Address, bigint>, edges: Rea
     totals[result] += weight;
   }
   if (sum !== expectedWeight) throw Error(`Incomplete electorate: found ${sum} of ${expectedWeight} eligible units.`);
-  return { approve: totals[2], reject: totals[1], conflict: totals[3], unrepresented: totals[0], eligibleWeight: sum };
+  return { approve: totals[2], reject: totals[1], conflict: totals[3], blank: totals[4], unrepresented: totals[0], eligibleWeight: sum };
 }

@@ -102,6 +102,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
   async function resolve() {
     const who = source();
     const voted = await client.readContract({ address: selected, abi: track, functionName: 'voteMap', args: [who] });
+    if (voted === 4) return `Voting address ${who} voted blank on this track.`;
     if (voted !== 0) return `Voting address ${who} recorded its own ballot.`;
     const voter = await client.readContract({ address: selected, abi: track, functionName: 'delegateOf', args: [who] });
     return `Effective voter at snapshot block ${window?.end} is ${voter}.`;
@@ -113,16 +114,20 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
   }
   return <><WalletPrompt />
     {!verified && <p>Signing requires verified proposal metadata and matching on-chain calldata.</p>}
+    {window?.blankEnabled && <p>Vote blank to abstain on this track only. Your delegate cannot use your weight.
+      Any weight you represent also counts as blank.
+      {window.quorum !== 2 && ' Blank weight reduces the supply used to calculate the majority.'}</p>}
     <div className="button-row">
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [2], 'Approval vote recorded.'))}>Vote approve</button>
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [1], 'Rejection vote recorded.'))}>Vote reject</button>
+      {window?.blankEnabled && <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [4], 'Blank vote recorded.'))}>Vote blank</button>}
     </div>
-    <BallotExchange proposal={selected} voting={voting} tabulating={revealing} verified={verified && proposal.settled === undefined}
+    <BallotExchange proposal={selected} blankEnabled={!!window?.blankEnabled} voting={voting} tabulating={revealing} verified={verified && proposal.settled === undefined}
       mode={packed} canCount={!!window && currentBlock > window.end && window.result === 0 && !window.progress?.proven &&
         (!window.optimistic || isTallyOpen(window.optimistic.phase))} />
     {window?.optimistic && window.optimisticPolicy && <OptimisticTally track={selected} state={window.optimistic} policy={window.optimisticPolicy}
       verified={verified} settled={proposal.settled !== undefined || window.result !== 0} end={window.end} recountComplete={completeRecount(window)}
-      wholeElectorate={window.enrollment === false} supply={window.total} />}
+      wholeElectorate={window.enrollment === false} supplyQuorum={window.quorum !== 2} supply={window.total} />}
     <fieldset><legend>Tabulation</legend>
       <label>Voter or token holder<input value={holder} placeholder={account || '0x…'} onChange={e => setHolder(e.target.value)} /></label>
       {(nativeETH || window?.asset) && window && <>

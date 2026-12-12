@@ -10,8 +10,8 @@ export const packedAbi = parseAbi([
   'function blockStart() view returns (uint256)', 'function voteBlockEnd() view returns (uint256)',
   'function processedRecords(uint256) view returns (uint256)', 'function counted(address) view returns (bool)',
   'function imageId() view returns (bytes32)', 'function snapshotHash() view returns (bytes32)',
-  'function journalDigest(uint256[5]) view returns (bytes32)',
-  'function submitTallyProof(bytes,uint256,uint256,uint256,uint256,uint256)',
+  'function journalDigest(uint256[6]) view returns (bytes32)',
+  'function submitTallyProof(bytes,uint256,uint256,uint256,uint256,uint256,uint256)',
   'event BallotBatch(uint256 indexed batch,bytes32 indexed bodyHash,bytes records)'
 ]);
 

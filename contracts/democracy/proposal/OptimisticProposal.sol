@@ -30,7 +30,7 @@ contract OptimisticProposal is PackedProposal {
         bytes32 indexed id,
         address indexed asserter,
         bytes32 journal,
-        uint256[5] totals,
+        uint256[6] totals,
         string evidence,
         uint256 reviewEnd,
         address reviewer
@@ -56,7 +56,7 @@ contract OptimisticProposal is PackedProposal {
     address public challengeReviewer;
     uint256 public reviewEnd;
     uint256 public responseEnd;
-    uint256[5] public assertedTotals;
+    uint256[6] public assertedTotals;
     string public evidence;
     mapping(address => uint256) public credits;
     uint256 private nativeReserved;
@@ -90,7 +90,7 @@ contract OptimisticProposal is PackedProposal {
         treasury = bondTreasury;
         policyId = keccak256(
             abi.encode(
-                "Topic Democracy optimistic tally v1",
+                "Topic Democracy optimistic tally v2",
                 source,
                 useEnrollment,
                 receiptVerifier,
@@ -118,7 +118,7 @@ contract OptimisticProposal is PackedProposal {
         transferring = false;
     }
 
-    function assertTally(uint256[5] calldata totals, string calldata location, address reviewer)
+    function assertTally(uint256[6] calldata totals, string calldata location, address reviewer)
         external
         payable
         tallyOpen
@@ -217,6 +217,7 @@ contract OptimisticProposal is PackedProposal {
                     results[uint8(Vote.Approve)],
                     results[uint8(Vote.Reject)],
                     results[uint8(Vote.Conflict)],
+                    results[uint8(Vote.Blank)],
                     unrepresented,
                     coveredWeight
                 ]

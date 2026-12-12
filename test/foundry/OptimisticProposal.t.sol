@@ -73,7 +73,7 @@ abstract contract OptimisticFixture is DemocracyFixture {
         p.pinSnapshot();
     }
 
-    function _claim(OptimisticProposal p, uint256[5] memory totals) internal {
+    function _claim(OptimisticProposal p, uint256[6] memory totals) internal {
         uint256 value = address(p.collateral()) == address(0) ? CLAIM : 0;
         vm.prank(claimant);
         p.assertTally{value: value}(totals, "ipfs://election-transcript", claimantReviewer);
@@ -86,10 +86,10 @@ abstract contract OptimisticFixture is DemocracyFixture {
         p.challengeTally{value: value}(id, observerReviewer);
     }
 
-    function _prove(OptimisticProposal p, uint256[5] memory totals) internal {
+    function _prove(OptimisticProposal p, uint256[6] memory totals) internal {
         verifier.allow(p.journalDigest(totals));
         // The account submitting the receipt is independent of both parties and their reviewers.
-        p.submitTallyProof("receipt", totals[0], totals[1], totals[2], totals[3], totals[4]);
+        p.submitTallyProof("receipt", totals[0], totals[1], totals[2], totals[3], totals[4], totals[5]);
     }
 
     function _one(address holder) internal pure returns (address[] memory holders) {
@@ -101,20 +101,75 @@ abstract contract OptimisticFixture is DemocracyFixture {
         assertEq(uint8(p.phase()), uint8(phase));
     }
 
-    function _assertTotals(OptimisticProposal p, uint256[5] memory totals) internal view {
+    function _assertTotals(OptimisticProposal p, uint256[6] memory totals) internal view {
         assertEq(p.results(uint8(YES)), totals[0]);
         assertEq(p.results(uint8(NO)), totals[1]);
         assertEq(p.results(uint8(CONFLICT)), totals[2]);
-        assertEq(p.unrepresented(), totals[3]);
-        assertEq(p.coveredWeight(), totals[4]);
+        assertEq(p.results(uint8(BLANK)), totals[3]);
+        assertEq(p.unrepresented(), totals[4]);
+        assertEq(p.coveredWeight(), totals[5]);
     }
 }
 
 contract OptimisticProposalTest is OptimisticFixture {
+    function testEnrolledBlankCannotExceedTheSupplyUsedForQuorum() public {
+        OptimisticProposal p = _track(_factory(address(0), true), delegation, IProposal.QuorumType.Absolute);
+        p.enroll(_one(voter));
+        _vote(p, voter, BLANK);
+        _close(p);
+        vm.prank(claimant);
+        vm.expectRevert(PackedProposal.TallyNotReady.selector);
+        p.assertTally{value: CLAIM}([uint256(0), 0, 0, 101, 0, 101], "ipfs://bad-blank", claimantReviewer);
+        _assertPhase(p, OptimisticProposal.Phase.Open);
+        _claim(p, [uint256(0), 0, 0, 100, 0, 100]);
+        _finalize(p);
+        assertFalse(p.isApproved(), "all blank");
+    }
+
+    function testBlankTotalsAgreeAcrossAssertionProofAndChallengedRecount() public {
+        _mint(delegate, 120);
+        OptimisticProposal p = _track(_factory(address(0), false), delegation, IProposal.QuorumType.Qualified);
+        _vote(p, voter, YES);
+        _vote(p, delegate, BLANK);
+        _close(p);
+        uint256[6] memory truth = [uint256(100), 0, 0, 120, 0, 220];
+        uint256[6] memory wrong = [uint256(100), 0, 0, 0, 120, 220];
+        assertNotEq(p.journalDigest(truth), p.journalDigest(wrong));
+
+        uint256 closed = vm.snapshotState();
+        _claim(p, truth);
+        assertEq(p.assertedTotals(3), 120);
+        _finalize(p);
+        _assertPhase(p, OptimisticProposal.Phase.Accepted);
+        _assertTotals(p, truth);
+        assertTrue(p.isApproved());
+
+        assertTrue(vm.revertToStateAndDelete(closed));
+        _claim(p, wrong);
+        _challenge(p);
+        uint256 challenged = vm.snapshotState();
+        _prove(p, truth);
+        _finalize(p);
+        _assertPhase(p, OptimisticProposal.Phase.Proven);
+        _assertTotals(p, truth);
+        assertTrue(p.isApproved());
+        assertEq(p.credits(observerReviewer), CLAIM / 4);
+
+        assertTrue(vm.revertToStateAndDelete(challenged));
+        p.countHolders(_one(voter));
+        p.countHolders(_one(delegate));
+        p.resolveRecount();
+        _finalize(p);
+        _assertPhase(p, OptimisticProposal.Phase.Recounted);
+        _assertTotals(p, truth);
+        assertTrue(p.isApproved());
+        assertEq(p.credits(observerReviewer), CLAIM / 4);
+    }
+
     function testUnchallengedFalseBalancedClaimWaitsForReviewAndTabulation() public {
         OptimisticProposal p = _track(_factory(address(0), false), delegation, SIMPLE);
         _vote(p, voter, YES); // All 100 units actually approved.
-        uint256[5] memory wrong = [uint256(0), 100, 0, 0, 100];
+        uint256[6] memory wrong = [uint256(0), 100, 0, 0, 0, 100];
         _close(p);
         _claim(p, wrong);
         _assertPhase(p, OptimisticProposal.Phase.Asserted);
@@ -137,7 +192,7 @@ contract OptimisticProposalTest is OptimisticFixture {
         assertFalse(p.tallyProven(), "timeout and proof must remain distinguishable");
         assertEq(p.credits(claimant), CLAIM);
         vm.expectRevert();
-        p.submitTallyProof("receipt", 100, 0, 0, 0, 100);
+        p.submitTallyProof("receipt", 100, 0, 0, 0, 0, 100);
         vm.expectRevert();
         p.finalize();
         // Only excess ETH can be swept while the asserter's refund is pending.
@@ -158,8 +213,8 @@ contract OptimisticProposalTest is OptimisticFixture {
         ProposalFactory factory = _factory(address(0), false);
         OptimisticProposal p = _track(factory, delegation, SIMPLE);
         OptimisticProposal sibling = _track(factory, delegation, SIMPLE);
-        uint256[5] memory trueTotals = [uint256(100), 0, 0, 0, 100];
-        uint256[5] memory wrong = [uint256(0), 100, 0, 0, 100];
+        uint256[6] memory trueTotals = [uint256(100), 0, 0, 0, 0, 100];
+        uint256[6] memory wrong = [uint256(0), 100, 0, 0, 0, 100];
         _vote(p, voter, YES);
         _vote(sibling, voter, YES);
         _close(p);
@@ -188,7 +243,7 @@ contract OptimisticProposalTest is OptimisticFixture {
         p.finalize();
         verifier.allow(sibling.journalDigest(trueTotals));
         vm.expectRevert("Invalid receipt");
-        p.submitTallyProof("receipt", 100, 0, 0, 0, 100);
+        p.submitTallyProof("receipt", 100, 0, 0, 0, 0, 100);
         _prove(p, trueTotals);
         _assertPhase(p, OptimisticProposal.Phase.Proven);
         p.finalize();
@@ -205,7 +260,7 @@ contract OptimisticProposalTest is OptimisticFixture {
     function testTokenCollateralPullsExactBondsAndMatchingProofRewardsDesignatedReviewer() public {
         TestToken collateral = new TestToken();
         OptimisticProposal p = _track(_factory(address(collateral), false), delegation, SIMPLE);
-        uint256[5] memory truth = [uint256(100), 0, 0, 0, 100];
+        uint256[6] memory truth = [uint256(100), 0, 0, 0, 0, 100];
         _vote(p, voter, YES);
         _close(p);
         vm.startPrank(claimant);
@@ -246,8 +301,8 @@ contract OptimisticProposalTest is OptimisticFixture {
         OptimisticProposal p = _track(_factory(address(0), false), delegation, SIMPLE);
         _vote(p, voter, NO);
         _close(p);
-        _claim(p, [uint256(100), 0, 0, 0, 100]);
-        _prove(p, [uint256(0), 100, 0, 0, 100]);
+        _claim(p, [uint256(100), 0, 0, 0, 0, 100]);
+        _prove(p, [uint256(0), 100, 0, 0, 0, 100]);
         _assertPhase(p, OptimisticProposal.Phase.Proven);
         assertEq(p.credits(treasury), CLAIM);
         assertEq(p.credits(address(this)), 0);
@@ -259,11 +314,11 @@ contract OptimisticProposalTest is OptimisticFixture {
     function testLateProofExpiresEscrowAndFallbackCannotRestartReview() public {
         OptimisticProposal p = _track(_factory(address(0), false), delegation, SIMPLE);
         _close(p);
-        uint256[5] memory wrong = [uint256(100), 0, 0, 0, 100];
+        uint256[6] memory wrong = [uint256(100), 0, 0, 0, 0, 100];
         _claim(p, wrong);
         _challenge(p);
         vm.roll(p.responseEnd() + 1);
-        _prove(p, [uint256(0), 0, 0, 100, 100]);
+        _prove(p, [uint256(0), 0, 0, 0, 100, 100]);
         _assertPhase(p, OptimisticProposal.Phase.Proven);
         assertEq(p.credits(observer), CHALLENGE);
         assertEq(p.credits(claimant), CLAIM);
@@ -280,7 +335,7 @@ contract OptimisticProposalTest is OptimisticFixture {
         OptimisticProposal p = _track(factory, delegation, SIMPLE);
         OptimisticProposal tooLate = _track(factory, delegation, SIMPLE);
         OptimisticProposal unpinned = _track(factory, delegation, SIMPLE);
-        uint256[5] memory wrong = [uint256(100), 0, 0, 0, 100];
+        uint256[6] memory wrong = [uint256(100), 0, 0, 0, 0, 100];
         vm.roll(p.voteBlockEnd());
         vm.prank(claimant);
         vm.expectRevert();
@@ -289,9 +344,9 @@ contract OptimisticProposalTest is OptimisticFixture {
         tooLate.pinSnapshot();
         vm.startPrank(claimant);
         vm.expectRevert();
-        p.assertTally{value: CLAIM}([uint256(99), 0, 0, 0, 100], "ipfs://wrong-sum", claimantReviewer);
+        p.assertTally{value: CLAIM}([uint256(99), 0, 0, 0, 0, 100], "ipfs://wrong-sum", claimantReviewer);
         vm.expectRevert();
-        p.assertTally{value: CLAIM}([uint256(99), 0, 0, 0, 99], "ipfs://incomplete", claimantReviewer);
+        p.assertTally{value: CLAIM}([uint256(99), 0, 0, 0, 0, 99], "ipfs://incomplete", claimantReviewer);
         vm.expectRevert();
         p.assertTally{value: CLAIM - 1}(wrong, "ipfs://insufficient-bond", claimantReviewer);
         vm.stopPrank();
@@ -316,7 +371,7 @@ contract OptimisticProposalTest is OptimisticFixture {
     function testUnsettledClaimCannotBeAcceptedAtRecoveryBlock() public {
         OptimisticProposal p = _track(_factory(address(0), false), delegation, SIMPLE);
         _close(p);
-        uint256[5] memory wrong = [uint256(100), 0, 0, 0, 100];
+        uint256[6] memory wrong = [uint256(100), 0, 0, 0, 0, 100];
         _claim(p, wrong);
         vm.roll(p.recoveryBlock());
         vm.expectRevert();
@@ -378,7 +433,7 @@ contract OptimisticPolicyTest is OptimisticFixture {
         OptimisticProposal original = _track(factory, delegation, SIMPLE);
         _vote(original, voter, YES);
         _close(original);
-        _claim(original, [uint256(0), 100, 0, 0, 100]);
+        _claim(original, [uint256(0), 100, 0, 0, 0, 100]);
         bytes32 originalClaim = original.claimId();
         bytes32 originalPolicy = original.policyId();
         uint256 originalReviewEnd = original.reviewEnd();
@@ -420,7 +475,7 @@ contract OptimisticPolicyTest is OptimisticFixture {
         vm.startPrank(claimant);
         collateral.mint(CLAIM * 2);
         collateral.approve(address(next), CLAIM * 2);
-        next.assertTally([uint256(0), 0, 0, 100, 100], "ipfs://second-track", claimantReviewer);
+        next.assertTally([uint256(0), 0, 0, 0, 100, 100], "ipfs://second-track", claimantReviewer);
         vm.stopPrank();
         assertEq(next.reviewEnd(), vm.getBlockNumber() + REVIEW * 2);
         assertEq(collateral.balanceOf(address(next)), CLAIM * 2);
@@ -439,7 +494,7 @@ contract OptimisticPolicyTest is OptimisticFixture {
         OptimisticProposal model = OptimisticProposal(payable(address(factory.base())));
         vm.prank(claimant);
         vm.expectRevert();
-        model.assertTally{value: CLAIM}([uint256(100), 0, 0, 0, 100], "ipfs://model", claimantReviewer);
+        model.assertTally{value: CLAIM}([uint256(100), 0, 0, 0, 0, 100], "ipfs://model", claimantReviewer);
         assertEq(address(model).balance, 0);
         vm.expectRevert(PackedProposal.UnsupportedSource.selector);
         factory.createProposal(
@@ -485,7 +540,7 @@ contract OptimisticRecountTest is OptimisticFixture {
         _vote(p, delegate, YES);
         _close(p);
         _delegate(voter, delegate); // The existing closing block pins both the ballot map and graph.
-        _claim(p, [uint256(127), 0, 0, 0, 127]);
+        _claim(p, [uint256(127), 0, 0, 0, 0, 127]);
         _challenge(p);
         p.processBatchRange(0, batch, 2);
         vm.expectRevert();
@@ -500,7 +555,7 @@ contract OptimisticRecountTest is OptimisticFixture {
         p.countHolders(holders);
         p.resolveRecount();
         _assertPhase(p, OptimisticProposal.Phase.Recounted);
-        _assertTotals(p, [uint256(11), 100, 9, 7, 127]);
+        _assertTotals(p, [uint256(11), 100, 9, 0, 7, 127]);
         assertEq(p.countedHolders(), holders.length);
         assertEq(p.credits(observerReviewer), CLAIM / 4);
         assertFalse(p.tallyProven());
@@ -516,7 +571,7 @@ contract OptimisticRecountTest is OptimisticFixture {
         p.enroll(_one(voter));
         _vote(p, voter, YES);
         _close(p);
-        _claim(p, [uint256(100), 0, 0, 0, 100]);
+        _claim(p, [uint256(100), 0, 0, 0, 0, 100]);
         _finalize(p);
         assertEq(p.coveredWeight(), 100);
         assertFalse(p.isApproved(), "100 eligible units do not form an absolute majority of the full 1000");
@@ -526,7 +581,7 @@ contract OptimisticRecountTest is OptimisticFixture {
         OptimisticProposal p = _track(_factory(address(0), false), delegation, SIMPLE);
         _vote(p, voter, NO);
         _close(p);
-        _claim(p, [uint256(100), 0, 0, 0, 100]);
+        _claim(p, [uint256(100), 0, 0, 0, 0, 100]);
         p.countHolders(_one(voter));
         _finalize(p);
         _assertPhase(p, OptimisticProposal.Phase.Recounted);
@@ -559,9 +614,9 @@ contract OptimisticDemocracyTest is OptimisticFixture {
     function testUnfinishedVetoCannotExecuteAndCancellationLeavesDisputeBondsRecoverable() public {
         (OptimisticProposal approval, OptimisticProposal veto) = _pair();
         _close(approval);
-        _claim(approval, [uint256(100), 0, 0, 0, 100]);
+        _claim(approval, [uint256(100), 0, 0, 0, 0, 100]);
         _close(veto);
-        _claim(veto, [uint256(0), 100, 0, 0, 100]);
+        _claim(veto, [uint256(0), 100, 0, 0, 0, 100]);
         _challenge(veto);
         vm.roll(approval.tabulationBlockEnd() + 1);
         approval.finalize();
@@ -597,7 +652,7 @@ contract OptimisticDemocracyTest is OptimisticFixture {
         approval.countHolders(_one(voter));
         approval.countHolders(_one(address(democracy.stakeEscrow())));
         _close(veto);
-        _claim(veto, [uint256(0), 0, 0, 100, 100]);
+        _claim(veto, [uint256(0), 0, 0, 0, 100, 100]);
         vm.roll(veto.tabulationBlockEnd() + 1);
         approval.finalize();
         veto.finalize();
@@ -644,7 +699,7 @@ contract OptimisticDemocracyTest is OptimisticFixture {
         collateral.mint(CLAIM);
         collateral.approve(address(approval), CLAIM);
         vm.stopPrank();
-        _claim(approval, [uint256(2 ether), 0, 0, 0, 2 ether]);
+        _claim(approval, [uint256(2 ether), 0, 0, 0, 0, 2 ether]);
         vm.roll(veto.tabulationBlockEnd() + 1);
         approval.finalize();
         veto.finalize();

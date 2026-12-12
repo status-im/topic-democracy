@@ -114,7 +114,7 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
         throw Error('The prepared factory no longer matches the reviewed implementation and tally settings.');
       }
     }
-    await checkClaimWindow(client, launch.token, ballot, launch.policy.tabulationDelay, at);
+    await checkClaimWindow(client, launch.token, ballot, launch.policy, at);
     const trustReads = [...new Set([launch.approval.source, launch.veto.source])].filter(src => src !== zeroAddress).flatMap(src => [
       client.readContract({ address: src, abi: delegation, functionName: 'delegatedTo', args: [account ?? zeroAddress], blockNumber: at }),
       client.readContract({ address: src, abi: delegation, functionName: 'delegatedToAt', args: [account ?? zeroAddress, at], blockNumber: at })
@@ -133,7 +133,7 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
     const [ballot, controllers] = await Promise.all([
       readFactory(client, r.ballot.address, at, r.ballot), readControllers(client, r, at)
     ]);
-    await checkClaimWindow(client, r.token, ballot, r.policy.tabulationDelay, at);
+    await checkClaimWindow(client, r.token, ballot, r.policy, at);
     for (const [source, controller] of r.controllers) {
       if (controllers.get(source) !== controller) throw Error('Delegation control changed. Review the updated launch before submitting.');
     }

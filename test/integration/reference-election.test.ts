@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { concatHex, createPublicClient, custom, getContract, parseAbi, parseEventLogs, toHex, zeroAddress, zeroHash } from 'viem';
+import { concatHex, createPublicClient, custom, getContract, parseAbi, parseEventLogs, toFunctionSelector, toHex, zeroAddress, zeroHash } from 'viem';
 import type { Hash } from 'viem';
 import { exportElection } from '../../scripts/export-election.ts';
 import { ballot } from '../../utils/signedVote.ts';
@@ -12,7 +12,8 @@ const factoryAbi = parseAbi(['function createProposal(address,address,bytes32,ui
 const trackAbi = parseAbi([
   'function enroll(address[])', 'function submitBallots(bytes)', 'function voteDirect(uint8)', 'function processBatch(uint256,bytes)',
   'function countHolders(address[])', 'function results(uint8) view returns (uint256)', 'function voteBlockEnd() view returns (uint256)',
-  'function pinSnapshot()', 'function journalDigest(uint256[5]) view returns (bytes32)'
+  'function pinSnapshot()', 'function journalDigest(uint256[6]) view returns (bytes32)',
+  'function finalize()', 'function result() view returns (uint8)'
 ]);
 test('an independent recount reproduces signed and delegated claim totals for inherited MiniMe holders and native enrollment',
   { timeout: 60_000 }, async t => {
@@ -52,7 +53,7 @@ test('an independent recount reproduces signed and delegated claim totals for in
     assert.equal(result.report.count, 4n);
     assert.equal(result.report.approved, true);
     await mined(track.write.pinSnapshot({ account: payer }));
-    assert.equal(result.report.journalDigest, await track.read.journalDigest([[100n, 0n, 0n, 0n, 100n]]));
+    assert.equal(result.report.journalDigest, await track.read.journalDigest([[100n, 0n, 0n, 0n, 0n, 100n]]));
     await assert.rejects(exportElection(reader, track.address, [other]), /Incomplete electorate/);
     await mined(track.write.processBatch([0n, body], { account: payer }));
     await mined(track.write.countHolders([[holder]], { account: payer }));
@@ -75,6 +76,50 @@ test('an independent recount reproduces signed and delegated claim totals for in
     assert.equal(native.report.supply, undefined);
     assert.equal(native.report.approved, false);
   });
+
+test('a signed blank excludes its whole delegation path from supply thresholds but preserves journal coverage', async t => {
+  const { client, deploy, mined, mineTo } = await startProofChain(t);
+  const reader = createPublicClient({ transport: custom({ request: client.request }), cacheTime: 0 });
+  const [sender, follower, abstainer, delegate, passive] = await client.getAddresses();
+  const source = getContract({ client, abi: tokenAbi, address: await deploy('MiniMeToken', [zeroAddress, zeroAddress, 0n, 'Votes', 0, 'V', true]) });
+  for (const [holder, value] of [[follower, 8n], [abstainer, 32n], [delegate, 36n], [passive, 24n]] as const) {
+    await mined(source.write.generateTokens([holder, value], { account: sender, gas: 250_000n }));
+  }
+  const graph = getContract({ client, address: await deploy('Delegation'), abi: parseAbi(['function delegate(address)']) });
+  await mined(graph.write.delegate([abstainer], { account: follower }));
+  await mined(graph.write.delegate([delegate], { account: abstainer }));
+  const factory = getContract({ client, abi: factoryAbi, address: await deploy('PackedProposalFactory', [source.address, zeroAddress, zeroHash]) });
+  const legacy = createPublicClient({ transport: custom({ request: async ({ method, params }) => {
+    if (method === 'eth_call' && params[0].data.startsWith(toFunctionSelector('getVoteHash(uint8)'))) return zeroHash;
+    return client.transport.request({ method, params });
+  } }) });
+  // 36 of the remaining 60 passes an absolute majority but ties the strict qualified threshold.
+  for (const [quorum, approved] of [[1, true], [0, false]] as const) {
+    const start = await client.getBlockNumber() + 1n;
+    const receipt = await mined(factory.write.createProposal([source.address, graph.address, zeroHash, 3n, start, 4n, quorum], { account: sender }));
+    const address = parseEventLogs({ abi: createdEvent, logs: receipt.logs })[0].args.instance;
+    const track = getContract({ client, address, abi: trackAbi });
+    const blank = concatHex(['0x04', await client.signTypedData({ ...ballot(client.chain.id, address, 4), account: abstainer })]);
+    await mined(track.write.submitBallots([blank], { account: sender }));
+    await mined(track.write.voteDirect([2], { account: delegate }));
+    await mineTo(await track.read.voteBlockEnd() + 1n);
+    await assert.rejects(exportElection(legacy, address), /does not support the blank vote tally format/);
+    const { election, report } = await exportElection(reader, address);
+    assert.equal(report.supply, 100n);
+    assert.equal(report.eligibleWeight, 100n);
+    assert.equal(report.blank, 40n);
+    assert.equal(report.approve, 36n);
+    assert.equal(report.unrepresented, 24n);
+    assert.equal(report.approved, approved);
+    await mined(track.write.pinSnapshot({ account: sender }));
+    assert.equal(report.journalDigest, await track.read.journalDigest([[36n, 0n, 0n, 40n, 24n, 100n]]));
+    await mined(track.write.processBatch([0n, blank], { account: sender }));
+    await mined(track.write.countHolders([election.holders], { account: sender }));
+    await mined(track.write.finalize({ account: sender }));
+    assert.equal(await track.read.results([4]), report.blank);
+    assert.equal(await track.read.result(), approved ? 2 : 1);
+  }
+});
 
 test('complete regular ERC-20 elections discover passive closing holders from the underlying token', async t => {
   const { client, deploy, mined, mineTo } = await startProofChain(t);

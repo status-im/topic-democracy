@@ -45,11 +45,12 @@ function usePreparedFactory({ source, verifier, imageId, enrolled }: FactorySele
   const [candidate, setCandidate] = useState<{ key: string; factory: Address; block: bigint; base?: Address; controller?: Address }>();
   const key = [chainId, source, verifier, imageId, enrolled].join('/').toLowerCase();
   const active = candidate?.key === key ? candidate : undefined;
-  async function prepareFactory(optimistic?: { dispute: DisputePolicy; tabulationDelay: string }) {
+  async function prepareFactory(optimistic?: { dispute: DisputePolicy; tabulationDelay: string; quorum: number }) {
     if (!source) throw Error('Select a voting source first.');
     const settings = { source, verifier, imageId, enrolled };
     if (optimistic) {
-      await checkAssertionWindow(client, source, !enrolled, optimistic.dispute, optimistic.tabulationDelay, await client.getBlockNumber({ cacheTime: 0 }));
+      await checkAssertionWindow(client, source, !enrolled || optimistic.quorum !== 2, optimistic.dispute,
+        optimistic.tabulationDelay, await client.getBlockNumber({ cacheTime: 0 }));
     }
     let created = active;
     if (!created) {
@@ -74,7 +75,8 @@ function OptimisticFactorySetup({ source, verifier, imageId, allowComplete }: { 
   const { account, task, active, prepareFactory, reset } = usePreparedFactory({ source, verifier, imageId, enrolled: !whole });
   async function prepare(data: FormData) {
     if (whole && (!allowComplete || !field(data, 'confirmedConservation'))) throw Error('Confirm that all holder balances sum to supply.');
-    await prepareFactory({ dispute: parseDisputePolicy(data), tabulationDelay: uint(field(data, 'tabulationDelay'), 'tabulation period').toString() });
+    await prepareFactory({ dispute: parseDisputePolicy(data), quorum: Number(uint(field(data, 'quorum'), 'quorum')),
+      tabulationDelay: uint(field(data, 'tabulationDelay'), 'tabulation period').toString() });
   }
   return <fieldset disabled={task.busy} onChange={reset}><legend>Optimistic tally policy</legend>
     <p>After review, an unchallenged tally can determine the outcome. Challenging it requires posting collateral.</p>

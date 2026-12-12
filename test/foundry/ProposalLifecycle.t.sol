@@ -138,22 +138,29 @@ contract ProposalLifecycleTest is GovernanceFixture {
         assertFalse(p.isApproved());
     }
 
-    function testFuzzQuorumsUseTheVotingEndSnapshot(uint64 approvals, uint64 rejects, uint64 abstentions) public {
+    function testFuzzQuorumsUseTheVotingEndSnapshot(uint64 approvals, uint64 rejects, uint64 absent, uint64 blank)
+        public
+    {
         _mint(voter, approvals);
         _mint(delegate, rejects);
-        _mint(defaultVoter, abstentions);
+        _mint(defaultVoter, absent);
+        address abstainer = makeAddr("abstainer");
+        _mint(abstainer, blank);
         Proposal[3] memory proposals;
         for (uint8 i; i < 3; ++i) {
             proposals[i] = _newProposal(IProposal.QuorumType(i), vm.getBlockNumber(), 5);
             _vote(proposals[i], voter, YES);
             _vote(proposals[i], delegate, NO);
+            _vote(proposals[i], abstainer, BLANK);
         }
         _tabulation(proposals[0]);
         _mint(voter, 1000); // The post-snapshot balance must not affect the vote or supply denominator.
-        uint256 supply = uint256(approvals) + rejects + abstentions;
+        uint256 supply = uint256(approvals) + rejects + absent;
         for (uint256 i; i < 3; ++i) {
             proposals[i].tabulateDirect(voter);
             proposals[i].tabulateDirect(delegate);
+            proposals[i].tabulateDirect(abstainer);
+            assertEq(proposals[i].results(uint8(BLANK)), blank);
             assertEq(proposals[i].results(uint8(YES)), approvals);
             assertEq(proposals[i].results(uint8(NO)), rejects);
         }

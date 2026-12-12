@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { keccak256, parseEventLogs } from 'viem';
 import type { Address, Hex } from 'viem';
-import { ballot } from '../../utils/signedVote.ts';
+import { ballot, isChoice, type Choice } from '../../utils/signedVote.ts';
 import { useGovernance } from '../governance.tsx';
-import { track } from './contracts.ts';
+import { track, voteLabels } from './contracts.ts';
 import { uint, useAction } from './common.tsx';
 import { leafFor, makeFile, mergeBallots, readBallotFile, treeFor } from './ballotFiles.ts';
 import type { SignedBallot } from './ballotFiles.ts';
@@ -25,13 +25,13 @@ function RelayStatus({ url, proposal, id }: { url: string; proposal: Address; id
     {task.notice}</div>;
 }
 
-export function BallotExchange({ proposal, voting, tabulating, verified, mode, canCount }: {
-  proposal: Address; voting: boolean; tabulating: boolean; verified: boolean;
+export function BallotExchange({ proposal, blankEnabled, voting, tabulating, verified, mode, canCount }: {
+  proposal: Address; blankEnabled: boolean; voting: boolean; tabulating: boolean; verified: boolean;
   mode?: { enrollmentRequired: boolean; proofEnabled: boolean }; canCount: boolean
 }) {
   const { account, chainId, client, sign, transact, relayerUrl } = useGovernance();
   const [votes, setVotes] = useState<SignedBallot[]>([]);
-  const [choice, setChoice] = useState<1 | 2>(2);
+  const [choice, setChoice] = useState<Choice>(2);
   const [position, setPosition] = useState('');
   const [selected, setSelected] = useState(0);
   const task = useAction();
@@ -39,9 +39,11 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
   const prefix = 'ballots-' + chainId + '-' + proposal;
   const locked = !verified || !account || task.busy;
   const relay = mode ? relayerUrl : undefined;
+  const unsupported = !blankEnabled && votes.some(v => v.choice === 4);
   const selectedId = relay && votes[selected] ? leafFor(chainId, proposal, votes[selected]) : undefined;
   async function signVote(sponsored = false) {
     if (!account || !verified || !voting) throw Error('A verified proposal and an open voting period are required.');
+    if (choice === 4 && !blankEnabled) throw Error('This track does not accept blank votes.');
     const signature = await sign(ballot(chainId, proposal, choice));
     const file = makeFile(chainId, proposal, [{ choice, voter: account, signature }]);
     const { votes: checked } = await readBallotFile(JSON.stringify(file), chainId, proposal);
@@ -61,6 +63,7 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
     let suggested = position;
     for (const file of files) {
       const batch = await readBallotFile(await file.text(), chainId, proposal);
+      if (!blankEnabled && batch.votes.some(v => v.choice === 4)) throw Error('This track does not accept blank votes.');
       const next = mergeBallots(chainId, proposal, [...merged, ...batch.votes]);
       if (next.length !== merged.length) suggested = '';
       if (batch.position !== undefined && treeFor(chainId, proposal, next).root === treeFor(chainId, proposal, batch.votes).root) suggested = batch.position;
@@ -106,7 +109,13 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
   }
   return <details className="ballot-exchange"><summary>Portable signed ballots</summary>
     <fieldset disabled={task.busy}><legend>Sign a ballot</legend>
-      <label>Ballot choice<select value={choice} onChange={e => setChoice(e.target.value === '2' ? 2 : 1)}><option value="2">Approve</option><option value="1">Reject</option></select></label>
+      <label>Ballot choice<select value={choice} onChange={e => {
+        const value = Number(e.target.value);
+        if (isChoice(value)) setChoice(value);
+      }}>
+        {[2, 1, 4].map(value => (value !== 4 || blankEnabled) && <option key={value} value={value}>{voteLabels[value]}</option>)}
+      </select></label>
+      <small>If two different signed choices are proven on this track, your weight counts as a conflict. A direct vote overrides your signed choices.</small>
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => signVote())}>Sign ballot file</button>
       {relay && <><button type="button" disabled={locked || !voting} onClick={() => void task.run(() => signVote(true))}>Sign and send to relayer</button>
         <small>Request gas sponsorship from {new URL(relay).host}.</small></>}
@@ -116,12 +125,13 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
       {tree && <><p>{votes.length} distinct ballots</p><p>{mode ? 'Inbox batch hash' : 'Batch root'} <code>{mode ? keccak256(packBallots(votes)) : tree.root}</code></p>
         <button type="button" onClick={() => download(prefix + '-batch.json', makeFile(chainId, proposal, votes, position))}>Export batch</button>
         <button type="button" onClick={() => { setVotes([]); setPosition(''); setSelected(0); }}>Clear batch</button></>}
-      {relay && <button type="button" disabled={!verified || !voting || !tree} onClick={() => void task.run(() => submitToRelay(relay, chainId, proposal, votes))}>Send ballots to relayer</button>}
-      <button type="button" disabled={locked || !voting || !tree} onClick={() => void task.run(publish)}>{mode ? 'Publish ballots to inbox' : 'Publish ballot root'}</button>
+      {unsupported && <p role="alert">This track does not accept blank votes. Clear this batch before continuing.</p>}
+      {relay && <button type="button" disabled={!verified || !voting || !tree || unsupported} onClick={() => void task.run(() => submitToRelay(relay, chainId, proposal, votes))}>Send ballots to relayer</button>}
+      <button type="button" disabled={locked || !voting || !tree || unsupported} onClick={() => void task.run(publish)}>{mode ? 'Publish ballots to inbox' : 'Publish ballot root'}</button>
     </fieldset>
-    {tree && <fieldset disabled={task.busy}><legend>{mode ? 'Check inbox receipt' : 'Reveal a committed ballot'}</legend>
+    {tree && !unsupported && <fieldset disabled={task.busy}><legend>{mode ? 'Check inbox receipt' : 'Reveal a committed ballot'}</legend>
       <label>{mode ? 'Inbox batch position (optional)' : 'On-chain root position'}<input value={position} onChange={e => setPosition(e.target.value)} inputMode="numeric" placeholder={mode ? 'Search all published batches' : undefined} /></label>
-      <label>{mode ? 'Signed ballot' : 'Ballot to reveal'}<select value={selected} onChange={e => setSelected(Number(e.target.value))}>{votes.map((v, i) => <option key={v.signature + v.voter} value={i}>{v.voter} · {v.choice === 2 ? 'Approve' : 'Reject'}</option>)}</select></label>
+      <label>{mode ? 'Signed ballot' : 'Ballot to reveal'}<select value={selected} onChange={e => setSelected(Number(e.target.value))}>{votes.map((v, i) => <option key={v.signature + v.voter} value={i}>{v.voter} · {voteLabels[v.choice]}</option>)}</select></label>
       {relay && selectedId && <RelayStatus key={relay + selectedId} url={relay} proposal={proposal} id={selectedId} />}
       {mode ? <><button type="button" onClick={() => void task.run(checkReceipt)}>Check ballot inclusion</button>
         {votes.length > 1 && <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => publish([votes[selected]]))}>Publish selected ballot</button>}</> :
@@ -129,6 +139,7 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
     </fieldset>}
     {task.notice}
     {mode && <PackedTally proposal={proposal} voting={voting} verified={verified} canCount={canCount}
-      enrollment={mode.enrollmentRequired} proofEnabled={mode.proofEnabled} />}
+      enrollment={mode.enrollmentRequired} proofEnabled={mode.proofEnabled && blankEnabled} />}
+    {mode?.proofEnabled && !blankEnabled && <p>This track requires its original dashboard to submit a tally receipt.</p>}
   </details>;
 }

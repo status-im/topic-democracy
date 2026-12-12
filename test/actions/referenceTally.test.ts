@@ -32,9 +32,31 @@ test('allocation distinguishes defaults, first voters inside cycles, conflicts a
   const choices = new Map([[b, 1 as Outcome], [c, 2 as Outcome], [f, 3 as Outcome]]);
   const edges = new Map([[a, zeroAddress], [zeroAddress, f], [b, c], [c, b], [d, c], [e, g], [g, e]]);
   assert.deepEqual(allocateWeight(weights, edges, choices, 31n), {
-    approve: 12n, reject: 2n, conflict: 1n, unrepresented: 16n, eligibleWeight: 31n
+    approve: 12n, reject: 2n, conflict: 1n, blank: 0n, unrepresented: 16n, eligibleWeight: 31n
   });
   assert.throws(() => allocateWeight(weights, edges, choices, 32n), /Incomplete/);
   edges.delete(zeroAddress);
   assert.throws(() => allocateWeight(weights, edges, choices, 31n), /Missing closing-block/);
+});
+
+test('a signed blank stops delegation, conflicts with a distinct signature, and yields to the last direct ballot', async () => {
+  const chain = 31337, track = toHex(2345, { size: 20 });
+  const wallet = privateKeyToAccount(toHex(57, { size: 32 }));
+  const voter = key(wallet.address), follower = toHex(1, { size: 20 }), delegate = toHex(2, { size: 20 });
+  const blank = concatHex(['0x04', await wallet.signTypedData(ballot(chain, track, 4))]);
+  const approve = concatHex(['0x02', await wallet.signTypedData(ballot(chain, track, 2))]);
+  const reserved = concatHex(['0x03', await wallet.signTypedData(ballot(chain, track, 4))]);
+  const inbox = [{ batch: concatHex([blank, blank, reserved]) }, { direct: { voter: delegate, choice: 2 } }];
+  const { choices } = await replayInbox(chain, track, inbox);
+  assert.equal(choices.size, 2);
+  const weights = new Map([[voter, 5n], [follower, 2n], [delegate, 3n]]);
+  const edges = new Map([[follower, voter], [voter, delegate]]);
+  assert.deepEqual(allocateWeight(weights, edges, choices, 10n), {
+    approve: 3n, reject: 0n, conflict: 0n, blank: 7n, unrepresented: 0n, eligibleWeight: 10n
+  });
+  const conflict = [...inbox, { batch: approve }];
+  assert.equal((await replayInbox(chain, track, conflict)).choices.get(voter), 3);
+  const direct = [{ direct: { voter, choice: 1 } }, { direct: { voter, choice: 4 } }];
+  assert.equal((await replayInbox(chain, track, [...direct, ...conflict])).choices.get(voter), 4);
+  await assert.rejects(replayInbox(chain, track, [{ direct: { voter, choice: 3 } }]), /Invalid direct choice/);
 });

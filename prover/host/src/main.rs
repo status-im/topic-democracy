@@ -74,7 +74,7 @@ async fn main() -> Result<()> {
         .write(&input)?
         .build()?;
     let (journal, seal) = topic_prover::run_guest(vm, &elf, image, mode)?;
-    ensure!(journal.len() == 15 * 32, "unexpected guest journal");
+    ensure!(journal.len() == 16 * 32, "unexpected guest journal");
     let totals: Vec<_> = journal[10 * 32..]
         .chunks_exact(32)
         .map(|x| alloy_primitives::U256::from_be_slice(x).to_string())

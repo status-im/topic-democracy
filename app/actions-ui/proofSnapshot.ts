@@ -28,13 +28,13 @@ const storageRoot = parseAbi(['function storageRoots(uint256) view returns (byte
 
 // The latest posting block is tabulationBlockEnd + retryBlocks - review - response.
 // Reserve one confirmation after close, any prerequisite transactions, and the post.
-export async function checkAssertionWindow(client: PublicClient, source: Address, whole: boolean,
+export async function checkAssertionWindow(client: PublicClient, source: Address, needsSupply: boolean,
   dispute: DisputePolicy, delay: string, blockNumber: bigint) {
   const spare = packedTallyRetryBlocks - dispute.reviewBlocks - dispute.responseBlocks;
   const tabulation = BigInt(delay) || 1n;
   const approval = dispute.collateral === zeroAddress ? 0n : 1n;
   let required = 2n + approval;
-  if (whole && tabulation + spare < required + 2n) {
+  if (needsSupply && tabulation + spare < required + 2n) {
     const query = { address: source, args: [0n], blockNumber } as const;
     const anchor = await client.readContract({ ...query, abi: anchorAbi, functionName: 'blockHashes' }).catch(unsupportedRead);
     if (anchor !== undefined) {
@@ -51,12 +51,13 @@ export async function checkAssertionWindow(client: PublicClient, source: Address
 // After observing close + 1, a fresh claim needs a header, a balance proof and a tabulation.
 // Packed tracks can finish counting past their nominal tabulation deadline.
 export async function checkClaimWindow(client: PublicClient, source: Address, factory: Address | Awaited<ReturnType<typeof readFactory>>,
-  delay: string, blockNumber: bigint) {
-  // Five blocks cover the longest supported path even if both dispute windows use the full retry period.
-  if (BigInt(delay) >= 5n) return;
+  { tabulationDelay: delay, quorum }: { tabulationDelay: string; quorum: number }, blockNumber: bigint) {
   const ballot = typeof factory === 'string' ? await readFactory(client, factory, blockNumber) : factory;
+  // Check format compatibility even when there is ample time for the supply proof.
+  if (BigInt(delay) >= 5n) return;
   if (ballot.packed && ballot.dispute) {
-    return checkAssertionWindow(client, source, !ballot.packed.enrolled, ballot.dispute, delay, blockNumber);
+    // Even an enrolled assertion needs the closing supply if blanks reduce the quorum base.
+    return checkAssertionWindow(client, source, !ballot.packed.enrolled || quorum !== 2, ballot.dispute, delay, blockNumber);
   }
   if (ballot.packed || BigInt(delay) >= 4n) return;
   const anchor = await client.readContract({ address: source, abi: anchorAbi, functionName: 'blockHashes', args: [0n], blockNumber }).catch(unsupportedRead);

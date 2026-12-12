@@ -23,6 +23,7 @@ abstract contract GovernanceFixture is Test {
     IProposal.Vote internal constant YES = IProposal.Vote.Approve;
     IProposal.Vote internal constant NO = IProposal.Vote.Reject;
     IProposal.Vote internal constant CONFLICT = IProposal.Vote.Conflict;
+    IProposal.Vote internal constant BLANK = IProposal.Vote.Blank;
     IProposal.QuorumType internal constant SIMPLE = IProposal.QuorumType.Simple;
 
     function setUp() public virtual {

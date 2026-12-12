@@ -9,6 +9,7 @@ import type { TopicProps } from './common.tsx';
 import { governance, tokenAbi } from './contracts.ts';
 import { simulateAction } from './actionSimulation.ts';
 import { useERC20Weight } from './useERC20Weight.ts';
+import { readFactory } from './spawnFactory.ts';
 import { checkClaimWindow } from './proofSnapshot.ts';
 
 type Review = { manifest: Manifest; cid: string; topicManifest?: Manifest; topicCid: string; bond: Address; guarded: boolean;
@@ -55,6 +56,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     let topicManifest: Manifest | undefined;
     const topicCid = field(form, 'topicCid');
     const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
+    const currentFactory = await readFactory(client, topic.proposalFactory, blockNumber);
     if (mode === 'advanced') {
       destination = address(field(form, 'destination'), 'destination');
       data = hex(field(form, 'calldata'), 'calldata');
@@ -72,7 +74,8 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
       const policy = readPolicy(form);
       const proposalFactory = address(field(form, 'proposalFactory') || topic.proposalFactory, 'proposal factory');
       const source = await client.readContract({ address: democracy.address, abi: governance, functionName: 'token', blockNumber });
-      await checkClaimWindow(client, source, proposalFactory, policy.tabulationDelay, blockNumber);
+      const selected = currentFactory.address === proposalFactory ? currentFactory : proposalFactory;
+      await checkClaimWindow(client, source, selected, policy, blockNumber);
       const dests: Address[] = [], sigs: Hex[] = [];
       if (field(form, 'destination') || field(form, 'selector')) {
         dests.push(address(field(form, 'destination'), 'permission destination', true));

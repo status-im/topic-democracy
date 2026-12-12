@@ -1,5 +1,5 @@
 import { parseAbi, type Address, type Hex, type PublicClient } from 'viem';
-import { unsupportedRead } from './contracts.ts';
+import { supportsBlank, unsupportedRead } from './contracts.ts';
 import { readDisputePolicy, type DisputePolicy } from './optimistic.ts';
 
 export const factoryAbi = parseAbi(['constructor(address source,address verifier,bytes32 imageId)', 'function base() view returns (address)', 'function controller() view returns (address)']);
@@ -42,6 +42,10 @@ export async function readFactory(client: PublicClient, address: Address, blockN
       client.readContract({ ...model, functionName: 'imageId' }),
       readDisputePolicy(client, base, blockNumber)
     ]);
+    // This dashboard must be able to review and challenge every new optimistic assertion.
+    if (policy && !await supportsBlank(client, await client.getChainId(), base, blockNumber)) {
+      throw Error('This factory uses the older optimistic tally format. Use its original dashboard or select an updated factory.');
+    }
     packed = { source, enrolled, verifier, imageId };
     dispute = policy;
   }

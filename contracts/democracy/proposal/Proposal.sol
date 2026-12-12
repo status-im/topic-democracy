@@ -135,7 +135,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
      * @param _vote vote
      */
     function voteDirect(Vote _vote) public virtual override votingPeriod {
-        require(_vote == Vote.Approve || _vote == Vote.Reject, "Bad _vote parameter");
+        require(_isChoice(uint8(_vote)), "Bad _vote parameter");
         ballots[msg.sender] = RecordedBallot(_vote, true);
         emit Voted(_vote, msg.sender);
     }
@@ -302,7 +302,8 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
             uint256 rejects = results[uint8(Vote.Reject)];
             approved = approvals > rejects;
         } else if (_needsQuorumSupply(approvals)) {
-            uint256 totalTokens = token.totalSupplyAt(voteBlockEnd);
+            // Only counted abstentions lower the threshold. Conflicts and absent holders still count toward supply.
+            uint256 totalTokens = token.totalSupplyAt(voteBlockEnd) - results[uint8(Vote.Blank)];
             if (quorum == QuorumType.Absolute) {
                 approved = approvals > (totalTokens / 2);
             } else if (quorum == QuorumType.Qualified) {
@@ -336,8 +337,12 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         lastTabulationBlock = block.number;
     }
 
+    function _isChoice(uint8 choice) internal pure returns (bool) {
+        return choice == uint8(Vote.Reject) || choice == uint8(Vote.Approve) || choice == uint8(Vote.Blank);
+    }
+
     function voteHash(Vote _vote) internal view returns (bytes32) {
-        require(_vote == Vote.Approve || _vote == Vote.Reject, "Bad _vote parameter");
+        require(_isChoice(uint8(_vote)), "Bad _vote parameter");
         bytes32 domain = keccak256(abi.encode(DOMAIN_TYPEHASH, NAME_HASH, VERSION_HASH, votingChainId(), address(this)));
         bytes32 ballot = keccak256(abi.encode(BALLOT_TYPEHASH, _vote));
         return keccak256(abi.encodePacked("\x19\x01", domain, ballot));

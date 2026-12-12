@@ -1,12 +1,13 @@
 import { formatEther, zeroAddress, type Address } from 'viem';
+import { tallyKeys } from '../../utils/referenceTally.ts';
 import { useGovernance } from '../governance.tsx';
 import { address, field, uint, useAction } from './common.tsx';
 import { tokenAbi } from './contracts.ts';
 import { expiredClaim, isTallyOpen, lastAssertionBlock, optimisticAbi, optimisticStatus, Phase, totalNames, type OptimisticPolicy, type OptimisticState } from './optimistic.ts';
 
-export function OptimisticTally({ track, policy, state, end, verified, settled, recountComplete, wholeElectorate, supply }: {
+export function OptimisticTally({ track, policy, state, end, verified, settled, recountComplete, wholeElectorate, supplyQuorum, supply }: {
   track: Address; policy: OptimisticPolicy; state: OptimisticState; end: bigint; verified: boolean; settled: boolean; recountComplete: boolean;
-  wholeElectorate: boolean; supply?: bigint
+  wholeElectorate: boolean; supplyQuorum: boolean; supply?: bigint
 }) {
   const { account, client, currentBlock, transact } = useGovernance();
   const task = useAction();
@@ -43,8 +44,14 @@ export function OptimisticTally({ track, policy, state, end, verified, settled, 
     const value = native ? bond : 0n;
     if (canAssert) {
       const totals = totalNames.map((label, i) => uint(field(data, 'total' + i), label));
-      if (totals.slice(0, 4).reduce((sum, v) => sum + v, 0n) !== totals[4]) throw Error('The first four totals must sum to eligible weight.');
-      if (wholeElectorate && totals[4] !== supply) throw Error('Eligible weight must equal the verified closing supply for this track.');
+      const eligible = totals.at(-1);
+      if (totals.slice(0, -1).reduce((sum, v) => sum + v, 0n) !== eligible) throw Error('All outcomes, including blank and unrepresented weight, must sum to eligible weight.');
+      if (wholeElectorate && eligible !== supply) throw Error('Eligible weight must equal the verified closing supply for this track.');
+      const blank = totals[tallyKeys.indexOf('blank')];
+      if (supplyQuorum && blank > 0n) {
+        if (supply === undefined) throw Error('Prove the closing supply under Tabulation before posting blank weight.');
+        if (blank > supply) throw Error('Blank weight exceeds the closing supply.');
+      }
       const evidence = field(data, 'evidence');
       if (!evidence || new TextEncoder().encode(evidence).length > 256) throw Error('Provide an evidence location of 1 to 256 bytes.');
       await transact({ ...call, functionName: 'assertTally', args: [totals, evidence, reviewer], value });
@@ -87,6 +94,7 @@ export function OptimisticTally({ track, policy, state, end, verified, settled, 
           <p>Enter closing weights in base units. An uncontested assertion can determine the track result.</p>
           {wholeElectorate && <p>{supply === undefined ? 'Prove the closing supply under Tabulation before posting a tally.' :
             'This electorate has a closing supply of ' + supply + ' base units.'}</p>}
+          {!wholeElectorate && supplyQuorum && supply === undefined && <p>Prove the closing supply under Tabulation before posting blank weight.</p>}
           <div className="form-grid">{totalNames.map((label, i) => <label key={label}>{label} total
             <input name={'total' + i} inputMode="numeric" pattern="[0-9]+" required /></label>)}</div>
           <label>Evidence location<input name="evidence" required maxLength={256} spellCheck={false} placeholder="ipfs://…" /></label>

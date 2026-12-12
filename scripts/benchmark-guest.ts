@@ -17,7 +17,7 @@ const binary = process.env.TOPIC_PROVER ?? 'topic-prover';
 const factoryAbi = parseAbi(['function createProposal(address,address,bytes32,uint256,uint256,uint256,uint8) returns (address)',
   'event InstanceCreated(address instance)']);
 const trackAbi = parseAbi(['function submitBallots(bytes)', 'function pinSnapshot()',
-  'function journalDigest(uint256[5]) view returns (bytes32)']);
+  'function journalDigest(uint256[6]) view returns (bytes32)']);
 const seconds = (start: number) => Number(((performance.now() - start) / 1000).toFixed(3));
 const signer = (i: number) => privateKeyToAccount(toHex(i + 1, { size: 32 }));
 
@@ -32,9 +32,11 @@ for (const n of [1, 32, 512]) test(`execute ${n} unique signed ballots`, async t
   const signers = Array.from({ length: n }, (_, i) => signer(i));
   assert.equal(new Set(signers.map(s => s.address)).size, n);
   // Each signer owns one unit. External holders delegate 11 units directly and 7 through an intermediary.
-  for (const account of signers) await mined(token.write.generateTokens([account.address, 1n], { account: payer }));
-  await mined(token.write.generateTokens([firstHolder, 11n], { account: payer }));
-  await mined(token.write.generateTokens([secondHolder, 7n], { account: payer }));
+  // The next block can require a fresh supply checkpoint beyond the latest-block gas estimate.
+  const mint = { account: payer, gas: 250_000n };
+  for (const account of signers) await mined(token.write.generateTokens([account.address, 1n], mint));
+  await mined(token.write.generateTokens([firstHolder, 11n], mint));
+  await mined(token.write.generateTokens([secondHolder, 7n], mint));
   await mined(graph.write.delegate([signers[0].address], { account: firstHolder }));
   await mined(graph.write.delegate([intermediary], { account: secondHolder }));
   await mined(graph.write.delegate([signer(1).address], { account: intermediary }));
@@ -66,12 +68,12 @@ for (const n of [1, 32, 512]) test(`execute ${n} unique signed ballots`, async t
   await writeFile(input, JSON.stringify(election));
   const exportSeconds = seconds(exporting);
   // Expected weights follow directly from the credited units and the two fixed delegation paths.
-  const expected: [bigint, bigint, bigint, bigint, bigint] = [BigInt(Math.ceil(n / 2)) + 11n,
-    BigInt(Math.floor(n / 2)) + (n > 1 ? 7n : 0n), 0n, n === 1 ? 7n : 0n, BigInt(n) + 18n];
+  const expected = [BigInt(Math.ceil(n / 2)) + 11n,
+    BigInt(Math.floor(n / 2)) + (n > 1 ? 7n : 0n), 0n, 0n, n === 1 ? 7n : 0n, BigInt(n) + 18n] as const;
   assert.equal(report.count, BigInt(n));
   assert.equal(report.voters, n);
   assert.equal(report.eligibleHolders, n + 2);
-  assert.deepEqual([report.approve, report.reject, report.conflict, report.unrepresented, report.eligibleWeight], expected);
+  assert.deepEqual([report.approve, report.reject, report.conflict, report.blank, report.unrepresented, report.eligibleWeight], expected);
 
   const running = performance.now();
   const { stderr } = await run(binary, ['execute', rpcUrl, input, output], { maxBuffer: 16 * 1024 * 1024 });

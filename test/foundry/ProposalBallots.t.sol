@@ -40,6 +40,55 @@ contract ProposalBallotsTest is GovernanceFixture {
         p.tabulateSigned(choice, index, new bytes32[](0), sig);
     }
 
+    function testNullAndConflictAreStillNotBallotChoices() public {
+        Proposal p = _openProposal();
+        vm.expectRevert("Bad _vote parameter");
+        p.voteDirect(IProposal.Vote.Null);
+        vm.expectRevert("Bad _vote parameter");
+        p.voteDirect(CONFLICT);
+        vm.expectRevert("Bad _vote parameter");
+        p.getVoteHash(IProposal.Vote.Null);
+        vm.expectRevert("Bad _vote parameter");
+        p.getVoteHash(CONFLICT);
+    }
+
+    function testSignedBlankReclaimsOwnWeightAndStopsIncomingDelegation() public {
+        address signer = vm.addr(1);
+        _mint(signer, 7);
+        _mint(voter, 3);
+        _mint(delegate, 5);
+        _delegate(voter, signer);
+        _delegate(signer, delegate);
+        Proposal p = _newProposal(IProposal.QuorumType.Absolute, vm.getBlockNumber(), 5);
+        _vote(p, delegate, YES);
+        bytes memory blank = _commit(p, 1, BLANK);
+        bytes memory reject = _commit(p, 1, NO);
+        _tabulation(p);
+        p.tabulateDirect(delegate);
+        p.tabulateDelegated(signer, false);
+        p.precomputeDelegation(voter, true);
+        p.tabulateDelegated(voter, true);
+        assertEq(p.results(uint8(YES)), 15);
+
+        _reveal(p, BLANK, 0, blank);
+        assertEq(p.tabulated(signer), signer);
+        assertEq(p.results(uint8(BLANK)), 7);
+        vm.expectRevert("Source already voted");
+        p.tabulateDelegated(signer, true);
+        assertEq(p.cachedDelegateOf(voter), signer);
+        p.tabulateDelegated(voter, true);
+        assertEq(p.results(uint8(BLANK)), 10);
+        assertEq(p.results(uint8(YES)), 5);
+        assertEq(uint8(p.calculateResult()), uint8(YES));
+
+        // A different signature turns all ten units into conflict and restores the original denominator.
+        _reveal(p, NO, 1, reject);
+        assertEq(p.results(uint8(BLANK)), 0);
+        assertEq(p.results(uint8(CONFLICT)), 10);
+        _finalize(p);
+        assertFalse(p.isApproved());
+    }
+
     function testMissingBatchIsDistinctFromInvalidProof() public {
         Proposal p = _openProposal();
         bytes memory sig = _signature(1, p.getVoteHash(YES));

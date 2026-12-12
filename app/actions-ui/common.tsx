@@ -89,7 +89,7 @@ export function PeriodFields({ topic, nativeETH = false, proofWeight = false, se
   return <div className="form-grid">
     <label>Stake in base units<input key={String(zeroStake)} name="stake" defaultValue={zeroStake ? '0' : String(topic.stake)} inputMode="numeric" readOnly={zeroStake} required /></label>
     <label>Quorum<select key={String(nativeETH)} name="quorum" defaultValue={nativeETH ? 2 : topic.quorum}>
-      {!nativeETH && <><option value="0">Qualified · over 60% of supply</option><option value="1">Absolute · over 50% of supply</option></>}
+      {!nativeETH && <><option value="0">Qualified · over 60% of supply excluding blanks</option><option value="1">Absolute · over 50% of supply excluding blanks</option></>}
       <option value="2">Simple majority</option>
     </select></label>
     <label>Start delay (blocks)<input name="startDelay" defaultValue={String(topic.startDelay)} required inputMode="numeric" /></label>

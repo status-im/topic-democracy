@@ -1,6 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { createPublicClient, encodeAbiParameters, getAddress, http, keccak256, parseAbi, parseAbiItem, parseAbiParameters, sha256, zeroAddress } from 'viem';
 import type { Address, PublicClient } from 'viem';
+import { supportsBlank } from '../app/actions-ui/contracts.ts';
 import { allocateWeight, key, replayInbox, tallyKeys, type Election, type InboxEntry } from '../utils/referenceTally.ts';
 
 const rules = parseAbi([
@@ -100,6 +101,7 @@ export async function exportElection(client: PublicClient, track: Address, sugge
     client.readContract({ ...query, functionName: 'batchCount' })
   ]);
   if ((!enrolled || pinned !== zeroAddress) && pinned !== token) throw Error('Track is not configured for this weight source');
+  if (!await supportsBlank(client, chainId, track, close)) throw Error('This track does not support the blank vote tally format.');
   const inbox: InboxEntry[] = [], enrolledHolders = new Set<Address>();
   let nextBatch = 0n;
   for await (const log of logRanges(start, close, async (fromBlock, toBlock) => {
@@ -136,11 +138,16 @@ export async function exportElection(client: PublicClient, track: Address, sugge
   const supply = !enrolled || quorum !== 2 ? await client.readContract({ ...snapshot, address: token, functionName: 'totalSupplyAt', args: [close] }) : undefined;
   const eligible = enrolled ? [...balances.values()].reduce((sum, v) => sum + v, 0n) : supply!;
   const totals = allocateWeight(balances, edges, replay.choices, eligible);
-  const approved = quorum === 2 ? totals.approve > totals.reject : totals.approve > (quorum === 0 ? (3n * supply!) / 5n : supply! / 2n);
+  let approved = totals.approve > totals.reject;
+  if (quorum !== 2) {
+    if (supply === undefined || totals.blank > supply) throw Error('Invalid closing supply for blank votes');
+    const denominator = supply - totals.blank;
+    approved = totals.approve > (quorum === 0 ? (3n * denominator) / 5n : denominator / 2n);
+  }
   const journalDigest = sha256(encodeAbiParameters(
-    parseAbiParameters('uint256,address,bytes32,address,address,uint256,bytes32,bytes32,uint256,uint256,uint256[5]'),
+    parseAbiParameters('uint256,address,bytes32,address,address,uint256,bytes32,bytes32,uint256,uint256,uint256[6]'),
     [BigInt(chainId), track, action, token, delegation, close, blockHash, digest, count, BigInt(quorum),
-      tallyKeys.map(k => totals[k]) as [bigint, bigint, bigint, bigint, bigint]]
+      tallyKeys.map(k => totals[k]) as [bigint, bigint, bigint, bigint, bigint, bigint]]
   ));
   if ((await client.getBlock({ blockNumber: close })).hash !== blockHash) throw Error('Closing block reorganized during export. Retry.');
   const election: Election = { chainId, track, action, token, delegation, close: height, quorum, inbox, holders, nodes: [...edges.keys()].sort() };

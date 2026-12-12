@@ -89,6 +89,43 @@ abstract contract DemocracyFixture is GovernanceFixture {
 }
 
 contract DemocracyTest is DemocracyFixture {
+    function testBlankStopsDelegationOnlyOnThisApproval() public {
+        DemocracyCore.Topic memory topic = democracy.topicInfo(0);
+        address holder = makeAddr("holder");
+        _mint(holder, 20);
+        vm.startPrank(holder);
+        topic.approveDelegation.delegate(delegate);
+        topic.vetoDelegation.delegate(defaultVoter);
+        vm.stopPrank();
+
+        (Proposal approval, Proposal veto) = _propose(0, delegate, "");
+        (Proposal other,) = _propose(0, defaultVoter, "");
+        vm.roll(approval.blockStart());
+        _vote(approval, delegate, YES);
+        _vote(approval, holder, NO);
+        _vote(approval, holder, BLANK);
+        _vote(other, delegate, YES);
+        vm.roll(veto.blockStart());
+        _vote(veto, defaultVoter, NO);
+
+        _tabulation(veto);
+        vm.expectRevert("Source already voted");
+        approval.tabulateDelegated(holder, false);
+        approval.tabulateDirect(holder);
+        assertEq(approval.tabulated(holder), holder);
+        assertEq(approval.results(uint8(BLANK)), 20);
+        assertEq(approval.results(uint8(YES)), 0);
+        assertEq(approval.results(uint8(NO)), 0);
+        veto.tabulateDelegated(holder, false);
+        other.tabulateDelegated(holder, false);
+        assertEq(veto.tabulated(holder), defaultVoter);
+        assertEq(veto.results(uint8(NO)), 20);
+        assertEq(other.tabulated(holder), delegate);
+        assertEq(other.results(uint8(YES)), 20);
+        assertEq(topic.approveDelegation.delegatedTo(holder), delegate);
+        assertEq(topic.vetoDelegation.delegatedTo(holder), defaultVoter);
+    }
+
     function testDemocracyControlsBothDelegationsForRootAndChildTopics() public {
         bytes32 child = keccak256("child");
         vm.prank(address(democracy));

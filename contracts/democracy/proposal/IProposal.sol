@@ -20,13 +20,14 @@ interface IProposal {
         Null,
         Reject,
         Approve,
-        Conflict // Both signed choices were proven; this weight counts for neither side.
+        Conflict, // Different signed choices were proven. This weight remains in the quorum base.
+        Blank // Explicit abstention. Stops delegation and removes this weight from supply-based quorums.
     }
 
     enum QuorumType {
-        Qualified, //60% of all influence
-        Absolute, //50% of all influence
-        Simple //simple present majority
+        Qualified, // More than 60% of non-blank supply
+        Absolute, // More than 50% of non-blank supply
+        Simple // More approvals than rejections
     }
 
     function voteSigned(bytes32 _signatures) external;

@@ -29,15 +29,38 @@ export class RelayStore {
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = FULL;
         PRAGMA foreign_keys = ON;
+      `);
+      this.write(() => this.initializeSchema());
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+
+  private initializeSchema() {
+    // SQLite cannot widen a CHECK in place. Copy the unversioned queue before
+    // installing the admission triggers so outstanding counts stay unchanged.
+    const version = this.db.prepare('PRAGMA user_version').get()!.user_version;
+    const migrate = version === 0 && this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='ballots' AND type='table'").get();
+    if (migrate) this.db.exec('ALTER TABLE ballots RENAME TO previous_ballots');
+    this.db.exec(`
         CREATE TABLE IF NOT EXISTS binding (
           singleton INTEGER PRIMARY KEY CHECK(singleton = 1), chain_id INTEGER NOT NULL, signer TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS ballots (
           id TEXT NOT NULL UNIQUE, chain_id INTEGER NOT NULL, track TEXT NOT NULL,
-          voter TEXT NOT NULL, choice INTEGER NOT NULL CHECK(choice IN (1, 2)), signature TEXT NOT NULL,
+          voter TEXT NOT NULL, choice INTEGER NOT NULL CHECK(choice IN (1, 2, 4)), signature TEXT NOT NULL,
           state TEXT NOT NULL CHECK(state IN ('queued','submitted','confirmed','expired','failed')),
           tx_hash TEXT, ordinal INTEGER, batch TEXT, error TEXT
         );
+    `);
+    if (migrate) this.db.exec(`
+      INSERT INTO ballots (rowid, id, chain_id, track, voter, choice, signature, state, tx_hash, ordinal, batch, error)
+        SELECT rowid, id, chain_id, track, voter, choice, signature, state, tx_hash, ordinal, batch, error FROM previous_ballots;
+      DROP TABLE previous_ballots;
+    `);
+    if (version === 0) this.db.exec('PRAGMA user_version = 1');
+    this.db.exec(`
         CREATE INDEX IF NOT EXISTS track_queue ON ballots (chain_id, track, state);
         CREATE INDEX IF NOT EXISTS batch_records ON ballots (tx_hash, ordinal) WHERE tx_hash IS NOT NULL;
         CREATE TABLE IF NOT EXISTS track_usage (
@@ -90,11 +113,7 @@ export class RelayStore {
         WHEN old.state = 'expired' AND new.state = 'queued' BEGIN
           UPDATE track_usage SET outstanding=outstanding+1 WHERE chain_id=new.chain_id AND track=new.track;
         END;
-      `);
-    } catch (error) {
-      this.db.close();
-      throw error;
-    }
+    `);
   }
 
   close() { this.db.close(); }
@@ -162,7 +181,7 @@ export class RelayStore {
       WHERE chain_id = ? AND track = ? AND state = 'queued' ORDER BY rowid LIMIT ?`)
       .all(chainId, getAddress(track), limit).map(row => ({
         id: row.id as Hex,
-        vote: { voter: row.voter as Address, choice: row.choice as 1 | 2, signature: row.signature as Hex }
+        vote: { voter: row.voter as Address, choice: row.choice as SignedBallot['choice'], signature: row.signature as Hex }
       }));
   }
 

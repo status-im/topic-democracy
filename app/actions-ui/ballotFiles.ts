@@ -1,8 +1,8 @@
 import { getAddress, isAddress, recoverTypedDataAddress } from 'viem';
 import type { Address, Hex } from 'viem';
-import { ballot, ballotTree, voteLeaf } from '../../utils/signedVote.ts';
+import { ballot, ballotTree, isChoice, voteLeaf, type Choice } from '../../utils/signedVote.ts';
 
-export type SignedBallot = { voter: Address; choice: 1 | 2; signature: Hex };
+export type SignedBallot = { voter: Address; choice: Choice; signature: Hex };
 type Batch = { version: 1; format: 'topic-democracy-ballots'; chainId: number; proposal: Address; ballots: SignedBallot[]; position?: string };
 export const batchLimit = 512;
 export function makeFile(chainId: number, proposal: Address, ballots: SignedBallot[], position?: string): Batch {
@@ -30,7 +30,7 @@ export async function readBallotFile(text: string, chainId: number, proposal: Ad
   if (!('ballots' in batch) || !Array.isArray(batch.ballots) || !batch.ballots.length || batch.ballots.length > batchLimit) throw Error('Invalid ballot count.');
   const votes: SignedBallot[] = [];
   for (const input of batch.ballots) {
-    if (!input || !isAddress(input.voter) || (input.choice !== 1 && input.choice !== 2) ||
+    if (!input || !isAddress(input.voter) || !isChoice(input.choice) ||
         typeof input.signature !== 'string' || !/^0x[\da-f]{130}$/i.test(input.signature)) throw Error('Malformed ballot.');
     const vote: SignedBallot = { voter: getAddress(input.voter), choice: input.choice, signature: input.signature.toLowerCase() as Hex };
     const s = BigInt('0x' + vote.signature.slice(66, 130));

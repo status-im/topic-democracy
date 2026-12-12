@@ -6,7 +6,7 @@ Under **Spawn sub-democracy → Voting asset**, choose a regular ERC-20 or nativ
 
 Under **Ballot processing**, choose the complete token electorate for a reviewed balance-conserving token, or the enrolled electorate for assets such as ETH. Voters sign EIP-712 ballots off-chain. Anyone can publish them, check inclusion, and reconstruct the outcome. Each track accepts an independent validity proof when configured with a verifier, or a permissionless on-chain recount. Both approval and veto must finish before a proposal can execute. [Gasless voting and proving instructions](doc/gasless-delegated-tally.md#running-a-packed-election)
 
-Receipt-enabled networks can also select **Packed ballots · optimistic bonded tally**. Anyone can post the five totals with collateral. A funded observer can challenge them during review and a validity proof or complete recount decides the dispute. Run `npm run tally:check -- RPC TRACK` to compare an assertion with the public ballots and closing weights. [Optimistic election setup and deadlines](doc/optimistic-ballot-submission.md#run-an-optimistic-election)
+Receipt-enabled networks can also select **Packed ballots · optimistic bonded tally**. Anyone can post the six totals with collateral. A funded observer can challenge them during review and a validity proof or complete recount decides the dispute. Run `npm run tally:check -- RPC TRACK` to compare an assertion with the public ballots and closing weights. [Optimistic election setup and deadlines](doc/optimistic-ballot-submission.md#run-an-optimistic-election)
 
 ### Run the dashboard locally
 
@@ -88,17 +88,23 @@ Sub democracies can implement their own rules and become governed by the same tr
 
 ### Methodology
 
+#### Blank votes
+
+Choose **Vote blank** to abstain on the selected approval or veto track. You can also select **Blank** under **Portable signed ballots**. If you do nothing, a delegate can still represent you. A recorded blank stops the chain at your address, so your weight and any weight you represent count as blank. Your delegations and ballots on other tracks stay unchanged.
+
+Blank weight counts once, on neither side. Simple majority compares approvals with rejections. Absolute and qualified majorities use the reported closing supply minus counted blank weight. For example, with 100 units of supply and 40 blank, 31 approvals pass an absolute majority and 37 pass a qualified majority. Conflicts and unrepresented weight do not lower either threshold. Ties and all-blank votes fail.
+
 #### Gasless voting
 
-Sign the EIP-712 message `Ballot(uint8 choice)` with choice 1 for Reject or 2 for Approve. The domain has name `Topic Democracy`, version `1`, the voting chain ID, and the proposal instance as `verifyingContract`. Pass the result of `ballot(chainId, proposal, choice)` to viem's `signTypedData`. [Ballot helpers](utils/signedVote.ts)
+Sign the EIP-712 message `Ballot(uint8 choice)` with choice 1 for Reject, 2 for Approve or 4 for Blank. Values 0 (no ballot) and 3 (Conflict) are reserved. The domain has name `Topic Democracy`, version `1`, the voting chain ID, and the proposal instance as `verifyingContract`. Pass the result of `ballot(chainId, proposal, choice)` to viem's `signTypedData`. [Ballot helpers](utils/signedVote.ts)
 
-**Packed inbox.** Sign once and send the ballot file to any relayer. Anyone can publish one or more records before the deadline. The dashboard can look up the signed record in a confirmed batch. A later direct vote supersedes signed choices for that voter. Otherwise two opposing valid choices count as Conflict, including delegated weight. Publication and proving cost gas or compute for the relayer. [Complete tally workflow](doc/gasless-delegated-tally.md#running-a-packed-election)
+**Packed inbox.** Sign once and send the ballot file to any relayer. Anyone can publish one or more records before the deadline. The dashboard can look up the signed record in a confirmed batch. The last direct vote overrides all signed choices. Otherwise two different valid signed choices, including Blank and Approve, count as Conflict for the voter and anyone they represent. Publication and proving cost gas or compute for the relayer. [Complete tally workflow](doc/gasless-delegated-tally.md#running-a-packed-election)
 
 **Legacy claims.** The default proposal factory accepts a sorted-pair Merkle root. Each Merkle leaf is `keccak256(0x00 || voteDigest || voter || signature)`, with the 32-byte digest from `getVoteHash(choice)`, the 20-byte voter address, and a canonical 65-byte signature. `getVotePrefixedHash(choice)` returns the same EIP-712 digest. Use `voteLeaf` for each ballot and `ballotTree` to produce the root and inclusion proofs. Keep the `0x` prefix and all leading zeros. The helpers reject inputs of the wrong width before hashing. Each internal node hashes its two children in ascending byte order.
 
-A direct vote takes precedence. If both signed choices from one voter are proven by `signedRevealBlockEnd`, their own and delegated weight goes into the neutral `Conflict` tally.
+A direct vote takes precedence. If different signed choices from one voter are proven by `signedRevealBlockEnd`, their own and delegated weight goes into the neutral `Conflict` tally.
 
-Counting starts in the block after voting ends. The topic's tabulation delay sets the length of the counting period, with a minimum of one block. If a voter or relayer submitted a signed ballot root, anyone can reveal ballots through `signedRevealBlockEnd`. The proposal then allows one more period of the same length to count direct votes and update delegated balances. For signed proposals, the simplest way to count delegated balances is to wait until the first block after `signedRevealBlockEnd`. If you count them earlier, compare `tabulated(holder)` with `delegateOf(holder)` after the final reveal for each holder who has not voted. Call `tabulateDelegated` again for each changed delegate before the deadline. Finalization uses the recorded weights and does not repeat those lookups.
+Count direct blanks with `tabulateDirect` and reveal signed blanks with `tabulateSigned`. Counting starts in the block after voting ends. The topic's tabulation delay sets the length of the counting period, with a minimum of one block. If a voter or relayer submitted a signed ballot root, anyone can reveal ballots through `signedRevealBlockEnd`. The proposal then allows one more period of the same length to count direct votes and update delegated balances. For signed proposals, the simplest way to count delegated balances is to wait until the first block after `signedRevealBlockEnd`. If you count them earlier, compare `tabulated(holder)` with `delegateOf(holder)` after the final reveal for each holder who has not voted. Call `tabulateDelegated` again for each changed delegate before the deadline. Finalization uses the recorded weights and does not repeat those lookups.
 
 Without a signed root, counting ends after the first period. In both cases, `tabulationBlockEnd` is the last block in which votes can be counted. The deadline is fixed when voting closes. Anyone can finalize in the next block. A proposal with no counted votes is rejected, so an unused veto can expire. Both factories apply the topic’s quorum rules independently to approval and veto.
 

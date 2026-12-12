@@ -8,6 +8,7 @@ import type { Address, Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { packedAbi, packBallots } from '../app/actions-ui/packedInbox.ts';
 import { batchLimit } from '../app/actions-ui/ballotFiles.ts';
+import { supportsBlank } from '../app/actions-ui/contracts.ts';
 import type { RelayStore } from './store.ts';
 
 export interface PublisherSettings {
@@ -95,7 +96,7 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
     return 'uncertain';
   }
 
-  async function checkWindow(track: Address, head: bigint) {
+  async function checkWindow(track: Address, head: bigint, hasBlank: boolean) {
     const query = { address: track, abi: packedAbi, blockNumber: head };
     let start, end, recordSize;
     try {
@@ -113,15 +114,19 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
     if (recordSize !== 66n) throw new RelayTrackError('not_packed', 'Unsupported packed record size.');
     if (head + 1n < start) throw new RelayTrackError('not_open', 'Voting is not open for the next block.');
     if (head >= end) throw new RelayTrackError('closed', 'The voting deadline has passed.');
+    // Earlier tracks accept any 66-byte record but ignore blank votes during replay.
+    if (hasBlank && !await supportsBlank(client, chainId, track, head)) {
+      throw new RelayTrackError('not_packed', 'This track does not support blank votes.');
+    }
   }
 
-  async function checkTrack(track: Address) {
+  async function checkTrack(track: Address, hasBlank = false) {
     if (!tracks.includes(getAddress(track))) throw new RelayTrackError('not_allowed', 'Track is not sponsored by this relayer.');
     await checkChain();
     const head = await client.getBlockNumber();
     const code = await client.getCode({ address: track, blockNumber: head });
     if (!code || code === '0x') throw new RelayTrackError('not_packed', 'Track has no deployed code.');
-    await checkWindow(track, head);
+    await checkWindow(track, head, hasBlank);
     store.noteTrackHeight(chainId, track, head);
   }
 
@@ -302,7 +307,7 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
       if (!rows.length) continue;
       try {
         if (await trackState(track, block) !== 'present') continue;
-        await checkWindow(track, block.number);
+        await checkWindow(track, block.number, rows.some(row => row.vote.choice === 4));
         const base = block.baseFeePerGas;
         if (base == null) throw Error('The sponsor requires an EIP-1559 chain.');
         if (base > maxFeePerGas) continue;

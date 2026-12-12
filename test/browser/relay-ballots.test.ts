@@ -79,6 +79,7 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
     await expect(panel.getByText(address, { exact: true })).toBeVisible(wait);
   }
   const nonce = await client.getTransactionCount({ address: voter });
+  await page.getByLabel('Ballot choice').selectOption({ label: 'Blank' });
   const download = page.waitForEvent('download');
   await press(page, 'Sign and send to relayer');
   await status(page, /Relayer accepted 1 signed ballot/);
@@ -86,6 +87,7 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   const path = await (await download).path();
   const { votes: [signed] } = await readBallotFile(await readFile(path!, 'utf8'), chainId, proposal);
   assert.equal(signed.voter, getAddress(voter));
+  assert.equal(signed.choice, 4);
   const id = leafFor(chainId, proposal, signed);
   assert.equal(store.status(id)?.state, 'queued');
   await press(page, 'Refresh relay status');
@@ -99,6 +101,7 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   const batch = makeFile(chainId, proposal, [signed, second]);
   await guest.getByLabel('Import ballot files').setInputFiles({ name: 'batch.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(batch)) });
   await status(guest, /2 verified ballots/);
+  await expect(guest.getByRole('option', { name: /· Blank$/ })).toHaveCount(1);
   await expect(guest.getByRole('button', { name: 'Publish ballots to inbox' })).toBeDisabled(wait);
   await press(guest, 'Send ballots to relayer');
   await status(guest, /Relayer accepted 2 signed ballots/);
@@ -122,6 +125,7 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   assert.equal(await client.readContract({ ...vetoQuery, functionName: 'blockStart' }), end);
   await page.getByLabel('Ballot track').selectOption('veto');
   await page.getByText('Portable signed ballots', { exact: true }).click();
+  await expect(page.getByLabel('Ballot choice')).toHaveValue('2');
   const signVeto = page.getByRole('button', { name: 'Sign and send to relayer', exact: true });
   const sendVeto = page.getByRole('button', { name: 'Send ballots to relayer', exact: true });
   await expect(signVeto).toBeDisabled(wait);

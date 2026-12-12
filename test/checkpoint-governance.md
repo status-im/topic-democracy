@@ -14,7 +14,7 @@ Case numbers follow the `it` declarations in `test/proposal.js` and `test/democr
 | 34, 41, 55, 63, 71, 78 | Former cleanup checks now exercise authorized finalized withdrawals and persistent results | `testFinalizedControllerCanWithdrawWithoutChangingHistory`, `testFundedProposalExecutesOnceAndItsFinalizedHistoryRemainsReadable` |
 | 46 | Signed choice, signer identity, chain, proposal address and sorted Merkle proof | `testMerkleProofBindsSignerChoiceChainAndProposal` |
 | 47 | Conflicts in either reveal order, direct-vote priority, reassignment of previously claimed indirect weight | `testConflictAfterApprove`, `testConflictAfterReject`, `testDirectVoteTakesPrecedenceOverSignaturesAndDelegates` |
-| 48–54, 56–62, 64–70 | Both signed choices through voting, reveal and finalization for qualified rejection, simple tie and simple approval | `testQualifiedSignedTieRejects`, `testSimpleSignedTieRejects`, `testSimpleSignedMajorityApproves` |
+| 48–54, 56–62, 64–70 | Signed approvals and rejections through voting, reveal and finalization for qualified rejection, simple tie and simple approval | `testQualifiedSignedTieRejects`, `testSimpleSignedTieRejects`, `testSimpleSignedMajorityApproves` |
 | 72–77 | Precomputation preserves the recipient and weight and reduces gas for both lookup and subsequent tabulation, excluding the cost of precomputation | `testPrecomputeShortensLookupWithoutChangingTheDelegate` |
 
 | Democracy case | Behavior | Forge test |
@@ -22,6 +22,8 @@ Case numbers follow the `it` declarations in `test/proposal.js` and `test/democr
 | 1 | Approval and veto periods exactly match the configured windows | `testApprovalAndVetoUseTheConfiguredDurations` |
 | 2 | Create a topic, apply and revoke scoped and wildcard permissions, execute a child action after an empty veto | `testScopedAndWildcardPermissionsControlChildActions` |
 | 3 | An approved veto blocks the action and transfers the deposit to the treasury | `testVetoBlocksActionAndForfeitsStakeToTreasury` |
+
+A blank on approval leaves veto and other proposals unchanged (`testBlankStopsDelegationOnlyOnThisApproval`). A late signed blank reclaims the holder’s weight and stops incoming delegation after the claim refresh (`testSignedBlankReclaimsOwnWeightAndStopsIncomingDelegation`). A conflicting signature restores the full denominator.
 
 Additional checks cover the strict qualified-majority threshold and fuzz all three quorums against voting-end snapshot balances and supply. Funded execution tests cover replay prevention, stake refunds, ETH recovery after execution, and the ability to execute after a recipient declines a withdrawal.
 

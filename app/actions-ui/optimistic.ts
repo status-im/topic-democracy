@@ -11,7 +11,7 @@ export const optimisticAbi = parseAbi([
   'function asserter() view returns (address)', 'function challenger() view returns (address)',
   'function assertionReviewer() view returns (address)', 'function challengeReviewer() view returns (address)',
   'function reviewEnd() view returns (uint256)', 'function responseEnd() view returns (uint256)',
-  'function credits(address) view returns (uint256)', 'function assertTally(uint256[5],string,address) payable',
+  'function credits(address) view returns (uint256)', 'function assertTally(uint256[6],string,address) payable',
   'function challengeTally(bytes32,address) payable', 'function resolveRecount()', 'function expireAssertion()',
   'function withdrawBond(address)'
 ]);
@@ -20,7 +20,7 @@ export const Phase = { Open: 0, Asserted: 1, Challenged: 2, EvidenceRequired: 3,
 export const packedTallyRetryBlocks = 7200n;
 export const phaseNames = ['Awaiting tally', 'Assertion under review', 'Assertion challenged', 'Proof or recount required',
   'Accepted after review', 'Validity proof accepted', 'On-chain recount accepted'];
-const tallyLabels = { approve: 'Approve', reject: 'Reject', conflict: 'Conflict', unrepresented: 'Unrepresented', eligibleWeight: 'Eligible weight' };
+const tallyLabels = { approve: 'Approve', reject: 'Reject', conflict: 'Conflict', blank: 'Blank', unrepresented: 'Unrepresented', eligibleWeight: 'Eligible weight' };
 export const totalNames = tallyKeys.map(key => tallyLabels[key]);
 export type DisputePolicy = NonNullable<Awaited<ReturnType<typeof readDisputePolicy>>>;
 export type OptimisticPolicy = NonNullable<Awaited<ReturnType<typeof readOptimisticPolicy>>>;
