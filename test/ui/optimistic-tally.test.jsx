@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { zeroAddress, zeroHash } from 'viem';
 import { OptimisticTally } from '../../app/actions-ui/OptimisticTally.tsx';
@@ -39,7 +39,7 @@ it('allows a funded or native challenge in the last review block, when another a
   expect(post().disabled).toBe(false);
 });
 
-it('requires a closing supply covering blank weight for an enrolled supply quorum', async () => {
+it('requires a closing snapshot but accepts rounded enrolled blanks exceeding supply', async () => {
   const transact = vi.fn();
   useGovernance.mockReturnValue({ currentBlock: 20n, account, transact });
   const props = { track, policy, end: 10n, verified: true, supplyQuorum: true, wholeElectorate: false, state: { ...state, allowance: 100n } };
@@ -51,11 +51,9 @@ it('requires a closing supply covering blank weight for an enrolled supply quoru
   const post = () => fireEvent.click(screen.getByRole('button', { name: 'Post bonded tally' }));
   post();
   expect((await screen.findByRole('alert')).textContent).toMatch(/Prove the closing supply/);
-  rerender(<OptimisticTally {...props} supply={6n} />);
-  post();
-  await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/exceeds the closing supply/));
   expect(transact).not.toHaveBeenCalled();
-  rerender(<OptimisticTally {...props} supply={7n} />);
+  rerender(<OptimisticTally {...props} supply={6n} />);
+  expect(screen.getByText(/reaches or exceeds the closing supply of 6/)).toBeTruthy();
   post();
   await screen.findByRole('status');
   expect(transact).toHaveBeenCalledWith(expect.objectContaining({ functionName: 'assertTally', args: [[0n, 0n, 0n, 7n, 0n, 7n], 'ipfs://blank', account] }));

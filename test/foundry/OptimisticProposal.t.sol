@@ -112,15 +112,50 @@ abstract contract OptimisticFixture is DemocracyFixture {
 }
 
 contract OptimisticProposalTest is OptimisticFixture {
-    function testEnrolledBlankCannotExceedTheSupplyUsedForQuorum() public {
+    function testExcessEnrolledBlanksRejectAcrossAssertionProofAndRecount() public {
+        OptimisticProposal p = _track(_factory(address(0), true), delegation, IProposal.QuorumType.Qualified);
+        p.enroll(_one(voter));
+        _vote(p, voter, BLANK);
+        _close(p);
+        vm.mockCall(address(token), abi.encodeCall(token.totalSupplyAt, (p.voteBlockEnd())), abi.encode(uint256(99)));
+        uint256[6] memory truth = [uint256(0), 0, 0, 100, 0, 100];
+        uint256 closed = vm.snapshotState();
+        p.countHolders(_one(voter));
+        _finalize(p);
+        _assertTotals(p, truth);
+        assertFalse(p.isApproved());
+
+        assertTrue(vm.revertToStateAndDelete(closed));
+        _claim(p, truth);
+        uint256 asserted = vm.snapshotState();
+        _finalize(p);
+        _assertPhase(p, OptimisticProposal.Phase.Accepted);
+        assertFalse(p.isApproved());
+
+        assertTrue(vm.revertToStateAndDelete(asserted));
+        _challenge(p);
+        _prove(p, truth);
+        _finalize(p);
+        _assertPhase(p, OptimisticProposal.Phase.Proven);
+        _assertTotals(p, truth);
+        assertFalse(p.isApproved());
+    }
+
+    function testEnrolledBlankRequiresTheSupplySnapshotForQuorum() public {
         OptimisticProposal p = _track(_factory(address(0), true), delegation, IProposal.QuorumType.Absolute);
         p.enroll(_one(voter));
         _vote(p, voter, BLANK);
         _close(p);
+        vm.mockCallRevert(
+            address(token),
+            abi.encodeCall(token.totalSupplyAt, (p.voteBlockEnd())),
+            abi.encodeWithSignature("MissingWeight()")
+        );
         vm.prank(claimant);
-        vm.expectRevert(PackedProposal.TallyNotReady.selector);
-        p.assertTally{value: CLAIM}([uint256(0), 0, 0, 101, 0, 101], "ipfs://bad-blank", claimantReviewer);
+        vm.expectRevert(bytes4(keccak256("MissingWeight()")));
+        p.assertTally{value: CLAIM}([uint256(0), 0, 0, 100, 0, 100], "ipfs://blank", claimantReviewer);
         _assertPhase(p, OptimisticProposal.Phase.Open);
+        vm.clearMockedCalls();
         _claim(p, [uint256(0), 0, 0, 100, 0, 100]);
         _finalize(p);
         assertFalse(p.isApproved(), "all blank");

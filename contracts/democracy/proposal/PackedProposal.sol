@@ -253,11 +253,11 @@ contract PackedProposal is Proposal {
         uint256 conflict,
         uint256 blank,
         uint256 missing,
-        uint256 supply
+        uint256 eligibleWeight
     ) external tallyOpen {
         if (address(verifier) == address(0)) revert InvalidProofConfiguration();
         pinSnapshot();
-        uint256[6] memory totals = [approve, reject, conflict, blank, missing, supply];
+        uint256[6] memory totals = [approve, reject, conflict, blank, missing, eligibleWeight];
         _validateTotals(totals);
         bytes32 journal = journalDigest(totals);
         verifier.verify(seal, imageId, journal);
@@ -276,9 +276,10 @@ contract PackedProposal is Proposal {
         if (totals[0] + totals[1] + totals[2] + totals[3] + totals[4] != totals[5]) revert TallyNotReady();
         if (!enrollmentRequired) {
             if (totals[5] != token.totalSupplyAt(voteBlockEnd)) revert TallyNotReady();
-        } else if (quorum != QuorumType.Simple && totals[3] != 0 && totals[3] > token.totalSupplyAt(voteBlockEnd)) {
-            // Enrolled weight and reported supply can differ. An assertion must leave a valid quorum base.
-            revert TallyNotReady();
+        } else if (quorum != QuorumType.Simple && totals[3] != 0) {
+            // Require the snapshot before accepting blank weight. Rounded enrolled balances
+            // can exhaust supply, in which case calculateResult rejects even a proven tally.
+            token.totalSupplyAt(voteBlockEnd);
         }
     }
 

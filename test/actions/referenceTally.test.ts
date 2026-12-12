@@ -2,8 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { concatHex, maxUint256, toHex, zeroAddress, zeroHash } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { allocateWeight, key, replayInbox, type Outcome } from '../../utils/referenceTally.ts';
+import { allocateWeight, key, passesQuorum, replayInbox, type Outcome } from '../../utils/referenceTally.ts';
 import { ballot } from '../../utils/signedVote.ts';
+
+test('rounded balances cannot approve a tie or exhaust a supply-based majority', () => {
+  const tally = { approve: 1n, reject: 0n, blank: 100n };
+  for (const quorum of [0, 1]) {
+    assert.equal(passesQuorum(quorum, tally, 99n), false);
+    assert.equal(passesQuorum(quorum, tally, 100n), false);
+    assert.equal(passesQuorum(quorum, { ...tally, reject: 1n }, 101n), false);
+    assert.equal(passesQuorum(quorum, tally, 101n), true);
+  }
+  assert.equal(passesQuorum(2, tally), true);
+});
 
 test('packed replay commits invalid records, collapses duplicate decisions, and honors the last direct choice', async () => {
   const chain = 31337, track = toHex(1234, { size: 20 });

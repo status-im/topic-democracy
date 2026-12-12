@@ -4,6 +4,32 @@ pragma solidity 0.9.0;
 import {GovernanceFixture, IProposal, Proposal} from "./GovernanceFixture.sol";
 
 contract ProposalLifecycleTest is GovernanceFixture {
+    function testRoundedBalancesCannotApproveATieOrExhaustTheQuorumSupply() public {
+        _mint(voter, 1);
+        _mint(delegate, 1);
+        address abstainer = makeAddr("abstainer");
+        _mint(abstainer, 100);
+        for (uint8 i; i < 2; ++i) {
+            Proposal p = _newProposal(IProposal.QuorumType(i), vm.getBlockNumber(), 5);
+            _vote(p, voter, YES);
+            _vote(p, delegate, NO);
+            _vote(p, abstainer, BLANK);
+            _tabulation(p);
+            p.tabulateDirect(voter);
+            p.tabulateDirect(abstainer);
+            // Individually rounded balances can exceed the token's reported supply.
+            bytes memory query = abi.encodeCall(token.totalSupplyAt, (p.voteBlockEnd()));
+            vm.mockCall(address(token), query, abi.encode(uint256(100)));
+            assertEq(uint8(p.calculateResult()), uint8(NO), "empty denominator");
+            p.tabulateDirect(delegate);
+            vm.mockCall(address(token), query, abi.encode(uint256(101)));
+            assertEq(uint8(p.calculateResult()), uint8(NO), "tie with a positive denominator");
+            vm.mockCall(address(token), query, abi.encode(uint256(99)));
+            _finalize(p);
+            assertFalse(p.isApproved());
+        }
+    }
+
     function testSupplyQuorumsCanRejectWithoutASnapshotOnlyWithZeroApprovalWeight() public {
         _mint(voter, 8);
         _checkMissingSupply(IProposal.QuorumType.Absolute);

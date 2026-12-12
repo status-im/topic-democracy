@@ -303,7 +303,12 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
             approved = approvals > rejects;
         } else if (_needsQuorumSupply(approvals)) {
             // Only counted abstentions lower the threshold. Conflicts and absent holders still count toward supply.
-            uint256 totalTokens = token.totalSupplyAt(voteBlockEnd) - results[uint8(Vote.Blank)];
+            uint256 supply = token.totalSupplyAt(voteBlockEnd);
+            uint256 blank = results[uint8(Vote.Blank)];
+            // Per-holder rounding can make balances sum to more than the reported supply.
+            // Never approve a tie or subtract from an exhausted quorum base.
+            if (blank >= supply || approvals <= results[uint8(Vote.Reject)]) return Vote.Reject;
+            uint256 totalTokens = supply - blank;
             if (quorum == QuorumType.Absolute) {
                 approved = approvals > (totalTokens / 2);
             } else if (quorum == QuorumType.Qualified) {

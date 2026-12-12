@@ -2,7 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { createPublicClient, encodeAbiParameters, getAddress, http, keccak256, parseAbi, parseAbiItem, parseAbiParameters, sha256, zeroAddress } from 'viem';
 import type { Address, PublicClient } from 'viem';
 import { supportsBlank } from '../app/actions-ui/contracts.ts';
-import { allocateWeight, key, replayInbox, tallyKeys, type Election, type InboxEntry } from '../utils/referenceTally.ts';
+import { allocateWeight, key, passesQuorum, replayInbox, tallyKeys, type Election, type InboxEntry } from '../utils/referenceTally.ts';
 
 const rules = parseAbi([
   'function voteBlockEnd() view returns (uint256)', 'function blockStart() view returns (uint256)',
@@ -138,12 +138,7 @@ export async function exportElection(client: PublicClient, track: Address, sugge
   const supply = !enrolled || quorum !== 2 ? await client.readContract({ ...snapshot, address: token, functionName: 'totalSupplyAt', args: [close] }) : undefined;
   const eligible = enrolled ? [...balances.values()].reduce((sum, v) => sum + v, 0n) : supply!;
   const totals = allocateWeight(balances, edges, replay.choices, eligible);
-  let approved = totals.approve > totals.reject;
-  if (quorum !== 2) {
-    if (supply === undefined || totals.blank > supply) throw Error('Invalid closing supply for blank votes');
-    const denominator = supply - totals.blank;
-    approved = totals.approve > (quorum === 0 ? (3n * denominator) / 5n : denominator / 2n);
-  }
+  const approved = passesQuorum(quorum, totals, supply);
   const journalDigest = sha256(encodeAbiParameters(
     parseAbiParameters('uint256,address,bytes32,address,address,uint256,bytes32,bytes32,uint256,uint256,uint256[6]'),
     [BigInt(chainId), track, action, token, delegation, close, blockHash, digest, count, BigInt(quorum),

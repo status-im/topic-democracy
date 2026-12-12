@@ -28,7 +28,7 @@ fn main() {
         })
         .collect();
     let track = Contract::new(election.track, &state);
-    let supply = if track
+    let eligible_weight = if track
         .call_builder(&ICoverage::enrollmentRequiredCall {})
         .call()
     {
@@ -65,7 +65,7 @@ fn main() {
         &election,
         state.header().seal(),
         weights,
-        supply,
+        eligible_weight,
         &edges,
     ));
 }

@@ -48,9 +48,8 @@ export function OptimisticTally({ track, policy, state, end, verified, settled, 
       if (totals.slice(0, -1).reduce((sum, v) => sum + v, 0n) !== eligible) throw Error('All outcomes, including blank and unrepresented weight, must sum to eligible weight.');
       if (wholeElectorate && eligible !== supply) throw Error('Eligible weight must equal the verified closing supply for this track.');
       const blank = totals[tallyKeys.indexOf('blank')];
-      if (supplyQuorum && blank > 0n) {
-        if (supply === undefined) throw Error('Prove the closing supply under Tabulation before posting blank weight.');
-        if (blank > supply) throw Error('Blank weight exceeds the closing supply.');
+      if (supplyQuorum && blank > 0n && supply === undefined) {
+        throw Error('Prove the closing supply under Tabulation before posting blank weight.');
       }
       const evidence = field(data, 'evidence');
       if (!evidence || new TextEncoder().encode(evidence).length > 256) throw Error('Provide an evidence location of 1 to 256 bytes.');
@@ -95,6 +94,7 @@ export function OptimisticTally({ track, policy, state, end, verified, settled, 
           {wholeElectorate && <p>{supply === undefined ? 'Prove the closing supply under Tabulation before posting a tally.' :
             'This electorate has a closing supply of ' + supply + ' base units.'}</p>}
           {!wholeElectorate && supplyQuorum && supply === undefined && <p>Prove the closing supply under Tabulation before posting blank weight.</p>}
+          {!wholeElectorate && supplyQuorum && supply !== undefined && <p>If blank weight reaches or exceeds the closing supply of {String(supply)} base units, this track rejects.</p>}
           <div className="form-grid">{totalNames.map((label, i) => <label key={label}>{label} total
             <input name={'total' + i} inputMode="numeric" pattern="[0-9]+" required /></label>)}</div>
           <label>Evidence location<input name="evidence" required maxLength={256} spellCheck={false} placeholder="ipfs://…" /></label>

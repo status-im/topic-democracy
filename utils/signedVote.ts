@@ -2,9 +2,10 @@ import { concatHex, hashTypedData, isHex, keccak256 } from 'viem';
 import type { Address, Hex } from 'viem';
 
 // Null (0) and Conflict (3) are tally states, never ballot choices.
-export type Choice = 1 | 2 | 4;
+export const Blank = 4;
+export type Choice = 1 | 2 | typeof Blank;
 export function isChoice(value: unknown): value is Choice {
-  return value === 1 || value === 2 || value === 4;
+  return value === 1 || value === 2 || value === Blank;
 }
 
 export function ballot(chainId: number, proposal: Address, choice: Choice) {

@@ -181,7 +181,7 @@ pub fn journal(
     e: &Election,
     close_hash: B256,
     balances: Vec<U256>,
-    supply: U256,
+    eligible_weight: U256,
     edges: &BTreeMap<Address, Address>,
 ) -> Vec<u8> {
     assert_eq!(e.holders.len(), balances.len());
@@ -193,7 +193,7 @@ pub fn journal(
         balances
             .iter()
             .try_fold(U256::ZERO, |n, v| n.checked_add(*v)),
-        Some(supply),
+        Some(eligible_weight),
         "incomplete electorate"
     );
     let (digest, count, choices) = participants(e);
@@ -213,6 +213,6 @@ pub fn journal(
         U256::from(e.quorum),
     )
         .abi_encode();
-    out.extend((approve, reject, conflict, blank, absent, supply).abi_encode());
+    out.extend((approve, reject, conflict, blank, absent, eligible_weight).abi_encode());
     out
 }

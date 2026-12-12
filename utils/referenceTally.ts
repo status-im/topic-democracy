@@ -1,9 +1,18 @@
 import { encodeAbiParameters, hashTypedData, isHex, keccak256, maxUint256, recoverAddress, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex } from 'viem';
-import { ballot, isChoice, type Choice } from './signedVote.ts';
+import { ballot, Blank, isChoice, type Choice } from './signedVote.ts';
 
 /** Packed journal and assertedTotals storage order. */
 export const tallyKeys = ['approve', 'reject', 'conflict', 'blank', 'unrepresented', 'eligibleWeight'] as const;
+
+export function passesQuorum(quorum: number, { approve, reject, blank }: { approve: bigint; reject: bigint; blank: bigint },
+  supply?: bigint) {
+  if (quorum === 2) return approve > reject;
+  if (supply === undefined) throw Error('Missing closing supply for quorum');
+  if (approve <= reject || blank >= supply) return false;
+  const denominator = supply - blank;
+  return approve > (quorum === 0 ? (3n * denominator) / 5n : denominator / 2n);
+}
 
 export type InboxEntry = { batch: Hex } | { direct: { voter: Address; choice: number } };
 export type Election = {
@@ -24,7 +33,7 @@ export async function replayInbox(chainId: number, track: Address, inbox: readon
   const hashes = {
     1: hashTypedData(ballot(chainId, track, 1)),
     2: hashTypedData(ballot(chainId, track, 2)),
-    4: hashTypedData(ballot(chainId, track, 4))
+    [Blank]: hashTypedData(ballot(chainId, track, Blank))
   };
   // A byte-identical record can affect its signer only once. Bound memory independently of distinct record count.
   const seen = new Set<string>();
@@ -85,5 +94,5 @@ export function allocateWeight(weights: ReadonlyMap<Address, bigint>, edges: Rea
     totals[result] += weight;
   }
   if (sum !== expectedWeight) throw Error(`Incomplete electorate: found ${sum} of ${expectedWeight} eligible units.`);
-  return { approve: totals[2], reject: totals[1], conflict: totals[3], blank: totals[4], unrepresented: totals[0], eligibleWeight: sum };
+  return { approve: totals[2], reject: totals[1], conflict: totals[3], blank: totals[Blank], unrepresented: totals[0], eligibleWeight: sum };
 }
