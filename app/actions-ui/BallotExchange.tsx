@@ -8,7 +8,7 @@ import { uint, useAction } from './common.tsx';
 import { leafFor, makeFile, mergeBallots, readBallotFile, treeFor } from './ballotFiles.ts';
 import type { SignedBallot } from './ballotFiles.ts';
 import { findBallotReceipt, packedAbi, packBallots } from './packedInbox.ts';
-import { PackedTally } from './PackedTally.tsx';
+import { PackedTally, usePackedTally } from './PackedTally.tsx';
 import { readRelayStatus, submitToRelay } from './ballotRelay.ts';
 
 function download(name: string, contents: unknown) {
@@ -33,7 +33,7 @@ export function useBallotBatch() {
   const [position, setPosition] = useState('');
   const [selected, setSelected] = useState(0);
   const task = useAction(account);
-  const tally = useAction(account);
+  const tally = usePackedTally(account);
   return { open, setOpen, votes, setVotes, choice, setChoice, position, setPosition, selected, setSelected, task, tally };
 }
 
@@ -138,7 +138,7 @@ export function BallotExchange({ batch, proposal, voting, tabulating, verified, 
         <button type="button" disabled={locked || !tabulating || position === ''} onClick={() => void task.run(reveal)}>Reveal selected ballot</button>}
     </fieldset>}
     {task.notice}
-    {mode && <PackedTally task={batch.tally} proposal={proposal} voting={voting} verified={verified} canCount={canCount}
+    {mode && <PackedTally tally={batch.tally} proposal={proposal} voting={voting} verified={verified} canCount={canCount}
       enrollment={mode.enrollmentRequired} proofEnabled={mode.proofEnabled} />}
   </details>;
 }

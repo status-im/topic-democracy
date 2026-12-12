@@ -2,15 +2,21 @@ import { useState } from 'react';
 import { isHex, sha256, size, zeroHash } from 'viem';
 import type { Address } from 'viem';
 import { useGovernance } from '../governance.tsx';
-import { address, uint, type ActionTask } from './common.tsx';
+import { address, uint, useAction } from './common.tsx';
 import { packedAbi, publishedBatch } from './packedInbox.ts';
 
-export function PackedTally({ task, proposal, voting, verified, enrollment, proofEnabled, canCount }: {
-  task: ActionTask; proposal: Address; voting: boolean; verified: boolean; enrollment: boolean; proofEnabled: boolean; canCount: boolean
-}) {
-  const { account, client, currentBlock, transact } = useGovernance();
+export function usePackedTally(account?: Address) {
+  const task = useAction(account);
   const [holder, setHolder] = useState('');
   const [batch, setBatch] = useState('0');
+  return { task, holder, setHolder, batch, setBatch };
+}
+
+export function PackedTally({ tally, proposal, voting, verified, enrollment, proofEnabled, canCount }: {
+  tally: ReturnType<typeof usePackedTally>; proposal: Address; voting: boolean; verified: boolean; enrollment: boolean; proofEnabled: boolean; canCount: boolean
+}) {
+  const { account, client, currentBlock, transact } = useGovernance();
+  const { task, holder, setHolder, batch, setBatch } = tally;
   const contract = { address: proposal, abi: packedAbi };
   const source = () => address(holder.trim() || account || '', 'holder', true);
   async function counted() {

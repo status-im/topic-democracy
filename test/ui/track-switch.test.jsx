@@ -15,12 +15,13 @@ vi.mock('../../app/actions-ui/TrackSummary.tsx', async original => ({
 
 const [account, address, approval, veto, first, second, token, asset] = [1, 2, 3, 4, 5, 6, 7, 8].map(n => toHex(n, { size: 20 }));
 const word = n => toHex(n, { size: 32 });
+const proofHolder = toHex(16, { size: 20 });
 const parameter = { tracks: [first, second], values: [word(1), word(2)] };
 const choose = value => fireEvent.change(screen.getByLabelText('Ballot track'), { target: { value } });
 
 async function loadReceipt() {
   const journal = encodeAbiParameters(parseAbiParameters('uint256,address,address,uint256,bytes32,address,bool,uint256'),
-    [1n, token, asset, 50n, word(50), account, false, 10n]);
+    [1n, token, asset, 50n, word(50), proofHolder, false, 10n]);
   const json = JSON.stringify({ journal, imageId: word(1), seal: '0x1234' });
   const file = { size: json.length, text: async () => json };
   await act(async () => { fireEvent.change(screen.getByLabelText('ERC-20 view receipt'), { target: { files: [file] } }); });
@@ -29,7 +30,7 @@ async function loadReceipt() {
 it.each([
   ['Count closing weight', 'countHolders', first, [[account]]],
   ['Approve dispute bond', 'approve', asset, [first, 100n]],
-  ['Submit ERC-20 view receipt', 'submitWeight', token, [50n, account, false, 10n, '0x1234']]
+  ['Submit ERC-20 view receipt', 'submitWeight', token, [50n, proofHolder, false, 10n, '0x1234']]
 ])('keeps the pending “%s” request and refusal on its original option', async (name, functionName, destination, args) => {
   const receipt = functionName === 'submitWeight';
   const pending = Promise.withResolvers();
@@ -71,4 +72,50 @@ it.each([
   choose('option-0');
   expect(screen.queryByRole('alert')?.textContent).toBe('Wallet declined option 1');
   expect(locked()).toBe(false);
+  if (receipt) {
+    expect(screen.getByLabelText('Voter or token holder').value.toLowerCase()).toBe(proofHolder);
+    expect(button().disabled).toBe(false);
+    choose('option-1');
+    expect(screen.getByLabelText('Voter or token holder').value).toBe('');
+    expect(button().disabled).toBe(true);
+  }
+});
+
+it('continues a partial recount with the original holder and batch after switching options', async () => {
+  const holder = toHex(9, { size: 20 });
+  const pending = Promise.withResolvers();
+  const transact = vi.fn(() => pending.promise);
+  const client = {
+    getBlock: async ({ blockNumber }) => ({ hash: word(blockNumber) }),
+    readContract: async ({ functionName }) => ({
+      voteBlockEnd: 50n, result: 0, results: 0n, unfinishedCancellationBlock: 7300n, counted: false
+    })[functionName]
+  };
+  useGovernance.mockReturnValue({ account, client, transact, addresses: {}, chainId: 1, currentBlock: 52n, currentBlockHash: word(52), chainRevision: 1 });
+  useTrackState.mockReturnValue({ state: {
+    token, start: 1n, end: 50n, last: 99n, result: 0, quorum: 2, enrollment: true,
+    progress: { batches: 4n, replayed: 4n, counted: 0n, enrolled: 2n }
+  } });
+  await act(async () => { render(<ProposalActions democracy={{ address }} proposal={{ approval, veto, parameter }} verified />); });
+  const count = () => screen.getByRole('button', { name: 'Count closing weight' }).click();
+  choose('option-0');
+  fireEvent.click(screen.getByText('Portable signed ballots'));
+  fireEvent.change(screen.getByLabelText('Holder address'), { target: { value: holder } });
+  fireEvent.change(screen.getByLabelText('Batch to process'), { target: { value: '3' } });
+  await act(async () => count());
+  const expected = expect.objectContaining({ address: first, functionName: 'countHolders', args: [[holder]] });
+  expect(transact).toHaveBeenNthCalledWith(1, expected);
+
+  choose('option-1');
+  fireEvent.click(screen.getByText('Portable signed ballots'));
+  expect(screen.getByLabelText('Holder address').value).toBe('');
+  expect(screen.getByLabelText('Batch to process').value).toBe('0');
+  // Long delegation paths require another transaction for the same holder.
+  await act(async () => pending.resolve());
+  expect(screen.queryByText(/Continue counting this holder/)).toBeNull();
+  choose('option-0');
+  expect(screen.getByText(/Continue counting this holder/)).toBeTruthy();
+  expect.soft(screen.getByLabelText('Batch to process').value).toBe('3');
+  await act(async () => count());
+  expect(transact).toHaveBeenNthCalledWith(2, expected);
 });

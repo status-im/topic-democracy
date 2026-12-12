@@ -9,7 +9,7 @@ import { acceptsVoteAt, canFinalizeAt, completeRecount, needsSupply, TrackSummar
 import type { TrackState } from './TrackSummary.tsx';
 import { proveNativeBalance } from './nativeEthProof.ts';
 import { proveERC20Weight } from './erc20Proof.ts';
-import { ViewWeightReceipt } from './ViewWeightReceipt.tsx';
+import { useViewReceipt, ViewWeightReceipt } from './ViewWeightReceipt.tsx';
 import { pinWeightBlock } from './proofSnapshot.ts';
 import { OptimisticTally } from './OptimisticTally.tsx';
 import { expiredClaim, isTallyOpen, Phase } from './optimistic.ts';
@@ -107,20 +107,24 @@ export function ProposalActions(props: ActionProps) {
   </section>;
 }
 
-type SelectedTrack = ActionProps & {
-  selected: Address; task: ActionTask; dispute: ActionTask; viewProof: ActionTask; batch: ReturnType<typeof useBallotBatch>
-};
+type SelectedTrack = ActionProps & { selected: Address; form: ReturnType<typeof useTrackForm> };
 type BallotTrack = { address: Address } & ({ value: Hex } | { state?: TrackState });
 
-// Keep each request and batch with its track, without polling inactive options.
-function TrackControls({ track, active, ...props }: ActionProps & { track: BallotTrack; active: boolean }) {
+function useTrackForm() {
   const { account } = useGovernance();
+  const [holder, setHolder] = useState('');
   const task = useAction(account);
   const dispute = useAction(account);
-  const viewProof = useAction(account);
+  const viewProof = useViewReceipt(account);
   const batch = useBallotBatch();
+  return { holder, setHolder, task, dispute, viewProof, batch };
+}
+
+// Keep the request and its inputs together without polling inactive options.
+function TrackControls({ track, active, ...props }: ActionProps & { track: BallotTrack; active: boolean }) {
+  const form = useTrackForm();
   if (!active) return null;
-  const shared = { ...props, selected: track.address, task, dispute, viewProof, batch };
+  const shared = { ...props, selected: track.address, form };
   if ('value' in track) return <OptionTrack {...shared} value={track.value} />;
   return <div hidden={!track.state}><TrackActions {...shared} window={track.state} /></div>;
 }
@@ -153,9 +157,9 @@ function UnfinishedRecovery({ democracy, proposal, verified, task }: ActionProps
     })}>Cancel unfinished proposal</button>
   </fieldset>;
 }
-function TrackActions({ proposal, verified, selected, window, task, dispute, viewProof, batch }: SelectedTrack & { window?: TrackState }) {
+function TrackActions({ proposal, verified, selected, window, form }: SelectedTrack & { window?: TrackState }) {
   const { account, addresses, client, currentBlock, transact } = useGovernance();
-  const [holder, setHolder] = useState('');
+  const { holder, setHolder, task, dispute, viewProof, batch } = form;
   const packed = window?.enrollment === undefined ? undefined : { enrollmentRequired: window.enrollment, proofEnabled: !!window.proofEnabled };
   const nextBlock = currentBlock + 1n;
   const pending = proposal.settled === undefined;
@@ -207,7 +211,7 @@ function TrackActions({ proposal, verified, selected, window, task, dispute, vie
         <p>Prove this account’s closing ETH balance before tabulating its vote or delegation. The first proof for a block also registers its header.</p>
         <button type="button" disabled={locked || !canProve} onClick={() => void task.run(() => proveNativeBalance(client, transact, window.token, window.end, source()))}>Prove ETH balance</button>
       </>}
-      {window?.view && <ViewWeightReceipt task={viewProof} adapter={window.token} policy={window.view} close={window.end}
+      {window?.view && <ViewWeightReceipt receipt={viewProof} adapter={window.token} policy={window.view} close={window.end}
         allowBalance={!locked && canProve} allowSupply={!locked && currentBlock > window.end && window.result === 0} requireSupply={supplyRequired} selectHolder={setHolder} />}
       {window?.asset && !window.view && <>
         <p>Use a closing-block proof to count the holder’s ERC-20 balance.{supplyRequired && ' This track also requires the token’s closing supply.'}</p>
