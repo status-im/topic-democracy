@@ -2,9 +2,11 @@ import { isAddressEqual, parseEventLogs, toFunctionSelector, toHex, zeroAddress 
 import { unsupportedRead } from '../actions-ui/contracts.ts'
 import delegation from '../../out/Delegation.sol/Delegation.json' with { type: 'json' }
 import factory from '../../out/DelegationFactory.sol/DelegationFactory.json' with { type: 'json' }
+import defaultChain from '../../out/IDelegation.sol/IDefaultChain.json' with { type: 'json' }
 
+const resetPreviewId = toFunctionSelector(delegation.abi.find(fn => fn.name === 'delegatedToAfterReset'))
 const defaultChainId = toHex(
-  BigInt(toFunctionSelector('delegationStepAt(address,uint256)')) ^ BigInt(toFunctionSelector('isDefaultAt(address,uint256)')),
+  defaultChain.abi.filter(fn => fn.type === 'function').reduce((id, fn) => id ^ BigInt(toFunctionSelector(fn)), 0n),
   { size: 4 },
 )
 
@@ -82,6 +84,21 @@ export default class DelegationModel {
     return this.read('delegatedToAt', who, BigInt(block))
   }
 
+  async firstHopAfterReset(who) {
+    const supports = id => this.read('supportsInterface', id)
+    if (await supports('0x01ffc9a7').catch(unsupportedRead)) {
+      // A permissive fallback could also return true as address(1) for any getter.
+      if (await supports('0xffffffff')) return null
+      if (await supports(resetPreviewId)) return this.read('delegatedToAfterReset', who)
+      // A child can append its own default, so its parent's link cannot predict a reset.
+      if (await supports(defaultChainId)) return null
+    }
+    // Earlier deployments inherited the parent's link unchanged.
+    const parent = await this.getParent().catch(unsupportedRead)
+    if (parent === undefined) return null
+    return parent ? parent.delegatedTo(who) : zeroAddress
+  }
+
   async delegationOf(who, firstHop) {
     const chain = [who]
     const seen = new Set([who.toLowerCase()])
@@ -89,14 +106,8 @@ export default class DelegationModel {
     if (next === undefined) {
       next = await this.delegatedTo(who)
     } else if (next === zeroAddress) {
-      // An inherited default can acquire a successor in the child itself.
-      if (await this.read('supportsInterface', defaultChainId).catch(unsupportedRead)) {
-        next = await this.read('delegatedToAfterReset', who)
-      } else {
-        // Earlier deployments inherited the parent's link unchanged.
-        const parent = await this.getParent()
-        next = parent ? await parent.delegatedTo(who) : zeroAddress
-      }
+      next = await this.firstHopAfterReset(who)
+      if (next === null) return null
     }
     while (!seen.has(next.toLowerCase())) {
       seen.add(next.toLowerCase())

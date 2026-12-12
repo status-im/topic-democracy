@@ -3,14 +3,19 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
-  decodeFunctionData, encodeAbiParameters, toEventSelector, toFunctionSelector, zeroAddress,
+  decodeFunctionData, encodeAbiParameters, toEventSelector, toFunctionSelector, toHex, zeroAddress,
 } from 'viem';
 import TopicDemocracy from '../../app/TopicDemocracy.jsx';
 import { abi } from '../../out/Delegation.sol/Delegation.json';
 import { abi as factoryAbi } from '../../out/DelegationFactory.sol/DelegationFactory.json';
+import { methodIdentifiers } from '../../out/IDelegation.sol/IDefaultChain.json';
 
 const [alice, bob, dana, parent, child, factory] = '123456'.split('').map(c => '0x' + c.repeat(40));
 const hash = '0x' + 'a'.repeat(64);
+const defaultChainId = toHex(
+  Object.values(methodIdentifiers).reduce((id, hex) => id ^ BigInt('0x' + hex), 0n), { size: 4 },
+);
+const previewId = toFunctionSelector('delegatedToAfterReset(address)');
 const word = address => encodeAbiParameters([{ type: 'address' }], [address]);
 const change = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const chain = async name => Array.from((await screen.findByRole('list', { name })).querySelectorAll('code'),
@@ -23,6 +28,7 @@ function wallet() {
     estimate: vi.fn(() => '0x10000'),
     send: vi.fn(() => hash),
     read: vi.fn((to, method, who) => who),
+    supportsInterface: vi.fn(id => id === '0x01ffc9a7' || id === previewId),
     receipt: vi.fn(() => ({
       status: '0x1', transactionHash: hash, logs: [{
         address: factory, topics: [toEventSelector('InstanceCreated(address)')], data: word(child),
@@ -48,7 +54,7 @@ function wallet() {
         }
         const call = decodeFunctionData({ abi, data: tx.data });
         if (call.functionName === 'supportsInterface') {
-          return encodeAbiParameters([{ type: 'bool' }], [call.args[0] === '0xce89abc0']);
+          return encodeAbiParameters([{ type: 'bool' }], [provider.supportsInterface(call.args[0])]);
         }
         return word(await provider.read(tx.to, call.functionName, call.args?.[0]));
       }
@@ -116,6 +122,7 @@ it('previews inheritance and self-delegation, then refreshes after a confirmed d
   expect(screen.getByText('Set delegate').disabled).toBe(true);
   change('Delegate', zeroAddress);
   expect(await chain('Preview')).toEqual([alice, bob]);
+  expect(provider.supportsInterface.mock.calls).toEqual([['0x01ffc9a7'], ['0xffffffff'], [previewId]]);
   expect(provider.read).toHaveBeenCalledWith(child, 'delegatedToAfterReset', alice);
   expect(provider.read).not.toHaveBeenCalledWith(parent, 'delegatedTo', alice);
   change('Delegate', alice);
@@ -131,6 +138,35 @@ it('previews inheritance and self-delegation, then refreshes after a confirmed d
   choice = bob;
   await act(async () => mined.resolve({ status: '0x1', transactionHash: hash, logs: [] }));
   expect(await chain('Delegate chain')).toEqual([alice, bob]);
+});
+
+it('allows a reset without guessing the next delegate when only the default chain is supported', async () => {
+  const provider = wallet();
+  provider.supportsInterface.mockImplementation(id => id === '0x01ffc9a7' || id === defaultChainId);
+  window.history.replaceState(null, '', '#/' + child);
+  render(<TopicDemocracy />);
+  expect(await chain('Delegate chain')).toEqual([alice]);
+  provider.read.mockClear();
+  change('Delegate', zeroAddress);
+  await screen.findByText(/does not support a reset preview/i);
+  expect(screen.queryByRole('list', { name: 'Preview' })).toBeNull();
+  expect(provider.read).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Set delegate'));
+  await waitFor(() => expect(provider.send).toHaveBeenCalledTimes(1));
+  const [tx] = provider.send.mock.lastCall;
+  expect(decodeFunctionData({ abi, data: tx.data })).toEqual({ functionName: 'delegate', args: [zeroAddress] });
+});
+
+it('shows the failure and blocks the reset when the advertised preview fails', async () => {
+  const provider = wallet();
+  window.history.replaceState(null, '', '#/' + child);
+  render(<TopicDemocracy />);
+  expect(await chain('Delegate chain')).toEqual([alice]);
+  provider.read.mockRejectedValueOnce(new Error('Preview failed'));
+  change('Delegate', zeroAddress);
+  await screen.findByRole('alert');
+  expect(provider.read).toHaveBeenLastCalledWith(child, 'delegatedToAfterReset', alice);
+  expect(screen.getByText('Set delegate').disabled).toBe(true);
 });
 
 it('discards old route reads, shows failures and reloads the selected account', async () => {

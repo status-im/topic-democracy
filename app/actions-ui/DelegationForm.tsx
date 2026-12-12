@@ -22,7 +22,7 @@ export function DelegationForm({ topic }: TopicProps) {
     await client.readContract({ abi: delegation, address: selectedAddress, functionName: 'delegatedTo', args: [account] });
     await transact({ abi: delegation, address: selectedAddress, functionName: 'delegate', args: [target] });
     setPath(undefined);
-    return mode === 'reset' ? 'Parent delegation restored.' : 'Delegation updated.';
+    return mode === 'reset' ? 'Local delegation cleared.' : 'Delegation updated.';
   }
   async function lookup(form: FormData) {
     setPath(undefined);
@@ -67,7 +67,7 @@ export function DelegationForm({ topic }: TopicProps) {
     <form onSubmit={e => { e.preventDefault(); const data = new FormData(e.currentTarget); void task.run(() => update(data)); }}>
       <fieldset disabled={task.busy}><legend>Your choice</legend>
         <label>Delegation setting<select value={mode} onChange={e => setMode(e.target.value)}>
-          <option value="delegate">Delegate to an address</option><option value="reset">Inherit from parent</option><option value="self">End delegation at my address</option>
+          <option value="delegate">Delegate to an address</option><option value="reset">Clear my choice for this topic</option><option value="self">End delegation at my address</option>
         </select></label>
         {mode === 'delegate' && <label>Delegate address<input name="delegate" required spellCheck={false} /></label>}
         <WalletPrompt /><button disabled={!account || task.busy}>Update delegation</button>

@@ -53,9 +53,26 @@ describe('DelegationModel', () => {
     expect(readContract).not.toHaveBeenCalled()
   })
 
+  it('allows resetting a plain delegation without a parent getter or preview', async () => {
+    const readContract = vi.fn(async ({ functionName }) => { throw new ContractFunctionZeroDataError({ functionName }) })
+    const model = new DelegationModel(child, { client: { readContract } })
+    expect(await model.delegationOf(alice, zeroAddress)).toBeNull()
+    expect(readContract.mock.calls.map(([call]) => call.functionName)).toEqual(['supportsInterface', 'parentDelegation'])
+  })
+
+  it('rejects a permissive fallback before it can invent a delegate during reset', async () => {
+    const readContract = vi.fn(async ({ functionName }) =>
+      functionName === 'supportsInterface' ? true : '0x0000000000000000000000000000000000000001')
+    const model = new DelegationModel(child, { client: { readContract } })
+    expect(await model.delegationOf(alice, zeroAddress)).toBeNull()
+    expect(readContract.mock.calls.map(([call]) => [call.functionName, ...call.args])).toEqual([
+      ['supportsInterface', '0x01ffc9a7'], ['supportsInterface', '0xffffffff'],
+    ])
+  })
+
   it('does not substitute a parent link for a failed reset preview on a current deployment', async () => {
-    const readContract = vi.fn(async ({ functionName }) => {
-      if (functionName === 'supportsInterface') return true
+    const readContract = vi.fn(async ({ functionName, args }) => {
+      if (functionName === 'supportsInterface') return args[0] !== '0xffffffff'
       if (functionName === 'delegatedToAfterReset') throw new ContractFunctionZeroDataError({ functionName })
       return zeroAddress
     })

@@ -21,7 +21,10 @@ function Chain({ title, result, ens }) {
   return <>
     <h2>{title}</h2>
     {result.error ? <p role="alert">{result.error}</p>
-      : !result.chain ? <p role="status">Loading chain…</p>
+      : result.chain === null ? <p role="status">
+        This contract does not support a reset preview. You can still reset your delegation.
+      </p>
+      : result.chain === undefined ? <p role="status">Loading chain…</p>
       : <ol aria-label={title}>
         {result.chain.map(address => <li key={address}>
           <EthAddress value={address} label={address} control={false} ens={ens} />
@@ -46,14 +49,14 @@ export default function DelegationUI({ address, connection }) {
     <Chain title="Delegate chain" result={current} ens={ens} />
     {current.error && <button type="button" onClick={() => setRevision(revision + 1)}>Retry</button>}
     <h2>Change delegate</h2>
-    <p>Use your own address to end the chain, or zero to inherit from the parent.</p>
+    <p>Use your own address to end the chain, or zero to clear your choice for this topic.</p>
     <EthAddress label="Delegate" value={text} disabled={pending} allowZero ens={ens}
       onChange={event => { setTarget(null); setText(event.target.value); }}
       onLoad={setTarget}
     />
     {target && <Chain title="Preview" result={preview} ens={ens} />}
     <TransactionSendButton account={account} text="Set delegate"
-      disabled={!current.chain || !target || !preview.chain}
+      disabled={!current.chain || !target || preview.chain === undefined}
       onPending={setPending}
       sendTransaction={({ account, onSend }) => model.delegate(account, target, onSend)}
       onResult={() => {
