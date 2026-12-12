@@ -17,6 +17,7 @@ interface CreateContract { abi: Abi; bytecode: Hex; args?: readonly unknown[] }
 interface ProviderOption { id: string; name: string; provider: EIP1193Provider }
 type TypedBallot = ReturnType<typeof ballot> | ReturnType<typeof privateCommand>;
 interface Governance extends Directory {
+  chainRevision: number;
   privateBatchImageId?: Hex; privateAdmissionImageId?: Hex; privateTallyImageId?: Hex; privateRelayerUrl?: string;
   client: PublicClient; addresses: Deployment['addresses']; viewWeightImageId?: Hex; tallyImageId?: Hex; chainId: number; currentBlock: bigint; currentBlockHash: Hex;
   storage: ReturnType<typeof createManifestStore>; relayerUrl?: string; account?: Address;
@@ -44,6 +45,7 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
   const [directory, setDirectory] = useState(emptyDirectory);
   const [currentBlock, setBlock] = useState(0n);
   const [currentBlockHash, setBlockHash] = useState<Hex>(zeroHash);
+  const [chainRevision, setChainRevision] = useState(0);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const syncNow = useRef<() => void>(() => {});
@@ -68,6 +70,7 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
         // Retry a partial read on a stationary chain, then back off if the RPC stays unavailable.
         retryScheduleAt = snapshot.directory.proposals.some(p => p.settled === undefined && !p.schedule)
           ? Date.now() + (lastHash === snapshot.hash ? 30_000 : 0) : Infinity;
+        if (lastHash && !snapshot.continued) setChainRevision(n => n + 1);
         lastHash = snapshot.hash; setBlock(snapshot.head); setBlockHash(snapshot.hash); setError('');
         metadata.update(snapshot.directory, snapshot.continued);
       } catch (e) { if (live) setError(errorMessage(e)); }
@@ -196,7 +199,7 @@ export function GovernanceProvider({ config, name, children }: { config: Deploym
     assertSession();
     return signature;
   };
-  return <Context.Provider value={{ ...directory, client, storage, chainId: chain.id, currentBlock, currentBlockHash, addresses: config.addresses,
+  return <Context.Provider value={{ ...directory, client, storage, chainId: chain.id, currentBlock, currentBlockHash, chainRevision, addresses: config.addresses,
     privateBatchImageId: config.privateBatchImageId, privateAdmissionImageId: config.privateAdmissionImageId, privateTallyImageId: config.privateTallyImageId, privateRelayerUrl: config.privateRelayerUrl,
     viewWeightImageId: config.viewWeightImageId, tallyImageId: config.tallyImageId, relayerUrl: config.relayerUrl, account, connect, disconnect,
     providers, walletError, transact, deploy, sign, refresh, loading, error, assertSession, privateFormRevision }}>{children}</Context.Provider>;
