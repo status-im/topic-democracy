@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test, { type TestContext } from 'node:test';
-import { expect } from '@playwright/test';
+import { expect, type Route } from '@playwright/test';
 import { createPublicClient, getAddress, http, keccak256, parseAbi, parseEventLogs, toFunctionSelector, zeroHash, type Abi, type Address, type Hex } from 'viem';
 import { proveERC20Weight } from '../../app/actions-ui/erc20Proof.ts';
 import type { SubmitProof } from '../../app/actions-ui/proofSnapshot.ts';
@@ -55,11 +55,27 @@ async function launch(t: TestContext, whole: boolean) {
     await press('Review sub-democracy');
     await expect(page.locator('.review').getByText(wrapped, { exact: true })).toBeVisible(wait);
     await expect(processing.locator('option[value=whole]')).toHaveCount(0);
-    await accounting.selectOption('stored');
+    // A delayed check on the previous form must not supply the adapter for a new asset.
+    let pending: Route | undefined;
+    await page.route(rpcUrl, route => {
+      const request = route.request().postDataJSON();
+      if (request.method === 'eth_call' && request.params[0].data === toFunctionSelector('supplyFromAccountBalance()')) pending = route;
+      else return route.continue();
+    });
+    await press('Find or deploy ERC-20 adapter');
+    await expect.poll(() => !!pending, wait).toBe(true);
+    await asset.selectOption('native');
+    await asset.selectOption('erc20');
     await page.getByLabel('ERC-20 token address').fill(token);
     await page.getByLabel('Balances mapping slot').fill('1');
     await page.getByLabel('Total supply slot').fill('0');
     await page.getByLabel('Sample holder address').fill(holder);
+    const response = page.waitForResponse(r => r.request() === pending!.request());
+    await pending!.continue();
+    await (await response).finished();
+    await page.unroute(rpcUrl);
+    await press('Review sub-democracy');
+    await expect(page.getByRole('alert').filter({ hasText: 'before reviewing the democracy' })).toBeVisible(wait);
     // Retry the same deployed adapter without changing the inputs, even on a stationary chain.
     const failed = new Set<string>();
     let unavailable = toFunctionSelector('asset()');

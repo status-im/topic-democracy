@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { keccak256, type Address, type PublicClient } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import { address, hex, uint, useAction, WalletPrompt } from './common.tsx';
@@ -34,6 +34,7 @@ export function ERC20WeightSetup({ factory, onSelect }: { factory: Address; onSe
   const [image, setImage] = useState<string>(viewWeightImageId ?? '');
   const [reviewedHash, setReviewedHash] = useState<string>(mainnetWETH9CodeHash);
   const task = useAction();
+  const fields = useRef<HTMLFieldSetElement>(null);
   async function prepare() {
     if (!account) throw Error('Connect a wallet to prepare an adapter.');
     const token = address(asset.trim(), 'ERC-20 token');
@@ -48,13 +49,15 @@ export function ERC20WeightSetup({ factory, onSelect }: { factory: Address; onSe
       }, address(holder.trim() || account, 'sample holder'));
     }
     try {
-      onSelect(await inspectAdapter(client, adapter));
+      const prepared = await inspectAdapter(client, adapter);
+      // Switching voting assets can unmount this form while its RPC calls are in flight.
+      if (fields.current) onSelect(prepared);
     } catch (cause) {
       throw Error('Could not check the ERC-20 electorate. Select “Find or deploy ERC-20 adapter” again to retry with the existing adapter.', { cause });
     }
     return `ERC-20 voting adapter ready at ${adapter}.`;
   }
-  return <fieldset disabled={task.busy} onChange={() => onSelect(undefined)}><legend>ERC-20 voting adapter</legend>
+  return <fieldset ref={fields} disabled={task.busy} onChange={() => onSelect(undefined)}><legend>ERC-20 voting adapter</legend>
     <label>Token accounting<select value={accounting} onChange={e => setAccounting(e.target.value)}>
       <option value="stored">Stored balances and supply</option><option value="weth9">Canonical WETH9 accounting</option>
       <option value="view">Proven ERC-20 contract calls</option>
