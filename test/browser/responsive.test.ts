@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
 import { expect, type Page } from '@playwright/test'
-import { encodeFunctionData, parseAbi, toFunctionSelector, zeroHash } from 'viem'
+import { encodeFunctionData, getAddress, parseAbi, toFunctionSelector, zeroHash } from 'viem'
 import { createManifestStore } from '../../storage/manifest.ts'
 import { dashboardFixture, holdWalletResponse } from './fixture.ts'
 
@@ -141,6 +141,8 @@ test('Portuguese navigation, read-only search and connected voting at desktop an
   await page.getByRole('button', { name: 'Votar a favor', exact: true }).click()
   try {
     await expect.poll(() => estimating, wait).toBe(true)
+    await expect(veto).toBeDisabled()
+    await expect(page.getByLabel('Etapa da votação')).toBeDisabled()
     // A failed background read must not unlock a second vote during confirmation.
     const approve = page.getByRole('button', { name: 'Votar a favor', exact: true })
     interruptResult = true
@@ -175,6 +177,30 @@ test('Portuguese navigation, read-only search and connected voting at desktop an
   await expect(page.getByRole('alert')).toBeVisible()
   await page.getByRole('button', { name: 'Conectar carteira' }).first().click()
   await expect(page.locator('.top-controls .connected')).toBeVisible(wait)
+  // A late receipt belongs to the voter who sent the transaction.
+  let waiting = false
+  let finish!: () => void
+  const gate = new Promise<void>(resolve => { finish = resolve })
+  await page.route(deployment.rpcUrl + '*', async route => {
+    if (route.request().method() === 'POST' && route.request().postDataJSON().method === 'eth_getTransactionReceipt') {
+      waiting = true
+      await gate
+    }
+    await route.fallback()
+  })
+  await page.getByRole('button', { name: 'Votar a favor', exact: true }).click()
+  try {
+    await expect.poll(() => waiting, wait).toBe(true)
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture:select-account', { detail: 1 })))
+    await expect(page.locator('.top-controls .connected')).toHaveAttribute('title', getAddress(recipient), wait)
+  } finally {
+    finish()
+  }
+  await expect(page.getByText('Processando…', { exact: true })).toHaveCount(0, wait)
+  await expect(page.getByText('Voto a favor registrado.', { exact: true })).toHaveCount(0)
+  await expect(veto).toBeEnabled()
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture:select-account', { detail: 0 })))
+  await expect(page.getByText('Voto a favor registrado.', { exact: true })).toBeVisible(wait)
   await page.getByRole('link', { name: 'Gerenciar delegação' }).click()
   await expect(page.locator('.delegation-editor')).toBeVisible(wait)
   await checkLayout(page, 'delegation')

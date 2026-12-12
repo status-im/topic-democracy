@@ -7,7 +7,7 @@ import { useGovernance } from '../governance.tsx';
 import { same } from '../model.ts';
 import { useDelegations } from './useDelegations.ts';
 import type { DemocracyItem, ProposalItem } from '../model.ts';
-import { address, useAction, WalletPrompt } from './common.tsx';
+import { address, PendingActions, useAction, WalletPrompt } from './common.tsx';
 import { governance, track, unsupportedRead } from './contracts.ts';
 import { PrivateBallots } from './PrivateBallots.tsx';
 import { BallotExchange } from './BallotExchange.tsx';
@@ -21,6 +21,7 @@ import { pinWeightBlock } from './proofSnapshot.ts';
 type ActionProps = { democracy: DemocracyItem; proposal: ProposalItem; verified: boolean };
 export function ProposalActions(props: ActionProps) {
   const [role, setRole] = useState<'approval' | 'veto'>('approval');
+  const [pending, setPending] = useState(0);
   const approval = useTrackState(props.proposal.approval);
   const veto = useTrackState(props.proposal.veto);
   const selected = role === 'approval' ? approval : veto;
@@ -44,26 +45,28 @@ export function ProposalActions(props: ActionProps) {
       role === 'approval' ? t('Approval actions', 'Ações de aprovação') : t('Veto actions', 'Ações de veto')}</button>
     <div className="tracks track-comparison">
       <TrackSummary choices={choices} name={approvalLabel} address={props.proposal.approval} {...approval}
-        selected={role === 'approval'} onSelect={() => setRole('approval')}/>
+        disabled={pending > 0} selected={role === 'approval'} onSelect={() => setRole('approval')}/>
       <TrackSummary choices={choices} name="Veto" address={props.proposal.veto} {...veto} veto
-        selected={role === 'veto'} onSelect={() => setRole('veto')}/>
+        disabled={pending > 0} selected={role === 'veto'} onSelect={() => setRole('veto')}/>
     </div>
     <div className="voting-header" id="ballot-actions" tabIndex={-1}>
       <h2>{settled !== undefined ? t('Ballot records', 'Registro dos votos')
         : selected.state && currentBlock >= selected.state.end ? t('Tabulation and outcome', 'Apuração e resultado')
         : t('Participate', 'Participar')} · {role === 'approval' ? approvalLabel : 'Veto'}</h2>
       <label>{t('Ballot track', 'Etapa da votação')}
-        <select value={role} onChange={e => setRole(e.target.value === 'approval' ? 'approval' : 'veto')}>
+        <select disabled={pending > 0} value={role} onChange={e => setRole(e.target.value === 'approval' ? 'approval' : 'veto')}>
           <option value="approval">{approvalLabel}</option><option value="veto">Veto</option>
         </select>
       </label>
     </div>
     {role === 'veto' && settled === undefined && <p className="veto-hint"><Info size={16}/>{t('An approval on this track supports vetoing the proposal.', 'Votar a favor nesta etapa significa vetar a proposta.')}</p>}
     {/* Hide stale controls without losing a pending action or an imported ballot. */}
-    <Activity mode={selected.error ? 'hidden' : 'visible'}>
-      <TrackActions key={props.proposal[role]} {...props} selected={props.proposal[role]}
-        window={selected.state ?? selected.previous} otherResult={other.state?.result} />
-    </Activity>
+    <PendingActions.Provider value={setPending}>
+      <Activity mode={selected.error ? 'hidden' : 'visible'}>
+        <TrackActions key={props.proposal[role]} {...props} selected={props.proposal[role]}
+          window={selected.state ?? selected.previous} otherResult={other.state?.result} />
+      </Activity>
+    </PendingActions.Provider>
     {props.proposal.settled === undefined && (approval.state?.result === 0 || veto.state?.result === 0) &&
       <UnfinishedRecovery key={'recovery-' + props.proposal.approval} {...props} />}
   </section>;
@@ -110,7 +113,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
   const { account, addresses, client, currentBlock, transact, privateFormRevision } = useGovernance();
   const [holder, setHolder] = useState('');
   const packed = window?.enrollment === undefined ? undefined : { enrollmentRequired: window.enrollment, proofEnabled: !!window.proofEnabled };
-  const task = useAction();
+  const task = useAction({ resultScope: account });
   const [noticeArea, setNoticeArea] = useState<'vote' | 'tally' | 'outcome'>('vote');
   function act(area: typeof noticeArea, action: () => Promise<string | void>) {
     setNoticeArea(area);

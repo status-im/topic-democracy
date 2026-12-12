@@ -160,10 +160,10 @@ function VoteDistribution({ state }: { state: TrackState }) {
 
 type TrackProps = {
   name: string; address: Address; state?: TrackState; error: string;
-  selected: boolean; onSelect: () => void; veto?: boolean; choices: Map<Address, Address | undefined>;
+  selected: boolean; disabled: boolean; onSelect: () => void; veto?: boolean; choices: Map<Address, Address | undefined>;
 };
 
-export function TrackSummary({ name, address, state, error, selected, onSelect, veto, choices }: TrackProps) {
+export function TrackSummary({ name, address, state, error, selected, disabled, onSelect, veto, choices }: TrackProps) {
   const { account, currentBlock } = useGovernance();
   if (!state) return <article className="panel track"><h3>{name}</h3><p role="status">{error || t('Loading track…', 'Carregando votação…')}</p></article>;
   const p = state.progress;
@@ -174,7 +174,7 @@ export function TrackSummary({ name, address, state, error, selected, onSelect, 
   return <article className="panel track" data-selected={selected}>
     <div className="track-head">
       <h3>{name}</h3>
-      <button type="button" className="track-pick" aria-pressed={selected} onClick={onSelect}
+      <button type="button" className="track-pick" aria-pressed={selected} disabled={disabled} onClick={onSelect}
         aria-label={t('Select ', 'Selecionar ') + name}>
         {selected && <Check size={15} aria-hidden="true"/>}{t('Select', 'Selecionar')}
       </button>

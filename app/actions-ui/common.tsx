@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import type { Dispatch, SetStateAction } from 'react';
 import { getAddress, isAddress, isHex, zeroAddress } from 'viem';
 import type { Address, Hex } from 'viem';
 import { useGovernance } from '../governance.tsx';
@@ -42,7 +43,9 @@ export function useVotingToken(democracy: Address) {
   }, [client, democracy, currentBlockHash]);
   return { token, error };
 }
-export function useAction({ focusError = false } = {}) {
+export const PendingActions = createContext<Dispatch<SetStateAction<number>> | undefined>(undefined);
+export function useAction({ focusError = false, resultScope }: { focusError?: boolean; resultScope?: string } = {}) {
+  const setPending = useContext(PendingActions);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ message: string }>();
   const alert = useRef<HTMLParagraphElement>(null);
@@ -51,17 +54,21 @@ export function useAction({ focusError = false } = {}) {
     alert.current?.focus({ preventScroll: true });
     alert.current?.scrollIntoView({ block: 'center' });
   }, [error, focusError]);
-  const [message, setMessage] = useState('');
+  const [result, setResult] = useState<{ message: string; scope?: string }>();
   async function run(action: () => Promise<string | void>) {
     if (busy) return;
-    setBusy(true); setError(undefined); setMessage('');
-    try { setMessage(await action() || ''); } catch (e) { setError({ message: explain(e) }); }
-    finally { setBusy(false); }
+    setPending?.(n => n + 1);
+    setBusy(true); setError(undefined); setResult(undefined);
+    try {
+      const message = await action();
+      if (message) setResult({ message, scope: resultScope });
+    } catch (e) { setError({ message: explain(e) }); }
+    finally { setBusy(false); setPending?.(n => n - 1); }
   }
   return { busy, run, notice: <>
     {busy && <p role="status" className="pending">{t('Processing…', 'Processando…')}</p>}
     {error && <p role="alert" className="error" ref={alert} tabIndex={focusError ? -1 : undefined}>{error.message}</p>}
-    {message && <p role="status">{message}</p>}
+    {result && result.scope === resultScope && <p role="status">{result.message}</p>}
   </> };
 }
 export function WalletPrompt() {
