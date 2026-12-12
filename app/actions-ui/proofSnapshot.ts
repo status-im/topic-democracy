@@ -1,7 +1,8 @@
 import { BaseError, ContractFunctionRevertedError, keccak256, parseAbi, toHex, toRlp, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex, PublicClient, RpcBlock } from 'viem';
 import type { useGovernance } from '../governance.tsx';
-import { unsupportedRead } from './contracts.ts';
+import type { TopicItem } from '../model.ts';
+import { governance, unsupportedRead } from './contracts.ts';
 import { packedTallyRetryBlocks, type DisputePolicy } from './optimistic.ts';
 import { readFactory } from './spawnFactory.ts';
 
@@ -26,27 +27,53 @@ export async function closedHead(client: PublicClient, close: bigint) {
 const anchorAbi = parseAbi(['function blockHashes(uint256) view returns (bytes32)', 'function pinBlock(uint256) returns (bytes32)']);
 const storageRoot = parseAbi(['function storageRoots(uint256) view returns (bytes32)']);
 
-// The latest posting block is tabulationBlockEnd + retryBlocks - review - response.
+async function assertionProofBlocks(client: PublicClient, source: Address, blockNumber: bigint, exceptions: number) {
+  const query = { address: source, args: [0n], blockNumber } as const;
+  const anchor = await client.readContract({ ...query, abi: anchorAbi, functionName: 'blockHashes' }).catch(unsupportedRead);
+  if (anchor === undefined) return 0n;
+  // A view receipt is one transaction. Storage proofs authenticate the token, then its supply.
+  // Both adapters also need one closing balance proof for each excluded holder.
+  const root = await client.readContract({ ...query, abi: storageRoot, functionName: 'storageRoots' }).catch(unsupportedRead);
+  return (root === undefined ? 1n : 2n) + BigInt(exceptions);
+}
+
 // Reserve one confirmation after close, any prerequisite transactions, and the post.
+const longestPostingDelay = (exceptions: number) => 5n + BigInt(exceptions);
+
+function minimumTabulation(dispute: DisputePolicy, proofBlocks: bigint) {
+  const spare = packedTallyRetryBlocks - dispute.reviewBlocks - dispute.responseBlocks;
+  const approval = dispute.collateral === zeroAddress ? 0n : 1n;
+  return 2n + approval + proofBlocks - spare;
+}
+
 export async function checkAssertionWindow(client: PublicClient, source: Address, whole: boolean,
   dispute: DisputePolicy, delay: string, blockNumber: bigint, exceptions = 0) {
-  const spare = packedTallyRetryBlocks - dispute.reviewBlocks - dispute.responseBlocks;
   const tabulation = BigInt(delay) || 1n;
-  const approval = dispute.collateral === zeroAddress ? 0n : 1n;
-  let required = 2n + approval;
-  if (whole && tabulation + spare < required + 2n + BigInt(exceptions)) {
-    const query = { address: source, args: [0n], blockNumber } as const;
-    const anchor = await client.readContract({ ...query, abi: anchorAbi, functionName: 'blockHashes' }).catch(unsupportedRead);
-    if (anchor !== undefined) {
-      // A view receipt is one transaction. Storage proofs first authenticate the token, then its supply.
-      const root = await client.readContract({ ...query, abi: storageRoot, functionName: 'storageRoots' }).catch(unsupportedRead);
-      // Both adapters also need one closing balance proof for each excluded holder.
-      required += (root === undefined ? 1n : 2n) + BigInt(exceptions);
-    }
+  const proofBlocks = whole && tabulation < minimumTabulation(dispute, 2n + BigInt(exceptions))
+    ? await assertionProofBlocks(client, source, blockNumber, exceptions) : 0n;
+  const required = minimumTabulation(dispute, proofBlocks);
+  if (tabulation < required) {
+    throw Error(`Set the tabulation period to at least ${required} blocks for an optimistic tally or shorten the dispute windows. Allow extra time for publishing evidence and transaction delays.`);
   }
-  if (tabulation + spare < required) {
-    throw Error(`Set the tabulation period to at least ${required - spare} blocks for an optimistic tally or shorten the dispute windows. Allow extra time for publishing evidence and transaction delays.`);
+}
+
+export async function exceptionWindowWarnings(client: PublicClient, democracy: Address, topics: TopicItem[],
+  exceptions: number, blockNumber: bigint) {
+  const candidates = topics.filter(topic => topic.tabulationDelay < longestPostingDelay(exceptions));
+  if (!candidates.length) return [];
+  const source = await client.readContract({ address: democracy, abi: governance, functionName: 'token', blockNumber });
+  const proofBlocks = await assertionProofBlocks(client, source, blockNumber, exceptions);
+  if (!proofBlocks) return [];
+  const minimums = new Map<Address, bigint>();
+  for (const factory of new Set(candidates.map(topic => topic.proposalFactory))) {
+    const { packed, dispute } = await readFactory(client, factory, blockNumber);
+    if (packed && !packed.enrolled && dispute) minimums.set(factory, minimumTabulation(dispute, proofBlocks));
   }
+  return candidates.flatMap(topic => {
+    const required = minimums.get(topic.proposalFactory);
+    const delay = topic.tabulationDelay || 1n;
+    return required !== undefined && delay < required ? [{ id: topic.id, title: topic.title, delay, required }] : [];
+  });
 }
 
 // After observing close + 1, a fresh claim needs a header, a balance proof and a tabulation.
@@ -54,7 +81,7 @@ export async function checkAssertionWindow(client: PublicClient, source: Address
 export async function checkClaimWindow(client: PublicClient, source: Address, factory: Address | Awaited<ReturnType<typeof readFactory>>,
   delay: string, blockNumber: bigint, exceptions = 0) {
   // Include exception proofs even when both dispute windows use the full retry period.
-  if (BigInt(delay) >= 5n + BigInt(exceptions)) return;
+  if (BigInt(delay) >= longestPostingDelay(exceptions)) return;
   const ballot = typeof factory === 'string' ? await readFactory(client, factory, blockNumber) : factory;
   if (ballot.packed && ballot.dispute) {
     return checkAssertionWindow(client, source, !ballot.packed.enrolled, ballot.dispute, delay, blockNumber, exceptions);

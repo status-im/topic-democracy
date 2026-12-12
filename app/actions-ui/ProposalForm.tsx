@@ -9,11 +9,12 @@ import type { TopicProps } from './common.tsx';
 import { governance, tokenAbi } from './contracts.ts';
 import { simulateAction } from './actionSimulation.ts';
 import { useERC20Weight } from './useERC20Weight.ts';
-import { checkClaimWindow } from './proofSnapshot.ts';
-import { ExceptionField, ProposedExceptions, readQuorumExceptions } from './QuorumExceptions.tsx';
+import { checkClaimWindow, exceptionWindowWarnings } from './proofSnapshot.ts';
+import { decodeExceptions, ExceptionField, ProposedExceptions, readQuorumExceptions } from './QuorumExceptions.tsx';
 
 type Review = { manifest: Manifest; cid: string; topicManifest?: Manifest; topicCid: string; bond: Address; guarded: boolean;
-  destination: Address; data: Hex; start?: bigint; needsAllowance: boolean; allowance: bigint; account?: Address };
+  destination: Address; data: Hex; start?: bigint; needsAllowance: boolean; allowance: bigint; account?: Address;
+  warnings: Awaited<ReturnType<typeof exceptionWindowWarnings>> };
 
 async function readBond(client: PublicClient, democracy: Address, blockNumber?: bigint) {
   const contract = { abi: governance, address: democracy, blockNumber };
@@ -95,13 +96,16 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     ]);
     if (!allowed) throw Error('This topic does not have permission to call that destination and selector.');
     await simulateAction(client, { democracy: democracy.address, destination, data, bond, blockNumber });
+    const accounts = decodeExceptions(democracy.address, destination, data);
+    const warnings = accounts && accounts.length > (democracy.quorumExceptions?.length ?? 0)
+      ? await exceptionWindowWarnings(client, democracy.address, children, accounts.length, blockNumber) : [];
     const allowance = topic.stake && account ? await client.readContract({ abi: tokenAbi, address: bond, functionName: 'allowance', args: [account, democracy.address], blockNumber }) : 0n;
     const fixedStart = field(form, 'start');
     const start = fixedStart ? uint(fixedStart, 'voting start', 1n) : undefined;
     if (start !== undefined) await checkedStart(start);
     setReview({ manifest: { version: 1, kind: 'proposal', chainId, title: field(form, 'title'), description: field(form, 'description'),
       context: { democracy: democracy.address }, action: { topic: topic.id, destination, data } },
-      cid: field(form, 'cid'), topicManifest, topicCid, bond, guarded, destination, data, start, needsAllowance: allowance < topic.stake, allowance, account });
+      cid: field(form, 'cid'), topicManifest, topicCid, bond, guarded, destination, data, start, needsAllowance: allowance < topic.stake, allowance, account, warnings });
   }
   async function approveStake(r: Review) {
     if (!account || r.account !== account) throw Error('Review again with the connected wallet.');
@@ -158,6 +162,12 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
       </fieldset>
     </form>
     {review && <div className="review"><h3>Proposal review</h3>
+      {review.warnings.length > 0 && <div role="alert">
+        <p>These topics may run out of time to post an optimistic tally after proving the excluded balances. Future proposals can still use a proof or recount.</p>
+        <ul>{review.warnings.map(({ id, title, delay, required }) => <li key={id}>
+          <a href={'#/democracy/' + democracy.address + '/topic/' + id}>{title}</a> needs at least {String(required)} blocks and allows {String(delay)}.
+        </li>)}</ul>
+      </div>}
       <dl><dt>Destination</dt><dd>{review.destination}</dd><dt>Function selector</dt><dd>{review.data.length >= 10 ? review.data.slice(0, 10) : 'No selector'}</dd>
         <ProposedExceptions democracy={democracy.address} destination={review.destination} data={review.data} />
         <dt>Permission</dt><dd>Allowed by {topic.title}</dd><dt>Action simulation</dt><dd>Successful from the democracy address</dd>

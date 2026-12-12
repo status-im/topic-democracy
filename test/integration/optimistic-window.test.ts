@@ -5,11 +5,13 @@ import { proveERC20Weight } from '../../app/actions-ui/erc20Proof.ts';
 import { optimisticAbi } from '../../app/actions-ui/optimistic.ts';
 import { checkAssertionWindow, checkClaimWindow } from '../../app/actions-ui/proofSnapshot.ts';
 import { readFactory } from '../../app/actions-ui/spawnFactory.ts';
+import { checkOptimisticTally } from '../../scripts/check-optimistic-tally.ts';
 import { exportElection } from '../../scripts/export-election.ts';
 import { startProofChain } from './proofChain.ts';
 
 const factoryAbi = parseAbi([
   'function createProposal(address,address,bytes32,uint256,uint256,uint256,uint8) returns(address)',
+  'function createProposalWithExceptions(address,address,bytes32,uint256,uint256,uint256,uint8,address) returns(address)',
   'event InstanceCreated(address instance)'
 ]);
 const vote = parseAbi(['function voteDirect(uint8)']);
@@ -88,4 +90,38 @@ test('the posting window allows for token approval and the required closing supp
   const posted = await mined(client.writeContract({ address, abi: optimisticAbi, functionName: 'assertTally',
     args: [[report.approve, 0n, 0n, 0n, report.eligibleWeight], 'ipfs://tally', account], account, gas: 600_000n }));
   assert.equal(posted.blockNumber, close + 5n);
+});
+
+test('each distinct excluded ERC-20 balance takes one additional block before an optimistic post', async t => {
+  const { client, deploy, mineTo, mined } = await startProofChain(t);
+  const reader = createPublicClient({ transport: custom({ request: client.request }), cacheTime: 0 });
+  const [account, reserve, empty] = await client.getAddresses();
+  const token = getContract({ client, address: await deploy('TestToken'), abi: parseAbi(['function mint(uint256)']) });
+  await mined(token.write.mint([40n], { account }));
+  await mined(token.write.mint([900n], { account: reserve }));
+  const source = await deploy('ERC20StorageWeight', [token.address, 1n, 0n]);
+  const graph = await deploy('Delegation');
+  const verifier = await deploy('JournalFixture', [], 'PackedProposal.t');
+  const image = await reader.readContract({ address: verifier, abi: verifierAbi, functionName: 'IMAGE' });
+  const factory = getContract({ client, abi: factoryAbi, address: await deploy('OptimisticProposalFactory',
+    [source, false, verifier, image, zeroAddress, 8n, 4n, 3600n, 3600n, account]) });
+  const policy = await deploy('QuorumExceptions', [[reserve, empty, reserve]]);
+  const at = await client.getBlockNumber();
+  await checkClaimWindow(reader, source, factory.address, '4', at);
+  await assert.rejects(checkClaimWindow(reader, source, factory.address, '5', at, 2), /at least 6 blocks/);
+  await checkClaimWindow(reader, source, factory.address, '6', at, 2);
+  const start = at + 1n, close = start + 4n;
+  const receipt = await mined(factory.write.createProposalWithExceptions([source, graph, zeroHash, 6n, start, 4n, 1, policy], { account }));
+  const address = parseEventLogs({ abi: factoryAbi, logs: receipt.logs })[0].args.instance;
+  await mined(client.writeContract({ address, abi: vote, functionName: 'voteDirect', args: [2], account }));
+  await mineTo(close + 1n);
+  const { report } = await exportElection(reader, address);
+  assert.equal(report.supply, 40n);
+  for (const holder of [undefined, reserve, empty]) {
+    await proveERC20Weight(reader, call => mined(client.writeContract({ ...call, account })), source, close, holder);
+  }
+  const posted = await mined(client.writeContract({ address, abi: optimisticAbi, functionName: 'assertTally',
+    args: [[40n, 0n, 0n, 0n, 40n], 'ipfs://tally', account], value: 8n, account, gas: 600_000n }));
+  assert.equal(posted.blockNumber, close + 6n);
+  assert.equal((await checkOptimisticTally(reader, address)).matches, true);
 });

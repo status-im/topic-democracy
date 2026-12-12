@@ -1,5 +1,5 @@
 import { decodeFunctionData, type Address, type Hex } from 'viem';
-import { same } from '../model.ts';
+import { same, uniqueAccounts } from '../model.ts';
 import { address, field } from './common.tsx';
 import { governance } from './contracts.ts';
 
@@ -7,7 +7,7 @@ export function readQuorumExceptions(form: FormData) {
   const entries = field(form, 'quorumExceptions');
   if (!entries) return [];
   const accounts = entries.split(/[\s,]+/).map(entry => address(entry, 'quorum exception'));
-  const unique = [...new Set(accounts)];
+  const unique = uniqueAccounts(accounts);
   if (unique.length > 32) throw Error('Enter at most 32 distinct quorum exception addresses.');
   return unique;
 }
@@ -28,13 +28,15 @@ export function ExceptionList({ accounts, label = 'Quorum exceptions' }: { accou
   return <><dt>{label}</dt><dd>{accounts?.length ? accounts.map(a => <div key={a}><code>{a}</code></div>) : 'None'}</dd></>;
 }
 
-export function ProposedExceptions({ democracy, destination, data }: { democracy: Address; destination: Address; data: Hex }) {
-  if (!same(democracy, destination)) return null;
+export function decodeExceptions(democracy: Address, destination: Address, data: Hex) {
+  if (!same(democracy, destination)) return;
   try {
     const action = decodeFunctionData({ abi: governance, data });
-    if (action.functionName === 'setQuorumExceptions') {
-      return <ExceptionList label="Proposed quorum exceptions" accounts={[...new Set(action.args[0])]} />;
-    }
+    if (action.functionName === 'setQuorumExceptions') return uniqueAccounts(action.args[0]);
   } catch { /* Other self-calls still show their exact calldata. */ }
-  return null;
+}
+
+export function ProposedExceptions({ democracy, destination, data }: { democracy: Address; destination: Address; data: Hex }) {
+  const accounts = decodeExceptions(democracy, destination, data);
+  return accounts && <ExceptionList label="Proposed quorum exceptions" accounts={accounts} />;
 }
