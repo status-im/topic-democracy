@@ -5,6 +5,7 @@ import {ERC20Token} from "../token/ERC20Token.sol";
 import "../token/MiniMeToken.sol";
 import "./delegation/DelegationFactory.sol";
 import "./proposal/ProposalFactory.sol";
+import {StakeEscrow} from "./StakeEscrow.sol";
 
 /**
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
@@ -35,6 +36,7 @@ contract Democracy {
     
     mapping (bytes32 => mapping (bytes4 => bool)) allowance;
 
+    StakeEscrow public immutable stakeEscrow = new StakeEscrow();
     MiniMeToken public token;
     DelegationFactory public delegationFactory;
     
@@ -85,13 +87,15 @@ contract Democracy {
         external
     {
         require(_destination != address(0), "Missing destination");
+        // Only the settlement path may release escrowed tokens.
+        require(_destination != address(stakeEscrow), "Reserved destination");
         Topic memory topic = topics[_topicId];
         require(address(topic.approveDelegation) != address(0), "Invalid topic");
         require(isTopicAllowed(_topicId, _destination, _data)); //require call allowance
         require(blockStart >= block.number + topic.startBlockDelay, "Bad blockStart");
         MiniMeToken proposalToken = token;
         if(topic.stakeValue > 0) {
-            require(proposalToken.transferFrom(msg.sender, address(this), topic.stakeValue), "Stake payment failed");
+            require(proposalToken.transferFrom(msg.sender, address(stakeEscrow), topic.stakeValue), "Stake payment failed");
         }
         uint256 blockEnd = blockStart + topic.votingBlockDelay;
         bytes32 dataHash = keccak256(
@@ -119,16 +123,15 @@ contract Democracy {
         require(pdata.vetoProposal.isFinalized(), "Veto not finalized");
         delete proposals[address(proposal)];
         bool approved = proposal.isApproved() && !pdata.vetoProposal.isApproved();
-        if(approved){
-            if (pdata.lockedStake > 0) {
-                require(pdata.stakeToken.transfer(pdata.proponent, pdata.lockedStake), "Stake refund failed");
-            }
-            if(isTopicAllowed(pdata.topic, pdata.destination, pdata.data)){
-                (success, r) = pdata.destination.call(pdata.data);
-                checkCallResult(success, r);
-                checkTokenResult(pdata, r);
-            }
-         }
+        if (pdata.lockedStake > 0) {
+            // Rejected and vetoed proposals forfeit their deposit to the treasury.
+            stakeEscrow.release(pdata.stakeToken, approved ? pdata.proponent : address(this), pdata.lockedStake);
+        }
+        if (approved && isTopicAllowed(pdata.topic, pdata.destination, pdata.data)) {
+            (success, r) = pdata.destination.call(pdata.data);
+            checkCallResult(success, r);
+            checkTokenResult(pdata, r);
+        }
     }
 
     /// @dev Check ERC-20 write results only. Other actions can legitimately return zero.
@@ -275,6 +278,7 @@ contract Democracy {
         view 
         returns (bool) 
     {
+        if (destination == address(stakeEscrow)) return false;
         if(topic == bytes32(0)) {
             return true; //root topic can always everything
         }

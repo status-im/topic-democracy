@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity 0.9.0;
 
+import {StakeEscrow} from "../../contracts/democracy/StakeEscrow.sol";
 import {DemocracyFixture} from "./Democracy.t.sol";
 import {MiniMeToken} from "../../contracts/token/MiniMeToken.sol";
 import {TestToken} from "../../contracts/token/TestToken.sol";
@@ -36,6 +37,71 @@ contract StakeRefundTest is DemocracyFixture {
         _decide(approval, veto, false);
     }
 
+    function testOnlySettlementCanReleaseEscrow() public {
+        StakeEscrow escrow = democracy.stakeEscrow();
+        assertFalse(democracy.isTopicAllowed(0, address(escrow), ""));
+        vm.expectRevert("Unauthorized");
+        escrow.release(token, voter, STAKE);
+        uint256 start = vm.getBlockNumber() + START_DELAY;
+        vm.prank(voter);
+        vm.expectRevert("Reserved destination");
+        democracy.newProposal(0, address(escrow), "", start);
+        assertEq(token.balanceOf(voter), 100);
+    }
+
+    function testPaymentCannotSpendAnotherPendingRefund() public {
+        (ProposalBase payment, ProposalBase veto) =
+            _propose(0, address(token), abi.encodeCall(token.transfer, (delegate, 1)));
+        _decide(payment, veto, false);
+        ProposalBase pending = _approvedAction();
+        vm.expectRevert("Token action failed");
+        democracy.executeProposal(payment);
+        assertEq(token.balanceOf(delegate), 0);
+        assertEq(token.balanceOf(voter), 100 - 2 * STAKE);
+
+        (bool approved,) = democracy.executeProposal(pending);
+        assertTrue(approved);
+        assertEq(token.balanceOf(voter), 100 - STAKE);
+        // A treasury allowance must not let its spender draw on an outstanding refund.
+        vm.prank(delegate);
+        assertFalse(token.transferFrom(address(democracy), delegate, 1));
+        _mint(address(democracy), 1);
+        (bool paid,) = democracy.executeProposal(payment);
+        assertTrue(paid);
+        assertEq(token.balanceOf(delegate), 1);
+        assertEq(token.balanceOf(voter), 100);
+    }
+
+    function testRejectedDepositBecomesTreasuryFundsOnlyAfterSettlement() public {
+        (ProposalBase approval, ProposalBase veto) = _propose(0, delegate, "");
+        vm.roll(veto.tabulationBlockEnd() + 1);
+        approval.finalize();
+        veto.finalize();
+        assertEq(token.balanceOf(address(democracy)), 0);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), STAKE);
+        (bool executed,) = democracy.executeProposal(approval);
+        assertFalse(executed);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), 0);
+        assertEq(token.balanceOf(address(democracy)), STAKE);
+        assertEq(token.balanceOf(voter), 100 - STAKE);
+    }
+
+    function testFundedActionLeavesSecondRefundAvailable() public {
+        (ProposalBase payment, ProposalBase veto) =
+            _propose(0, address(token), abi.encodeCall(token.transfer, (delegate, 1)));
+        _decide(payment, veto, false);
+        ProposalBase pending = _approvedAction();
+        _mint(address(democracy), 1);
+        (bool paid,) = democracy.executeProposal(payment);
+        assertTrue(paid);
+        assertEq(token.balanceOf(address(democracy)), 0);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), STAKE);
+        assertEq(token.balanceOf(delegate), 1);
+        (bool approved,) = democracy.executeProposal(pending);
+        assertTrue(approved);
+        assertEq(token.balanceOf(voter), 100);
+    }
+
     function testOutstandingProposalRefundsItsOriginalTokenAfterTokenChange() public {
         uint256 startingBalance = token.balanceOf(voter);
         ProposalBase pending = _approvedAction();
@@ -53,6 +119,7 @@ contract StakeRefundTest is DemocracyFixture {
         assertTrue(executed);
         assertEq(token.balanceOf(voter), startingBalance);
         assertEq(token.balanceOf(address(democracy)), 0);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), 0);
         assertEq(replacement.balanceOf(voter), 0);
         assertEq(token.allowance(address(democracy), delegate), 42);
     }
@@ -63,7 +130,7 @@ contract StakeRefundTest is DemocracyFixture {
         vm.mockCall(address(token), abi.encodeCall(token.transfer, (voter, STAKE)), abi.encode(false));
         vm.expectRevert("Stake refund failed");
         democracy.executeProposal(pending);
-        assertEq(token.balanceOf(address(democracy)), STAKE);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), STAKE);
         assertEq(token.balanceOf(voter), startingBalance - STAKE);
         assertEq(token.allowance(address(democracy), delegate), 0);
 
@@ -82,11 +149,11 @@ contract StakeRefundTest is DemocracyFixture {
             _propose(0, address(token), abi.encodeCall(token.transfer, (delegate, 1)));
         _decide(approval, veto, false);
 
-        // The only tokens held by the democracy are reserved for the refund.
+        // The deposit is in escrow and the treasury has no funds.
         vm.expectRevert("Token action failed");
         democracy.executeProposal(approval);
         assertEq(token.balanceOf(voter), startingBalance - STAKE);
-        assertEq(token.balanceOf(address(democracy)), STAKE);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), STAKE);
         assertEq(token.balanceOf(delegate), 0);
 
         _mint(address(democracy), 1);
@@ -107,7 +174,7 @@ contract StakeRefundTest is DemocracyFixture {
         _mint(defaultVoter, 1);
         vm.expectRevert("Token action failed");
         democracy.executeProposal(approval);
-        assertEq(token.balanceOf(address(democracy)), STAKE);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), STAKE);
 
         vm.prank(defaultVoter);
         assertTrue(token.approve(address(democracy), 1));
@@ -174,7 +241,7 @@ contract StakeRefundTest is DemocracyFixture {
         vm.expectRevert(PausableAction.Paused.selector);
         democracy.executeProposal(approval);
         assertFalse(action.executed());
-        assertEq(token.balanceOf(address(democracy)), STAKE);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), STAKE);
         assertEq(token.balanceOf(voter), startingBalance - STAKE);
 
         action.resume();
