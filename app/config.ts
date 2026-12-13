@@ -12,6 +12,10 @@ export interface Deployment {
   };
   viewWeightImageId?: Hex;
   tallyImageId?: Hex;
+  privateBatchImageId?: Hex;
+  privateAdmissionImageId?: Hex;
+  privateTallyImageId?: Hex;
+  privateRelayerUrl?: string;
   gateways: string[];
   publishUrl?: string;
   relayerUrl?: string;
@@ -59,7 +63,8 @@ export async function loadDeployment(network: Network): Promise<Deployment> {
     addresses[name] = getAddress(value);
   }
   const dev = data.chainId === 31337;
-  for (const [label, id] of [['ERC-20 view', data.viewWeightImageId], ['tally', data.tallyImageId]]) {
+  for (const [label, id] of [['ERC-20 view', data.viewWeightImageId], ['tally', data.tallyImageId],
+    ['private batch', data.privateBatchImageId], ['private admission', data.privateAdmissionImageId], ['private tally', data.privateTallyImageId]]) {
     if (id !== undefined && (typeof id !== 'string' || !/^0x[\da-f]{64}$/i.test(id) || id === zeroHash)) {
       throw Error(`Invalid ${label} program ID.`);
     }
@@ -69,6 +74,8 @@ export async function loadDeployment(network: Network): Promise<Deployment> {
   const publisher = data.publishUrl === undefined && dev ? 'http://127.0.0.1:8787/manifests' : data.publishUrl;
   return { chainId: data.chainId, rpcUrl: httpUrl(data.rpcUrl, response.url), deploymentBlock: data.deploymentBlock, addresses,
     viewWeightImageId: data.viewWeightImageId, tallyImageId: data.tallyImageId,
+    privateBatchImageId: data.privateBatchImageId, privateAdmissionImageId: data.privateAdmissionImageId, privateTallyImageId: data.privateTallyImageId,
+    privateRelayerUrl: data.privateRelayerUrl === undefined ? undefined : relayEndpoint(data.privateRelayerUrl),
     relayerUrl: data.relayerUrl === undefined ? undefined : relayEndpoint(data.relayerUrl),
     gateways: gateways.map(value => httpUrl(value, response.url)), publishUrl: publisher ? httpUrl(publisher, response.url) : undefined };
 }

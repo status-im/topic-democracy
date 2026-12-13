@@ -4,13 +4,16 @@ import { useGovernance } from '../governance.tsx';
 import type { DemocracyItem, ProposalItem } from '../model.ts';
 import { address, useAction, WalletPrompt } from './common.tsx';
 import { governance, track, unsupportedRead } from './contracts.ts';
+import { PrivateBallots } from './PrivateBallots.tsx';
 import { BallotExchange } from './BallotExchange.tsx';
-import { acceptsVoteAt, canFinalizeAt, needsSupply, TrackSummary, useTrackState } from './TrackSummary.tsx';
+import { acceptsVoteAt, canFinalizeAt, completeRecount, needsSupply, TrackSummary, useTrackState } from './TrackSummary.tsx';
 import type { TrackState } from './TrackSummary.tsx';
 import { proveNativeBalance } from './nativeEthProof.ts';
 import { proveERC20Weight } from './erc20Proof.ts';
 import { ViewWeightReceipt } from './ViewWeightReceipt.tsx';
 import { pinWeightBlock } from './proofSnapshot.ts';
+import { OptimisticTally } from './OptimisticTally.tsx';
+import { isTallyOpen } from './optimistic.ts';
 
 type ActionProps = { democracy: DemocracyItem; proposal: ProposalItem; verified: boolean };
 export function ProposalActions(props: ActionProps) {
@@ -109,14 +112,20 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
     await transact({ address: democracy.address, abi: governance, functionName: 'executeProposal', args: [proposal.approval] });
     return 'Proposal settled.';
   }
+  if (!window) return <p role="status">Reading the track’s ballot policy…</p>;
   return <><WalletPrompt />
     {!verified && <p>Signing requires verified proposal metadata and matching on-chain calldata.</p>}
+    {window.privateImage && window.privateTrack ? <PrivateBallots state={window} data={window.privateTrack} admissionImageId={window.privateImage} verified={verified} settled={proposal.settled !== undefined} /> : <>
     <div className="button-row">
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [2], 'Approval vote recorded.'))}>Vote approve</button>
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => send('voteDirect', [1], 'Rejection vote recorded.'))}>Vote reject</button>
     </div>
     <BallotExchange proposal={selected} voting={voting} tabulating={revealing} verified={verified && proposal.settled === undefined}
-      mode={packed} canCount={!!window && currentBlock > window.end && window.result === 0 && !window.progress?.proven} />
+      mode={packed} canCount={!!window && currentBlock > window.end && window.result === 0 && !window.progress?.proven &&
+        (!window.optimistic || isTallyOpen(window.optimistic.phase))} />
+    {window?.optimistic && window.optimisticPolicy && <OptimisticTally track={selected} state={window.optimistic} policy={window.optimisticPolicy}
+      verified={verified} settled={proposal.settled !== undefined || window.result !== 0} end={window.end} recountComplete={completeRecount(window)}
+      wholeElectorate={window.enrollment === false} supply={window.total} />}
     <fieldset><legend>Tabulation</legend>
       <label>Voter or token holder<input value={holder} placeholder={account || '0x…'} onChange={e => setHolder(e.target.value)} /></label>
       {(nativeETH || window?.asset) && window && <>
@@ -139,7 +148,7 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
       {!packed && <>
       <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDirect', [source()], 'Direct vote tabulated.'))}>Tabulate direct vote</button>
       <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDelegated', [source(), false], 'Delegated weight tabulated.'))}>Tabulate delegated weight</button></>}
-    </fieldset>
+    </fieldset></>}
     <div className="button-row">
       <button type="button" disabled={locked || !window || !canFinalizeAt(window, nextBlock)} onClick={() => void task.run(() => send('finalize', [], 'Track finalized.'))}>Finalize track</button>
       <button type="button" disabled={locked || !window?.result || !otherResult} onClick={() => void task.run(settle)}>Settle proposal</button>

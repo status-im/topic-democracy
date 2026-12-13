@@ -11,9 +11,10 @@ import { foundry } from 'viem/chains';
 
 const run = promisify(execFile);
 
-export async function startProofChain(t: TestContext, network = { chainId: 31337, hardfork: 'cancun' }) {
-  const anvil = spawn('anvil', ['--host', '127.0.0.1', '--port', '0', '--hardfork', network.hardfork,
-    '--chain-id', String(network.chainId)],
+export async function startProofChain(t: TestContext, options: { chainId?: number; hardfork?: string; maxPersistedStates?: number } = {}) {
+  const { chainId = 31337, hardfork = 'cancun', maxPersistedStates } = options;
+  const anvil = spawn('anvil', ['--host', '127.0.0.1', '--port', '0', '--hardfork', hardfork,
+    '--chain-id', String(chainId), ...(maxPersistedStates ? ['--max-persisted-states', String(maxPersistedStates)] : [])],
     { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
   const closed = once(anvil, 'close');
   t.after(async () => { anvil.kill(); await closed; });
@@ -24,7 +25,7 @@ export async function startProofChain(t: TestContext, network = { chainId: 31337
   }
   assert.ok(rpcUrl, 'Anvil exited before its RPC endpoint was ready');
   const endpoint = rpcUrl;
-  const client = createTestClient({ mode: 'anvil', chain: { ...foundry, id: network.chainId }, transport: http(endpoint), cacheTime: 0 })
+  const client = createTestClient({ mode: 'anvil', chain: { ...foundry, id: chainId }, transport: http(endpoint), cacheTime: 0 })
     .extend(publicActions).extend(walletActions);
   const [deployer] = await client.getAddresses();
 

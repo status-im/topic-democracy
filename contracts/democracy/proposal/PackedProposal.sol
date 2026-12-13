@@ -133,8 +133,12 @@ contract PackedProposal is Proposal {
     }
 
     modifier tallyOpen() {
-        if (block.number <= voteBlockEnd || result != Vote.Null || tallyProven) revert TallyNotReady();
+        if (block.number <= voteBlockEnd || result != Vote.Null || _tallySealed()) revert TallyNotReady();
         _;
+    }
+
+    function _tallySealed() internal view virtual returns (bool) {
+        return tallyProven;
     }
 
     /// @notice Anyone can replay an accepted batch in one transaction, or use processBatchRange across transactions.
@@ -250,20 +254,13 @@ contract PackedProposal is Proposal {
     ) external tallyOpen {
         if (address(verifier) == address(0)) revert InvalidProofConfiguration();
         pinSnapshot();
-        if (
-            approve + reject + conflict + missing != supply
-                || (!enrollmentRequired && supply != token.totalSupplyAt(voteBlockEnd))
-        ) {
-            revert TallyNotReady();
-        }
-        bytes32 journal = journalDigest([approve, reject, conflict, missing, supply]);
+        uint256[5] memory totals = [approve, reject, conflict, missing, supply];
+        _validateTotals(totals);
+        bytes32 journal = journalDigest(totals);
         verifier.verify(seal, imageId, journal);
         tallyProven = true;
-        results[uint8(Vote.Approve)] = approve;
-        results[uint8(Vote.Reject)] = reject;
-        results[uint8(Vote.Conflict)] = conflict;
-        unrepresented = missing;
-        coveredWeight = supply;
+        _recordTotals(totals);
+        _onProofVerified(journal);
         emit TallyProven(journal);
     }
 
@@ -272,16 +269,31 @@ contract PackedProposal is Proposal {
         return true;
     }
 
+    function _validateTotals(uint256[5] memory totals) internal view {
+        if (
+            totals[0] + totals[1] + totals[2] + totals[3] != totals[4]
+                || (!enrollmentRequired && totals[4] != token.totalSupplyAt(voteBlockEnd))
+        ) revert TallyNotReady();
+    }
+
+    function _recordTotals(uint256[5] memory totals) internal {
+        results[uint8(Vote.Approve)] = totals[0];
+        results[uint8(Vote.Reject)] = totals[1];
+        results[uint8(Vote.Conflict)] = totals[2];
+        unrepresented = totals[3];
+        coveredWeight = totals[4];
+    }
+
+    function _onProofVerified(bytes32) internal virtual {}
+
+    function _recountComplete() internal view returns (bool) {
+        return processedBatches == batchHash.length && (enrollmentRequired
+            ? countedHolders == enrolledCount : coveredWeight == token.totalSupplyAt(voteBlockEnd));
+    }
+
     /// @notice An incomplete approval or veto stays pending. Replaying and counting remain open for retries.
-    function finalize() public override {
-        if (!tallyProven) {
-            if (processedBatches != batchHash.length) revert TallyNotReady();
-            if (enrollmentRequired
-                    ? countedHolders != enrolledCount
-                    : coveredWeight != token.totalSupplyAt(voteBlockEnd)) {
-                revert TallyNotReady();
-            }
-        }
+    function finalize() public virtual override {
+        if (!tallyProven && !_recountComplete()) revert TallyNotReady();
         super.finalize();
     }
 

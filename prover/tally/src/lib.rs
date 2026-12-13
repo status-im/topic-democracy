@@ -1,4 +1,6 @@
 //! Deterministic complete tally for the conserving electorate.
+#[cfg(feature = "private-ballots")]
+pub mod private;
 pub mod weight_view;
 pub use alloy_primitives::U256;
 use alloy_primitives::{keccak256, Address, Bytes, B256};
@@ -213,3 +215,6 @@ pub fn journal(
     out.extend((approve, reject, conflict, absent, supply).abi_encode());
     out
 }
+
+#[cfg(feature = "private-ballots")]
+pub mod private_batch;

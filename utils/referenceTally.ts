@@ -2,6 +2,9 @@ import { encodeAbiParameters, hashTypedData, isHex, keccak256, maxUint256, recov
 import type { Address, Hex } from 'viem';
 import { ballot } from './signedVote.ts';
 
+/** Packed journal and assertedTotals storage order. */
+export const tallyKeys = ['approve', 'reject', 'conflict', 'unrepresented', 'eligibleWeight'] as const;
+
 export type InboxEntry = { batch: Hex } | { direct: { voter: Address; choice: number } };
 export type Election = {
   chainId: number; track: Address; action: Hex; token: Address; delegation: Address;

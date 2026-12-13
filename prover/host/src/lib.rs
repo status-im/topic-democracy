@@ -1,7 +1,9 @@
+pub mod preflight;
+pub mod private_batch;
 use anyhow::{bail, Context, Result};
 use risc0_zkvm::{
-    compute_image_id, default_executor, default_prover, sha::Digest, ExecutorEnv, InnerReceipt,
-    ProverOpts,
+    compute_image_id, default_executor, default_prover, sha::Digest, Executor, ExecutorEnv,
+    ExternalProver, InnerReceipt, Prover, ProverOpts,
 };
 use std::{borrow::Cow, env, fs, path::PathBuf, time::Instant};
 
@@ -44,9 +46,41 @@ pub fn run_guest(
     image: Digest,
     mode: &str,
 ) -> Result<(Vec<u8>, Option<String>)> {
+    run(vm, elf, image, mode, None)
+}
+
+/// Private witnesses are sent exclusively to a local r0vm subprocess. Cloud prover selection
+/// through BONSAI_API_KEY or RISC0_PROVER must never redirect a ballot or a decryption key.
+pub fn run_private_guest(
+    vm: ExecutorEnv<'_>,
+    elf: &[u8],
+    image: Digest,
+    mode: &str,
+) -> Result<(Vec<u8>, Option<String>)> {
+    let local = local_prover();
+    run(vm, elf, image, mode, Some(&local))
+}
+
+fn local_prover() -> ExternalProver {
+    let path = env::var_os("RISC0_SERVER_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("r0vm"));
+    ExternalProver::new("private local prover", path)
+}
+
+fn run(
+    vm: ExecutorEnv<'_>,
+    elf: &[u8],
+    image: Digest,
+    mode: &str,
+    local: Option<&ExternalProver>,
+) -> Result<(Vec<u8>, Option<String>)> {
     let start = Instant::now();
     if mode == "execute" {
-        let session = default_executor().execute(vm, elf)?;
+        let session = match local {
+            Some(prover) => prover.execute(vm, elf)?,
+            None => default_executor().execute(vm, elf)?,
+        };
         eprintln!(
             "Guest execution: {:?}, {} user cycles, {} segments",
             start.elapsed(),
@@ -58,7 +92,11 @@ pub fn run_guest(
     if mode != "prove" {
         bail!("expected execute or prove");
     }
-    let info = default_prover().prove_with_opts(vm, elf, &ProverOpts::groth16())?;
+    let opts = ProverOpts::groth16();
+    let info = match local {
+        Some(prover) => prover.prove_with_opts(vm, elf, &opts)?,
+        None => default_prover().prove_with_opts(vm, elf, &opts)?,
+    };
     let receipt = info.receipt;
     receipt.verify(image)?;
     eprintln!(
@@ -67,6 +105,10 @@ pub fn run_guest(
         info.stats.user_cycles,
         info.stats.segments
     );
+    ethereum_receipt(receipt)
+}
+
+fn ethereum_receipt(receipt: risc0_zkvm::Receipt) -> Result<(Vec<u8>, Option<String>)> {
     let InnerReceipt::Groth16(proof) = receipt.inner else {
         bail!("expected a real Groth16 receipt")
     };

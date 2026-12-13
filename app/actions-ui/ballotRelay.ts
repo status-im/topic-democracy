@@ -18,7 +18,7 @@ export async function submitToRelay(url: string, chainId: number, track: Address
   return `Relayer accepted ${votes.length} signed ballot${votes.length === 1 ? '' : 's'}. Check ballot inclusion to verify publication on-chain.`;
 }
 
-export async function readRelayStatus(url: string, track: Address, id: Hex) {
+export async function readRelayStatus(url: string, track: Address, id: Hex, encrypted = false) {
   const endpoint = new URL(url);
   endpoint.pathname = endpoint.pathname.replace(/\/+$/, '') + '/' + id;
   const receipt = await request(endpoint.href, { method: 'GET' }, 200);
@@ -31,6 +31,10 @@ export async function readRelayStatus(url: string, track: Address, id: Hex) {
     case 'queued': return 'Queued at relayer. Awaiting publication.';
     case 'submitted': return 'Relayer signed the publication transaction' + (transaction ? ' ' + transaction : '') + '. Awaiting on-chain confirmation.';
     case 'confirmed': {
+      if (encrypted) {
+        if (typeof receipt.index !== 'string' || !/^\d{1,78}$/.test(receipt.index) || BigInt(receipt.index) >= 2n ** 256n) throw Error('Invalid encrypted inbox position in relay receipt.');
+        return `Relayer reports confirmation at position ${receipt.index}. Use Check ciphertext inclusion to verify on-chain.`;
+      }
       let location = '';
       if (receipt.batch !== undefined || receipt.record !== undefined) {
         if (typeof receipt.batch !== 'string' || !/^\d+$/.test(receipt.batch) || !Number.isSafeInteger(receipt.record) || receipt.record < 0) throw Error('Invalid batch position in relay receipt.');
@@ -38,7 +42,7 @@ export async function readRelayStatus(url: string, track: Address, id: Hex) {
       }
       return `Relayer reports confirmation${location}. Use Check ballot inclusion to verify on-chain.`;
     }
-    case 'expired': return 'Relay request expired. Check ballot inclusion to see whether the ballot was published.';
+    case 'expired': return encrypted ? 'Relay request expired. Check ciphertext inclusion on-chain.' : 'Relay request expired. Check ballot inclusion to see whether the ballot was published.';
     case 'failed': return 'Relay request failed.' + (typeof receipt.error === 'string' ? ' ' + receipt.error : '');
     default: throw Error('Unknown state in relay receipt.');
   }

@@ -7,7 +7,7 @@ rust-version = "1.94"
 [workspace]
 
 [dependencies]
-topic-tally = { path = "../../tally" }
+topic-tally = { path = "../../tally", features = ["private-ballots"] }
 risc0-steel = { git = "https://github.com/Wollac/steel", rev = "4cc27367913b712408c04e2facdfaf35b5146a8c" }
 risc0-zkvm = { version = "=3.1.0", default-features = false, features = ["std", "unstable"] }
 alloy-primitives = { version = "1.5.3", features = ["tiny-keccak"] }

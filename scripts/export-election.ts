@@ -1,9 +1,9 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { createPublicClient, encodeAbiParameters, getAddress, http, keccak256, parseAbi, parseAbiItem, parseAbiParameters, sha256, zeroAddress } from 'viem';
 import type { Address, PublicClient } from 'viem';
-import { allocateWeight, key, replayInbox, type Election, type InboxEntry } from '../utils/referenceTally.ts';
+import { allocateWeight, key, replayInbox, tallyKeys, type Election, type InboxEntry } from '../utils/referenceTally.ts';
 
-const rules = parseAbi([
+export const rules = parseAbi([
   'function voteBlockEnd() view returns (uint256)', 'function blockStart() view returns (uint256)',
   'function token() view returns (address)', 'function delegation() view returns (address)', 'function dataHash() view returns (bytes32)',
   'function quorum() view returns (uint8)', 'function pinnedSource() view returns (address)', 'function enrollmentRequired() view returns (bool)',
@@ -22,7 +22,7 @@ const weight = parseAbi([
 ]);
 const transfer = parseAbiItem('event Transfer(address indexed from,address indexed to,uint256 value)');
 
-async function* logRanges<T>(from: bigint, to: bigint, read: (from: bigint, to: bigint) => Promise<T[]>) {
+export async function* logRanges<T>(from: bigint, to: bigint, read: (from: bigint, to: bigint) => Promise<T[]>) {
   let size = 4096n;
   while (from <= to) {
     const last = from + size - 1n < to ? from + size - 1n : to;
@@ -81,10 +81,43 @@ async function visit<T>(items: readonly T[], fn: (item: T) => Promise<void>) {
   for (let i = 0; i < items.length; i += 24) await Promise.all(items.slice(i, i + 24).map(fn));
 }
 
+type Snapshot = { track: Address; token: Address; delegation: Address; close: bigint; enrolled: boolean; quorum: number };
+/** An encrypted election walks every reachable edge so its public RPC access pattern is independent of private participation. */
+export async function closingElectorate(client: PublicClient, snapshotPolicy: Snapshot, enrolledHolders: Set<Address>,
+  suggestions?: readonly Address[], participants?: ReadonlyMap<Address, unknown>) {
+  const { track, token, delegation, close, enrolled, quorum } = snapshotPolicy;
+  const query = { abi: rules, address: track, blockNumber: close };
+  if (enrolled && BigInt(enrolledHolders.size) !== await client.readContract({ ...query, functionName: 'enrolledCount' })) throw Error('Incomplete enrollment history');
+  const candidates = enrolled ? enrolledHolders : suggestions ? new Set(suggestions.map(a => key(getAddress(a)))) : await discoverHolders(client, token, close);
+  const balances = new Map<Address, bigint>();
+  const snapshot = { abi: weight, account: track, blockNumber: close };
+  await visit([...candidates], async holder => {
+    if (enrolled && !await client.readContract({ ...query, functionName: 'enrolled', args: [holder] })) throw Error('Unexpected enrolled holder');
+    const value = await client.readContract({ ...snapshot, address: token, functionName: 'balanceOfAt', args: [holder, close] });
+    if (enrolled || value > 0n) balances.set(holder, value);
+  });
+  const holders = [...balances.keys()].sort(), edges = new Map<Address, Address>();
+  let frontier = holders.filter(a => balances.get(a)! > 0n && !participants?.has(a));
+  while (frontier.length) {
+    const next = new Set<Address>();
+    await visit(frontier, async node => {
+      const dest = key(await client.readContract({ ...snapshot, address: delegation, functionName: 'delegatedToAt', args: [node, close] }));
+      edges.set(node, dest); next.add(dest);
+    });
+    frontier = [...next].filter(node => !edges.has(node) && !participants?.has(node));
+  }
+  const supply = !enrolled || quorum !== 2 ? await client.readContract({ ...snapshot, address: token, functionName: 'totalSupplyAt', args: [close] }) : undefined;
+  const eligible = [...balances.values()].reduce((sum, balance) => sum + balance, 0n);
+  if (!enrolled && eligible !== supply) throw Error('Incomplete electorate: holder balances do not cover the closing supply.');
+  return { balances, holders, edges, eligible, supply };
+}
+
 export async function exportElection(client: PublicClient, track: Address, suggestions?: readonly Address[]) {
   const contract = { abi: rules, address: track };
   const close = await client.readContract({ ...contract, functionName: 'voteBlockEnd' });
-  if (await client.getBlockNumber({ cacheTime: 0 }) <= close) throw Error('The voting window has not closed');
+  // A mined closing block already includes its last votes. Waiting for another
+  // block would consume the only posting slot on some existing optimistic tracks.
+  if (await client.getBlockNumber({ cacheTime: 0 }) < close) throw Error('The voting window has not closed');
   const height = Number(close);
   if (!Number.isSafeInteger(height)) throw Error('Unsupported closing height');
   const blockHash = (await client.getBlock({ blockNumber: close })).hash;
@@ -112,33 +145,14 @@ export async function exportElection(client: PublicClient, track: Address, sugge
   }
   const replay = await replayInbox(chainId, track, inbox);
   if (replay.digest !== digest || replay.count !== count || nextBatch !== batches) throw Error('Reconstructed inbox does not match the sealed track');
-  if (enrolled && BigInt(enrolledHolders.size) !== await client.readContract({ ...query, functionName: 'enrolledCount' })) throw Error('Incomplete enrollment history');
-  const candidates = enrolled ? enrolledHolders : suggestions ? new Set(suggestions.map(a => key(getAddress(a)))) : await discoverHolders(client, token, close);
-  const balances = new Map<Address, bigint>();
-  const snapshot = { abi: weight, account: track, blockNumber: close };
-  await visit([...candidates], async holder => {
-    if (enrolled && !await client.readContract({ ...query, functionName: 'enrolled', args: [holder] })) throw Error('Unexpected enrolled holder');
-    const value = await client.readContract({ ...snapshot, address: token, functionName: 'balanceOfAt', args: [holder, close] });
-    if (enrolled || value > 0n) balances.set(holder, value);
-  });
-  const holders = [...balances.keys()].sort(), edges = new Map<Address, Address>();
-  let frontier = holders.filter(a => balances.get(a)! > 0n && !replay.choices.has(a));
-  while (frontier.length) {
-    const next = new Set<Address>();
-    await visit(frontier, async node => {
-      const dest = key(await client.readContract({ ...snapshot, address: delegation, functionName: 'delegatedToAt', args: [node, close] }));
-      edges.set(node, dest); next.add(dest);
-    });
-    frontier = [...next].filter(node => !edges.has(node) && !replay.choices.has(node));
-  }
-  const supply = !enrolled || quorum !== 2 ? await client.readContract({ ...snapshot, address: token, functionName: 'totalSupplyAt', args: [close] }) : undefined;
-  const eligible = enrolled ? [...balances.values()].reduce((sum, v) => sum + v, 0n) : supply!;
+  const { balances, holders, edges, eligible, supply } = await closingElectorate(client,
+    { track, token, delegation, close, enrolled, quorum }, enrolledHolders, suggestions, replay.choices);
   const totals = allocateWeight(balances, edges, replay.choices, eligible);
   const approved = quorum === 2 ? totals.approve > totals.reject : totals.approve > (quorum === 0 ? (3n * supply!) / 5n : supply! / 2n);
   const journalDigest = sha256(encodeAbiParameters(
     parseAbiParameters('uint256,address,bytes32,address,address,uint256,bytes32,bytes32,uint256,uint256,uint256[5]'),
     [BigInt(chainId), track, action, token, delegation, close, blockHash, digest, count, BigInt(quorum),
-      [totals.approve, totals.reject, totals.conflict, totals.unrepresented, totals.eligibleWeight]]
+      tallyKeys.map(k => totals[k]) as [bigint, bigint, bigint, bigint, bigint]]
   ));
   if ((await client.getBlock({ blockNumber: close })).hash !== blockHash) throw Error('Closing block reorganized during export. Retry.');
   const election: Election = { chainId, track, action, token, delegation, close: height, quorum, inbox, holders, nodes: [...edges.keys()].sort() };
