@@ -253,6 +253,23 @@ contract QuorumExceptionPackedTest is OptimisticFixture {
         _vote(track, voter, YES);
     }
 
+    function testFilteredTallySourceOnlyServesItsClosingBlock() public {
+        OptimisticProposal track = _withReserve(false);
+        _close(track);
+        uint256 close = track.voteBlockEnd();
+        assertEq(track.tallySource(), address(track));
+        assertEq(track.balanceOfAt(voter, close), 100);
+        assertEq(track.totalSupplyAt(close), 100);
+        vm.expectRevert(PackedProposal.SnapshotUnavailable.selector);
+        track.balanceOfAt(delegate, close - 1);
+        vm.expectRevert(PackedProposal.SnapshotUnavailable.selector);
+        track.balanceOfAt(voter, close + 1);
+        vm.expectRevert(PackedProposal.SnapshotUnavailable.selector);
+        track.totalSupplyAt(close - 1);
+        vm.expectRevert(PackedProposal.SnapshotUnavailable.selector);
+        track.totalSupplyAt(close + 1);
+    }
+
     function testCannotRotateToASingleClosingSnapshotEvenAtItsClose() public {
         democracy = _standalone(token, 0, IProposal.QuorumType.Absolute, new address[](0));
         Proposal externalTrack = _factory(address(0), false).createProposalWithExceptions(

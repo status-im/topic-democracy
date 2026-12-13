@@ -11,6 +11,8 @@ struct DelegationChoice {
     address defaultDelegate;
 }
 
+/// @dev The third field changes the selectors of spawnWithPolicy and initializeWithPolicy.
+/// Pass an empty quorumExceptions array to preserve the previous policy.
 struct SpawnPolicy {
     ERC20Token bondAsset;
     ProposalFactory proposalFactory;

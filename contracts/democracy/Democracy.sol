@@ -501,6 +501,7 @@ abstract contract DemocracyCore is QuorumPolicy {
 
 /// @notice Standalone deployment with an explicit initial list of ignored balance owners.
 contract Democracy is DemocracyCore {
+    /// @dev The previous ten-argument constructor ABI is incompatible. Append an empty array for no exclusions.
     constructor(
         MiniMeToken _token,
         DelegationFactory _delegationFactory,

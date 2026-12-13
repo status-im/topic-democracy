@@ -37,6 +37,7 @@ contract ProposalFactory is GovernanceInstanceFactory, ProposalCreator {
     constructor(Proposal implementation) GovernanceInstanceFactory(implementation) {}
 
     function supportsInterface(bytes4 interfaceId) public pure override returns (bool) {
+        // Older democracies probe the original one-method ProposalCreator ID, equal to createProposal's selector.
         return interfaceId == type(ProposalCreator).interfaceId || interfaceId == ProposalCreator.createProposal.selector
             || super.supportsInterface(interfaceId);
     }
