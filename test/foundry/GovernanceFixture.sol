@@ -55,6 +55,11 @@ abstract contract GovernanceFixture is Test {
         );
     }
 
+    function _one(address holder) internal pure returns (address[] memory holders) {
+        holders = new address[](1);
+        holders[0] = holder;
+    }
+
     function _mint(address recipient, uint256 amount) internal {
         vm.prank(tokenController);
         assertTrue(token.generateTokens(recipient, amount));

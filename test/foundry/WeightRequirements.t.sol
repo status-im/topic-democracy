@@ -105,7 +105,7 @@ contract WeightRequirementsTest is GovernanceFixture {
         DelegationChoice memory track = DelegationChoice(delegation, false, address(0));
         vm.expectRevert(PackedProposal.UnsupportedSource.selector);
         factory.spawnWithPolicy(DemocracyCore(address(0)), 0, nativeWeight, track, track, 0, SIMPLE,
-            [uint256(0), 5, 5], keccak256("manifest"), SpawnPolicy(ERC20Token(address(0)), pinned));
+            [uint256(0), 5, 5], keccak256("manifest"), SpawnPolicy(ERC20Token(address(0)), pinned, new address[](0)));
 
         SpawnedDemocracy democracy = _spawn(nativeWeight, SIMPLE, 0);
         vm.startPrank(address(democracy));

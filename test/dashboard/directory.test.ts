@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import {
-  createPublicClient, createTestClient, custom, getContract, http, parseAbi, parseEventLogs,
+  createPublicClient, createTestClient, custom, encodeFunctionData, getContract, http, parseAbi, parseEventLogs,
   publicActions, sha256, toHex, walletActions, zeroAddress, zeroHash,
 } from 'viem';
 import type { Address, EIP1193RequestFn, Hex } from 'viem';
@@ -19,9 +19,11 @@ import type { Manifest } from '../../storage/manifest.ts';
 
 const factoryAbi = parseAbi([
   'function spawn(address,bytes32,address,(address source,bool specialize,address defaultDelegate),(address source,bool specialize,address defaultDelegate),uint256,uint8,uint256[3],bytes32) returns (address)',
+  'function spawnWithPolicy(address,bytes32,address,(address source,bool specialize,address defaultDelegate),(address source,bool specialize,address defaultDelegate),uint256,uint8,uint256[3],bytes32,(address bondAsset,address proposalFactory,address[] quorumExceptions)) returns (address)',
   'event DemocracySpawned(address indexed democracy,address indexed parent,bytes32 indexed parentTopic,bytes32 manifestHash)',
 ]);
 const democracyAbi = parseAbi([
+  'function setQuorumExceptions(address[])',
   'function newProposalWithManifest(bytes32,address,bytes,uint256,bytes32)',
   'function addTopicWithManifest(bytes32,address,bytes32,uint256,uint8,uint256[3],address[],bytes4[],bytes32)',
 ]);
@@ -40,11 +42,19 @@ test('directory follows canonical logs and verifies metadata independently of wa
     if (port) { rpcUrl = 'http://127.0.0.1:' + port; break; }
   }
   assert.ok(rpcUrl);
+  const reserve = toHex(7, { size: 20 });
+  const previous = process.env.TOPIC_QUORUM_EXCEPTIONS;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TOPIC_QUORUM_EXCEPTIONS;
+    else process.env.TOPIC_QUORUM_EXCEPTIONS = previous;
+  });
+  process.env.TOPIC_QUORUM_EXCEPTIONS = [reserve, reserve].join(',');
   const config = { ...await deployLocal(rpcUrl, join(dir, 'deployment.json')), gateways: [] };
   const chain = createTestClient({ mode: 'anvil', chain: foundry, transport: http(rpcUrl), cacheTime: 0 })
     .extend(publicActions).extend(walletActions);
   const [account] = await chain.getAddresses();
   const rpc = http(rpcUrl)({}).request;
+  const historicalInputs = new Map<Hex, Hex>();
   const ranges: { from: bigint; to: bigint; succeeded: boolean }[] = [];
   const publicOnly = custom({ request: (async (args: Parameters<EIP1193RequestFn>[0]) => {
     assert.ok(['eth_getBlockByNumber','eth_getLogs','eth_call','eth_getTransactionByHash','eth_getTransactionReceipt'].includes(args.method),
@@ -55,6 +65,10 @@ test('directory follows canonical logs and verifies metadata independently of wa
       const succeeded = to - from < 3n;
       ranges.push({ from, to, succeeded });
       if (!succeeded) throw new Error('Provider allows at most three blocks per query.');
+    }
+    if (args.method === 'eth_getTransactionByHash') {
+      const input = historicalInputs.get((args.params as [Hex])[0]);
+      if (input) return { ...await rpc(args), input };
     }
     return rpc(args);
   }) as EIP1193RequestFn }, { retryCount: 0 });
@@ -76,11 +90,13 @@ test('directory follows canonical logs and verifies metadata independently of wa
   const index = new GovernanceIndex(reader, config, store);
   const factory = getContract({ address: config.addresses.DemocracyFactory, abi: factoryAbi, client: chain });
   const fresh = { source: zeroAddress, specialize: true, defaultDelegate: zeroAddress };
-  const launch = async (parent: Address, title: string, override: Manifest['context'] = {}) => {
+  const launch = async (parent: Address, title: string, override: Manifest['context'] = {}, exceptions?: Address[]) => {
     const digest = save({ version: 1, kind: 'democracy', chainId: foundry.id, title, description: '',
       context: { parent, parentTopic: zeroHash, token: config.addresses.MiniMeToken, approval: fresh, veto: fresh, ...override } });
-    const hash = await factory.write.spawn([parent, zeroHash, config.addresses.MiniMeToken, fresh, fresh,
-      0n, 2, [3n, 7n, 12n], digest], { account });
+    const args = [parent, zeroHash, config.addresses.MiniMeToken, fresh, fresh, 0n, 2, [3n, 7n, 12n], digest] as const;
+    const hash = exceptions
+      ? await factory.write.spawnWithPolicy([...args, { bondAsset: zeroAddress, proposalFactory: zeroAddress, quorumExceptions: exceptions }], { account })
+      : await factory.write.spawn(args, { account });
     const receipt = await chain.waitForTransactionReceipt({ hash });
     assert.equal(receipt.status, 'success');
     return parseEventLogs({ abi: factoryAbi, logs: receipt.logs })[0].args.democracy;
@@ -89,6 +105,7 @@ test('directory follows canonical logs and verifies metadata independently of wa
   await chain.mine({ blocks: 11 });
   const bootstrap = await index.scan();
   assert.deepEqual(bootstrap.directory.democracies.map(d => d.address), [config.addresses.Democracy]);
+  assert.deepEqual(bootstrap.directory.democracies[0].quorumExceptions, [reserve]);
   assert.ok(ranges.some(r => !r.succeeded));
   assert.ok(ranges.filter(r => r.succeeded).every(r => r.to - r.from < 3n));
   const snapshot = await chain.snapshot();
@@ -102,7 +119,7 @@ test('directory follows canonical logs and verifies metadata independently of wa
 
   await chain.revert({ id: snapshot });
   const rootPolicy = { stake: '0', quorum: 2, startDelay: '3', votingDelay: '7', tabulationDelay: '12' };
-  const sibling = await launch(config.addresses.Democracy, 'Replacement child', { policy: rootPolicy });
+  const sibling = await launch(config.addresses.Democracy, 'Replacement child', { policy: rootPolicy, quorumExceptions: [] });
   assert.equal(sibling, child, 'A different history can reuse the same contract address');
   await chain.mine({ blocks: 2 });
   ranges.length = 0;
@@ -110,6 +127,8 @@ test('directory follows canonical logs and verifies metadata independently of wa
   assert.ok(ranges.some(r => r.from === BigInt(config.deploymentBlock)), 'Replay begins at the configured block');
   const directory = await index.hydrate(canonical.directory);
   assert.deepEqual(directory.democracies.map(d => d.title), ['Root democracy','Replacement child']);
+  assert.deepEqual(directory.democracies[0].quorumExceptions, [reserve]);
+  assert.deepEqual(directory.democracies[1].quorumExceptions ?? [], []);
   assert.ok(!directory.topics.some(topic => topic.democracy === grandchild));
 
   const democracy = getContract({ address: child, abi: democracyAbi, client: chain });
@@ -118,10 +137,15 @@ test('directory follows canonical logs and verifies metadata independently of wa
   const badParent = await launch(child, 'Misstated parent', { parent: config.addresses.Democracy });
   const misplaced = await launch(child, 'Misstated parent topic', { parentTopic: sha256('0xff') });
   const badPolicy = await launch(child, 'Misstated quorum', { policy: { ...rootPolicy, quorum: 1 } });
+  const badExceptions = await launch(child, 'Misstated exclusions', { quorumExceptions: [account] });
+  const matchingSet = await launch(child, 'Overlapping roles',
+    { quorumExceptions: [account.toLowerCase(), reserve, '0x' + account.slice(2).toUpperCase()] }, [reserve, account, reserve]);
+  const omittedSet = await launch(child, 'Missing reserve', { quorumExceptions: [] }, [reserve]);
   // Seed governed topics directly on the isolated fixture. The viem governance suite
   // independently exercises exactly this self-call through a passed proposal.
   await chain.setBalance({ address: child, value: 10n ** 18n });
   await chain.impersonateAccount({ address: child });
+  await chain.waitForTransactionReceipt({ hash: await democracy.write.setQuorumExceptions([[account]], { account: child }) });
   const policy = { ...rootPolicy, stake: '100' };
   const invalid: Manifest['context'][] = [
     { democracy: config.addresses.Democracy }, { topic: zeroHash }, { parent: sha256('0xee') },
@@ -140,7 +164,7 @@ test('directory follows canonical logs and verifies metadata independently of wa
   await chain.stopImpersonatingAccount({ address: child });
   const raw = (await index.scan()).directory;
   const amended = await index.hydrate(raw);
-  for (const address of [authorities, badVeto, badParent, misplaced, badPolicy]) {
+  for (const address of [authorities, badVeto, badParent, misplaced, badPolicy, badExceptions]) {
     const launch = amended.democracies.find(d => d.address === address)!;
     assert.ok(launch.metadataError, 'Mismatched launch context must not supply trusted labels');
     assert.equal(launch.manifest, undefined);
@@ -151,6 +175,11 @@ test('directory follows canonical logs and verifies metadata independently of wa
   // Pruned transaction bodies still leave the root topic available to validate policy.
   const withoutLaunch = (address: Address) => index.enrich({ ...raw.democracies.find(d => d.address === address)!, launch: undefined }, 'democracy');
   assert.match((await withoutLaunch(badPolicy)).metadataError ?? '', /policy/);
+  assert.match((await withoutLaunch(badExceptions)).metadataError ?? '', /quorum exceptions/);
+  assert.match((await withoutLaunch(omittedSet)).metadataError ?? '', /quorum exceptions/);
+  assert.equal(amended.democracies.find(d => d.address === matchingSet)!.manifest?.title, 'Overlapping roles');
+  assert.equal((await withoutLaunch(matchingSet)).manifest?.title, 'Overlapping roles');
+  assert.deepEqual((await withoutLaunch(sibling)).quorumExceptions, [account]);
   assert.equal((await withoutLaunch(sibling)).manifest?.title, 'Replacement child');
   for (const [i, id] of topicIds.entries()) {
     const topic = amended.topics.find(t => t.id === id)!;
@@ -214,4 +243,16 @@ test('directory follows canonical logs and verifies metadata independently of wa
   assert.equal(rechecked.proposals[0].verified, false);
   assert.equal(rechecked.proposals[0].manifest, undefined);
   assert.match(rechecked.proposals[0].metadataError ?? '', /on-chain action/);
+
+  // Replay the original two-field spawnWithPolicy calldata against an equivalent launch event.
+  const legacy = parseAbi(['function spawnWithPolicy(address,bytes32,address,(address,bool,address),(address,bool,address),uint256,uint8,uint256[3],bytes32,(address,address))']);
+  const role = [zeroAddress, true, zeroAddress] as const;
+  const digest = save({ version: 1, kind: 'democracy', chainId: foundry.id, title: 'Legacy', description: '' });
+  const hash = await factory.write.spawn([child, zeroHash, config.addresses.MiniMeToken, fresh, fresh, 0n, 2, [3n, 7n, 12n], digest], { account });
+  await chain.waitForTransactionReceipt({ hash });
+  historicalInputs.set(hash, encodeFunctionData({ abi: legacy, functionName: 'spawnWithPolicy',
+    args: [child, zeroHash, config.addresses.MiniMeToken, role, role, 0n, 2, [3n, 7n, 12n], digest, [zeroAddress, zeroAddress]] }));
+  const last = (await index.scan()).directory.democracies.at(-1)!;
+  assert.equal(last.launch?.proposalFactory, zeroAddress);
+  assert.deepEqual(last.quorumExceptions ?? [], []);
 });

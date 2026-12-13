@@ -28,6 +28,10 @@ async function prepareERC20Proposal(t: TestContext, mode: 'whole' | 'enrolled' |
     'function results(uint8) view returns (uint256)', 'function transfer(address,uint256) returns (bool)']);
   const minted = await client.writeContract({ address: token, abi, functionName: 'mint', args: [100n], account: holder });
   assert.equal((await client.waitForTransactionReceipt({ hash: minted })).status, 'success');
+  if (mode === 'claims') {
+    const reserve = await client.writeContract({ address: token, abi, functionName: 'mint', args: [900n], account: relayer });
+    assert.equal((await client.waitForTransactionReceipt({ hash: reserve })).status, 'success');
+  }
   const context = await browser.newContext();
   await installWallet(context);
   const page = await context.newPage();
@@ -68,6 +72,7 @@ async function prepareERC20Proposal(t: TestContext, mode: 'whole' | 'enrolled' |
   } else if (mode === 'enrolled') {
     await page.getByLabel('Ballot processing').selectOption(addresses.EnrolledProposalFactory);
   } else {
+    await page.getByLabel('Excluded accounts').fill(relayer + '\n' + getAddress(relayer));
     await page.getByLabel('Start delay (blocks)').fill('8');
     await page.getByLabel('Tabulation period (blocks)').fill('3');
     await press('Review sub-democracy');
@@ -76,6 +81,7 @@ async function prepareERC20Proposal(t: TestContext, mode: 'whole' | 'enrolled' |
   }
   await page.getByLabel('Tabulation period (blocks)').fill(mode === 'claims' ? '4' : '1');
   await press('Review sub-democracy');
+  if (mode === 'claims') await expect(page.locator('.review code').filter({ hasText: getAddress(relayer) })).toHaveCount(1, wait);
   await press('Create sub-democracy');
   const childLink = page.getByRole('link', { name: 'Open sub-democracy' });
   await expect(childLink).toBeVisible(wait);
@@ -83,6 +89,7 @@ async function prepareERC20Proposal(t: TestContext, mode: 'whole' | 'enrolled' |
   const adapter = await client.readContract({ address: child, abi, functionName: 'token' });
   assert.equal(await client.readContract({ address: adapter, abi: storageWeightAbi, functionName: 'asset' }), getAddress(token));
   await childLink.click();
+  if (mode === 'claims') await expect(page.locator('dd').filter({ hasText: getAddress(relayer) })).toBeVisible(wait);
   await page.getByRole('link', { name: 'New proposal' }).first().click();
   await page.getByLabel('Proposal name').fill('Authorize an allowance');
   await page.getByRole('combobox', { name: /^Action/ }).selectOption('advanced');
@@ -96,7 +103,7 @@ async function prepareERC20Proposal(t: TestContext, mode: 'whole' | 'enrolled' |
   return { client, rpcUrl, relayer, holder, page, wait, press, advance, token, abi, child, adapter, proposalLink, proposal };
 }
 
-test('an unused ERC-20 claims veto expires after its snapshot window and the approved action executes',
+test('ERC-20 claims use the exception proof after tabulation while an unused veto expires without proofs',
   { timeout: 120_000 }, async t => {
     const { client, relayer, holder, page, wait, press, advance, token, child, adapter, proposalLink, proposal } =
       await prepareERC20Proposal(t, 'claims');
@@ -111,19 +118,40 @@ test('an unused ERC-20 claims veto expires after its snapshot window and the app
     const vetoClose = await client.readContract({ address: veto, abi, functionName: 'voteBlockEnd' });
     assert.equal(vetoClose, close + 8n);
     await advance(await client.readContract({ address: proposal, abi, functionName: 'blockStart' }));
-    await client.writeContract({ address: proposal, abi, functionName: 'voteDirect', args: [2], account: holder });
+    // Anvil can return a hash before mining the vote. Measuring the gap too early would
+    // advance one block too far and leave no slot for tabulation after the two proofs.
+    const vote = await client.writeContract({ address: proposal, abi, functionName: 'voteDirect', args: [2], account: holder });
+    assert.equal((await client.waitForTransactionReceipt({ hash: vote })).status, 'success');
     await advance(close + 1n);
+    assert.equal(await client.getBlockNumber(), close + 1n);
     await proposalLink.click();
-    await page.getByLabel('Voter or token holder').fill(holder);
+    // The connected account is excluded on this track. Only eligible balances can be tabulated.
+    const direct = page.getByRole('button', { name: 'Tabulate direct vote' });
+    const delegated = page.getByRole('button', { name: 'Tabulate delegated weight' });
+    const owner = page.getByLabel('Voter or token holder');
+    await expect(page.getByRole('button', { name: /Prove excluded balance for/ })).toBeEnabled(wait);
+    await expect(page.getByText(/This balance is excluded from direct and delegated totals/)).toBeVisible(wait);
+    await expect(direct).toBeDisabled(wait);
+    await expect(delegated).toBeDisabled(wait);
+    await owner.fill(relayer.toLowerCase());
+    await expect(direct).toBeDisabled(wait);
+    await owner.fill(holder);
+    await expect(direct).toBeEnabled(wait);
+    await expect(delegated).toBeEnabled(wait);
     await press('Prove ERC-20 balance');
     await expect(page.getByRole('status').filter({ hasText: /balance for.*100 base units/ })).toBeVisible(wait);
+    assert.equal(await client.getBlockNumber(), close + 3n);
     await press('Tabulate direct vote');
     await expect(page.getByText('Direct vote tabulated.')).toBeVisible(wait);
     assert.equal(await client.getBlockNumber(), close + 4n);
     await expect(page.getByText('Tally pending', { exact: true })).toBeVisible(wait);
     await expect(page.getByRole('button', { name: 'Finalize track' })).toBeDisabled(wait);
     await press('Prove ERC-20 supply');
-    await expect(page.getByRole('status').filter({ hasText: /supply proven.*100 base units/ })).toBeVisible(wait);
+    await expect(page.getByRole('status').filter({ hasText: /supply proven.*1000 base units/ })).toBeVisible(wait);
+    await expect(page.getByRole('button', { name: 'Finalize track' })).toBeDisabled(wait);
+    await page.getByRole('button', { name: /Prove excluded balance for/ }).click();
+    await expect(page.getByRole('status').filter({ hasText: /balance for.*900 base units/ })).toBeVisible(wait);
+    await expect(page.getByText('Your balance is excluded', { exact: true })).toBeVisible(wait);
     await press('Finalize track');
     await expect(page.getByText('Approved', { exact: true })).toBeVisible(wait);
     await page.getByLabel('Ballot track').selectOption('veto');

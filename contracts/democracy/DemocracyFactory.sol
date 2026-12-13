@@ -11,9 +11,12 @@ struct DelegationChoice {
     address defaultDelegate;
 }
 
+/// @dev The third field changes the selectors of spawnWithPolicy and initializeWithPolicy.
+/// Pass an empty quorumExceptions array to preserve the previous policy.
 struct SpawnPolicy {
     ERC20Token bondAsset;
     ProposalFactory proposalFactory;
+    address[] quorumExceptions;
 }
 
 /// @dev The factory creates and initializes each ERC-1167 clone in the same transaction.
@@ -36,7 +39,8 @@ contract SpawnedDemocracy is DemocracyCore {
         IProposal.QuorumType quorum,
         uint256[3] calldata periods
     ) external {
-        _initialize(votingToken, approval, veto, stake, quorum, periods, SpawnPolicy(ERC20Token(address(0)), proposalsFactory));
+        _initialize(votingToken, approval, veto, stake, quorum, periods,
+            SpawnPolicy(ERC20Token(address(0)), proposalsFactory, new address[](0)));
     }
 
     function initializeWithPolicy(
@@ -62,7 +66,7 @@ contract SpawnedDemocracy is DemocracyCore {
     ) private {
         require(msg.sender == factory && address(token) == address(0), "Unauthorized");
         require(periods[1] != 0, "Missing voting period");
-        _initializeAssets(votingToken);
+        _initializeAssets(votingToken, policy.quorumExceptions);
         if (address(policy.bondAsset) != address(0)) _configureBondAsset(policy.bondAsset);
         ProposalFactory selectedFactory = address(policy.proposalFactory) == address(0) ? proposalsFactory : policy.proposalFactory;
         _registerWeightRequirements(stake, quorum);
@@ -125,7 +129,7 @@ contract DemocracyFactory {
         emit DemocracySpawned(address(democracy), address(parent), parentTopic, manifestHash);
     }
 
-    /// @notice Spawn with an independent bond asset and an optional tally factory for the root topic.
+    /// @notice Set the initial quorum exceptions, bond asset and optional tally factory for the root topic.
     function spawnWithPolicy(
         DemocracyCore parent,
         bytes32 parentTopic,

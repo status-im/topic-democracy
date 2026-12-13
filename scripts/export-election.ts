@@ -1,11 +1,14 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { createPublicClient, encodeAbiParameters, getAddress, http, keccak256, parseAbi, parseAbiItem, parseAbiParameters, sha256, zeroAddress } from 'viem';
 import type { Address, PublicClient } from 'viem';
+import { legacyTrackFallback } from '../utils/legacyTrack.ts';
+import { MAX_QUORUM_EXCEPTIONS } from '../app/model.ts';
 import { allocateWeight, key, replayInbox, tallyKeys, type Election, type InboxEntry } from '../utils/referenceTally.ts';
 
 const rules = parseAbi([
   'function voteBlockEnd() view returns (uint256)', 'function blockStart() view returns (uint256)',
-  'function token() view returns (address)', 'function delegation() view returns (address)', 'function dataHash() view returns (bytes32)',
+  'function token() view returns (address)', 'function tallySource() view returns (address)',
+  'function delegation() view returns (address)', 'function dataHash() view returns (bytes32)',
   'function quorum() view returns (uint8)', 'function pinnedSource() view returns (address)', 'function enrollmentRequired() view returns (bool)',
   'function inboxDigest() view returns (bytes32)', 'function inboxCount() view returns (uint256)', 'function batchCount() view returns (uint256)',
   'function enrolledCount() view returns (uint256)', 'function enrolled(address) view returns (bool)'
@@ -15,6 +18,7 @@ const inboxEvents = parseAbi([
   'event Voted(uint8 indexed vote,address voter)', 'event HolderEnrolled(address indexed holder)'
 ]);
 const weight = parseAbi([
+  'function quorumExceptions() view returns (address[])',
   'function asset() view returns (address)',
   'function balanceOfAt(address,uint256) view returns (uint256)', 'function totalSupplyAt(uint256) view returns (uint256)',
   'function creationBlock() view returns (uint256)', 'function parentToken() view returns (address)',
@@ -81,6 +85,24 @@ async function visit<T>(items: readonly T[], fn: (item: T) => Promise<void>) {
   for (let i = 0; i < items.length; i += 24) await Promise.all(items.slice(i, i + 24).map(fn));
 }
 
+async function closingSupply(client: PublicClient, track: Address, assetSource: Address, tallySource: Address, close: bigint) {
+  const source = { address: assetSource, abi: weight, account: track, blockNumber: close };
+  const supply = await client.readContract({ ...source, functionName: 'totalSupplyAt', args: [close] });
+  if (tallySource === assetSource) return supply;
+
+  // The track's cache is populated only after close. Reproduce its deductions with one
+  // historical call per owner so deep MiniMe ancestry cannot exhaust a single call's gas.
+  const owners = await client.readContract({ ...source, address: track, functionName: 'quorumExceptions' });
+  if (!owners.length || owners.length > MAX_QUORUM_EXCEPTIONS || owners.includes(zeroAddress) || new Set(owners.map(key)).size !== owners.length) {
+    throw Error('Invalid quorum exceptions on filtered track');
+  }
+  const balances = await Promise.all(owners.map(owner =>
+    client.readContract({ ...source, functionName: 'balanceOfAt', args: [owner, close] })));
+  const excluded = balances.reduce((sum, value) => sum + value, 0n);
+  if (excluded > supply) throw Error('Excluded balances exceed the reported supply at closing');
+  return supply - excluded;
+}
+
 export async function exportElection(client: PublicClient, track: Address, suggestions?: readonly Address[]) {
   const contract = { abi: rules, address: track };
   const close = await client.readContract({ ...contract, functionName: 'voteBlockEnd' });
@@ -91,15 +113,21 @@ export async function exportElection(client: PublicClient, track: Address, sugge
   if (!Number.isSafeInteger(height)) throw Error('Unsupported closing height');
   const blockHash = (await client.getBlock({ blockNumber: close })).hash;
   const query = { ...contract, blockNumber: close };
-  const [chainId, start, token, delegation, action, quorum, enrolled, pinned, digest, count, batches] = await Promise.all([
+  const [chainId, start, assetSource, reportedSource, delegation, action, quorum, enrolled, pinned, digest, count, batches] = await Promise.all([
     client.getChainId(), client.readContract({ ...query, functionName: 'blockStart' }),
-    client.readContract({ ...query, functionName: 'token' }), client.readContract({ ...query, functionName: 'delegation' }),
+    client.readContract({ ...query, functionName: 'token' }),
+    client.readContract({ ...query, functionName: 'tallySource' }).catch(error => legacyTrackFallback(client, query, error)),
+    client.readContract({ ...query, functionName: 'delegation' }),
     client.readContract({ ...query, functionName: 'dataHash' }), client.readContract({ ...query, functionName: 'quorum' }),
     client.readContract({ ...query, functionName: 'enrollmentRequired' }), client.readContract({ ...query, functionName: 'pinnedSource' }),
     client.readContract({ ...query, functionName: 'inboxDigest' }), client.readContract({ ...query, functionName: 'inboxCount' }),
     client.readContract({ ...query, functionName: 'batchCount' })
   ]);
-  if ((!enrolled || pinned !== zeroAddress) && pinned !== token) throw Error('Track is not configured for this weight source');
+  // Discover holders on the original asset. The journal and guest use the track itself as
+  // the weight source when it filters a frozen list of quorum exceptions.
+  const tallySource = reportedSource ?? assetSource;
+  if ((!enrolled || pinned !== zeroAddress) && pinned !== assetSource) throw Error('Track is not configured for this weight source');
+  if (tallySource !== assetSource && key(tallySource) !== key(track)) throw Error('Unexpected tally source');
   const inbox: InboxEntry[] = [], enrolledHolders = new Set<Address>();
   let nextBatch = 0n;
   for await (const log of logRanges(start, close, async (fromBlock, toBlock) => {
@@ -115,12 +143,12 @@ export async function exportElection(client: PublicClient, track: Address, sugge
   const replay = await replayInbox(chainId, track, inbox);
   if (replay.digest !== digest || replay.count !== count || nextBatch !== batches) throw Error('Reconstructed inbox does not match the sealed track');
   if (enrolled && BigInt(enrolledHolders.size) !== await client.readContract({ ...query, functionName: 'enrolledCount' })) throw Error('Incomplete enrollment history');
-  const candidates = enrolled ? enrolledHolders : suggestions ? new Set(suggestions.map(a => key(getAddress(a)))) : await discoverHolders(client, token, close);
+  const candidates = enrolled ? enrolledHolders : suggestions ? new Set(suggestions.map(a => key(getAddress(a)))) : await discoverHolders(client, assetSource, close);
   const balances = new Map<Address, bigint>();
   const snapshot = { abi: weight, account: track, blockNumber: close };
   await visit([...candidates], async holder => {
     if (enrolled && !await client.readContract({ ...query, functionName: 'enrolled', args: [holder] })) throw Error('Unexpected enrolled holder');
-    const value = await client.readContract({ ...snapshot, address: token, functionName: 'balanceOfAt', args: [holder, close] });
+    const value = await client.readContract({ ...snapshot, address: tallySource, functionName: 'balanceOfAt', args: [holder, close] });
     if (enrolled || value > 0n) balances.set(holder, value);
   });
   const holders = [...balances.keys()].sort(), edges = new Map<Address, Address>();
@@ -133,17 +161,17 @@ export async function exportElection(client: PublicClient, track: Address, sugge
     });
     frontier = [...next].filter(node => !edges.has(node) && !replay.choices.has(node));
   }
-  const supply = !enrolled || quorum !== 2 ? await client.readContract({ ...snapshot, address: token, functionName: 'totalSupplyAt', args: [close] }) : undefined;
+  const supply = !enrolled || quorum !== 2 ? await closingSupply(client, track, assetSource, tallySource, close) : undefined;
   const eligible = enrolled ? [...balances.values()].reduce((sum, v) => sum + v, 0n) : supply!;
   const totals = allocateWeight(balances, edges, replay.choices, eligible);
   const approved = quorum === 2 ? totals.approve > totals.reject : totals.approve > (quorum === 0 ? (3n * supply!) / 5n : supply! / 2n);
   const journalDigest = sha256(encodeAbiParameters(
     parseAbiParameters('uint256,address,bytes32,address,address,uint256,bytes32,bytes32,uint256,uint256,uint256[5]'),
-    [BigInt(chainId), track, action, token, delegation, close, blockHash, digest, count, BigInt(quorum),
+    [BigInt(chainId), track, action, tallySource, delegation, close, blockHash, digest, count, BigInt(quorum),
       tallyKeys.map(k => totals[k]) as [bigint, bigint, bigint, bigint, bigint]]
   ));
   if ((await client.getBlock({ blockNumber: close })).hash !== blockHash) throw Error('Closing block reorganized during export. Retry.');
-  const election: Election = { chainId, track, action, token, delegation, close: height, quorum, inbox, holders, nodes: [...edges.keys()].sort() };
+  const election: Election = { chainId, track, action, token: tallySource, delegation, close: height, quorum, inbox, holders, nodes: [...edges.keys()].sort() };
   return { election, report: { blockHash, enrolled, digest, journalDigest, count, batches, voters: replay.choices.size, eligibleHolders: holders.length,
     nodes: edges.size, ...totals, supply, approved } };
 }

@@ -13,7 +13,7 @@ import {ProposalFactory} from "../contracts/democracy/proposal/ProposalFactory.s
 import {PackedProposalFactory, EnrolledProposalFactory} from "../contracts/democracy/proposal/PackedProposalFactory.sol";
 import {NativeETHWeight} from "../contracts/democracy/weight/NativeETHWeight.sol";
 import {ERC20StorageWeightFactory} from "../contracts/democracy/weight/ERC20StorageWeightFactory.sol";
-import {DemocracyFactory, DemocracyCore, DelegationChoice} from "../contracts/democracy/DemocracyFactory.sol";
+import {DemocracyFactory, DemocracyCore, DelegationChoice, SpawnPolicy} from "../contracts/democracy/DemocracyFactory.sol";
 
 contract DeployLocal is Script {
     function run() external {
@@ -29,7 +29,11 @@ contract DeployLocal is Script {
         ProposalFactory proposals = new ProposalFactory(new Proposal());
         DemocracyFactory democracies = new DemocracyFactory(delegations, proposals);
         DelegationChoice memory fresh = DelegationChoice(IDelegation(address(0)), true, address(0));
-        democracies.spawn(
+        SpawnPolicy memory policy;
+        if (vm.envExists("TOPIC_QUORUM_EXCEPTIONS")) {
+            policy.quorumExceptions = vm.envAddress("TOPIC_QUORUM_EXCEPTIONS", ",");
+        }
+        democracies.spawnWithPolicy(
             DemocracyCore(address(0)),
             bytes32(0),
             token,
@@ -38,7 +42,8 @@ contract DeployLocal is Script {
             0,
             IProposal.QuorumType.Simple,
             [uint256(3), 7, 12],
-            bytes32(0)
+            bytes32(0),
+            policy
         );
         new NativeETHWeight();
         new ERC20StorageWeightFactory();

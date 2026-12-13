@@ -2,7 +2,7 @@
 pragma solidity 0.9.0;
 
 import {Vm} from "forge-std/Vm.sol";
-import {GovernanceFixture, Proposal, IDelegation} from "./GovernanceFixture.sol";
+import {GovernanceFixture, Proposal, IDelegation, IProposal} from "./GovernanceFixture.sol";
 import {ProposalFactory} from "../../contracts/democracy/proposal/ProposalFactory.sol";
 import {Democracy, DemocracyCore} from "../../contracts/democracy/Democracy.sol";
 import {MiniMeToken} from "../../contracts/token/MiniMeToken.sol";
@@ -17,26 +17,33 @@ abstract contract DemocracyFixture is GovernanceFixture {
 
     function setUp() public virtual override {
         super.setUp();
-        democracy = Democracy(
+        democracy = _standalone(token, STAKE, SIMPLE, new address[](0));
+        _mint(voter, 100);
+        vm.prank(voter);
+        token.approve(address(democracy), 100);
+    }
+
+    function _standalone(MiniMeToken source, uint256 stake, IProposal.QuorumType quorum, address[] memory ignored)
+        internal returns (Democracy)
+    {
+        return Democracy(
             deployCode(
                 "Democracy.sol:Democracy",
                 abi.encode(
-                    token,
+                    source,
                     delegationFactory,
                     proposalFactory,
                     IDelegation(address(0)),
                     IDelegation(address(0)),
-                    STAKE,
-                    SIMPLE,
+                    stake,
+                    quorum,
                     START_DELAY,
                     VOTING_DELAY,
-                    TABULATION_DELAY
+                    TABULATION_DELAY,
+                    ignored
                 )
             )
         );
-        _mint(voter, 100);
-        vm.prank(voter);
-        token.approve(address(democracy), 100);
     }
 
     function _propose(bytes32 topic, address destination, bytes memory data)

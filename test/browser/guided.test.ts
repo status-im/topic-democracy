@@ -4,6 +4,7 @@ import { expect } from '@playwright/test';
 import { getAddress, parseAbi, parseAbiItem, toFunctionSelector, zeroHash } from 'viem';
 import type { Address, Hash } from 'viem';
 import { dashboardFixture } from './fixture.ts';
+import { governance, track } from '../../app/actions-ui/contracts.ts';
 
 const abi = parseAbi([
   'function mint(uint256)', 'function blockStart() view returns (uint256)', 'function voteBlockEnd() view returns (uint256)',
@@ -14,7 +15,7 @@ const abi = parseAbi([
 const created = parseAbiItem('event ProposalCreated(address indexed approval,address indexed veto,bytes32 indexed topic,bytes32 manifestHash)');
 const topicCreated = parseAbiItem('event TopicCreated(bytes32 indexed topic,bytes32 indexed parent,bytes32 manifestHash)');
 
-test('guided topic and permission proposals execute and standalone delegation can be reused', { timeout: 160_000 }, async t => {
+test('guided topic, permission and quorum exception proposals execute and standalone delegation can be reused', { timeout: 160_000 }, async t => {
   const { url, browser, client, manifest: { addresses }, installWallet } = await dashboardFixture(t);
   const [account, steward] = await client.getAddresses();
   const democracy = addresses.Democracy;
@@ -89,4 +90,22 @@ test('guided topic and permission proposals execute and standalone delegation ca
   await page.getByLabel('Permission', { exact: true }).selectOption('false');
   await pass(await propose());
   assert.equal(await allowed(), false);
+
+  async function changeExceptions(expected: string, replacement: string) {
+    await page.goto(root);
+    await page.getByRole('link', { name: 'New proposal' }).first().click();
+    await page.getByLabel('Proposal name').fill('Update excluded accounts');
+    await page.getByLabel('Action', { exact: true }).selectOption('exceptions');
+    const accounts = page.getByLabel('Excluded accounts');
+    await expect(accounts).toHaveValue(expected, { timeout: 15_000 });
+    await accounts.fill(replacement);
+    const approval = await propose();
+    await pass(approval);
+    const current = await client.readContract({ abi: governance, address: democracy, functionName: 'quorumExceptions' });
+    assert.deepEqual(current, replacement ? [replacement] : []);
+    const frozen = await client.readContract({ abi: track, address: approval, functionName: 'quorumExceptions' });
+    assert.deepEqual(frozen, expected ? [expected] : []);
+  }
+  await changeExceptions('', getAddress(steward));
+  await changeExceptions(getAddress(steward), '');
 });

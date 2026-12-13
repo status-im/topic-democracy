@@ -88,6 +88,20 @@ Sub democracies can implement their own rules and become governed by the same tr
 
 ### Methodology
 
+#### Quorum exceptions
+
+Set **Excluded accounts** when spawning a democracy. To replace the list later, open **New proposal → Change quorum exceptions**. Clear the field to remove all exceptions. Only a successful call by the democracy to its own `setQuorumExceptions(address[])` changes the list. Root proposals have permission by default. Other topics need permission to call that selector on their democracy.
+
+Each democracy starts with its own list, empty by default. The standalone `Democracy` constructor takes the initial addresses as its last argument. For clones, use `spawnWithPolicy` with `SpawnPolicy.quorumExceptions`, or `spawn` for an empty list. On Anvil, set `TOPIC_QUORUM_EXCEPTIONS` to comma-separated addresses before `npm run deploy:local` to configure the root. Supply at most 32 nonzero addresses per call to bound the number of closing balance reads. Repeated addresses count once.
+
+Both tracks keep the list in force when the proposal was created. Each track reads its own closing balances. A listed owner's balance has zero voting weight, including through signatures and delegation. That owner can still represent other holders. With 1,000 units outstanding and 900 excluded, 51 approvals pass absolute majority and 61 pass qualified majority. Simple majority compares eligible approvals and rejections. [Policy and SNT examples](doc/Topic%20Democracy.md#quorum-exceptions) · [Contract tests](test/foundry/QuorumExceptions.t.sol)
+
+For supply-based voting, use a source whose excluded balances can be subtracted from its reported supply at every close. The dashboard checks only the current snapshot during review. If the excluded balances exceed the closing supply, any tally that needs that supply reverts with `InvalidQuorumSupply()` and stays unfinished. Treating an invalid veto as rejected could let an approved action execute.
+
+For a packed pair, anyone can call `cancelUnfinishedProposal(approval)` from `unfinishedCancellationBlock(approval)` while either track remains unfinished. This refunds the proposal deposit without executing the action. Claims pairs have no cancellation path. If the closing values are permanently inconsistent, the pair and any deposit remain locked. Batching or changing the exception list cannot repair a frozen snapshot. For future proposals, choose a compatible adapter or use simple majority with enrollment.
+
+If a long chain of MiniMe ancestors makes settlement too expensive, open **Process excluded balances in batches** after voting closes. Anyone can call `cacheQuorumExceptions(maxAccounts)` on the track to save the next closing balances. Check `cachedExceptionCount()` for progress and use a smaller batch if needed. A partial batch leaves the remaining reads to the usual supply calculation. Approval and veto have independent caches.
+
 #### Gasless voting
 
 Sign the EIP-712 message `Ballot(uint8 choice)` with choice 1 for Reject or 2 for Approve. The domain has name `Topic Democracy`, version `1`, the voting chain ID, and the proposal instance as `verifyingContract`. Pass the result of `ballot(chainId, proposal, choice)` to viem's `signTypedData`. [Ballot helpers](utils/signedVote.ts)
@@ -169,7 +183,9 @@ Each governance module has three parts. The interface defines the external votin
 
 Deploy `Proposal` and `Delegation` once each, then pass the matching implementation to each factory's one-argument constructor. The clone constructor runs the initializer against that implementation in the new instance's storage context. Initialization errors roll back creation. After the runtime is installed, calls to `initialize` revert. The clone's `base()` getter reads an immutable implementation address, saving a storage write at creation. The controller can call `setImplementation(implementation)` to select the model for future instances. [Governance clone constructor](contracts/deploy/GovernanceInstance.sol)
 
-The existing proposal/delegation creation overloads, governance calls, events and read methods keep their ABI. For new deterministic deployments, encode `Proposal.initialize` or `Delegation.initialize` and use `predictInstanceAddress(implementation, data, salt)` and `newInstance(implementation, data, salt)` on the **deploying governance factory**. Recalculate pending predictions before funding an address. Existing deployed instances keep their original code and storage. The standalone generic `InstanceFactory` still supports separately supplied implementations and initializers. [Typed factory](contracts/deploy/GovernanceInstanceFactory.sol) · [Generic factory](contracts/deploy/InstanceFactory.sol)
+**Breaking deployment ABI change for quorum exceptions.** Regenerate bindings and append `address[] initialQuorumExceptions` to the standalone `Democracy` constructor. Solidity permits only one constructor. The `SpawnPolicy` tuple changed from `(address,address)` to `(address,address,address[])`, changing the selectors of `spawnWithPolicy` and `initializeWithPolicy`. Pass `[]` for the new argument or tuple field to keep an empty list. The `spawn` signature is unchanged. Deploy the updated democracy and proposal factories with matching implementations and use the updated dashboard and exporter. Existing deployed instances keep their original code and storage.
+
+For deterministic deployments, encode `Proposal.initialize`, `Proposal.initializeWithExceptions` or `Delegation.initialize` and use `predictInstanceAddress(implementation, data, salt)` and `newInstance(implementation, data, salt)` on the **deploying governance factory**. Recalculate pending predictions before funding an address. [Typed factory](contracts/deploy/GovernanceInstanceFactory.sol) · [Generic factory](contracts/deploy/InstanceFactory.sol)
 
 The table compares median factory-call gas across the same four Foundry suites with Solidity 0.9.0 and the repository's Cancun optimizer settings.
 
@@ -204,7 +220,7 @@ Each poll creation message carries its own random 32-byte `nonce`. Recompute the
 
 Typed governance factories create clones of their active implementation. Changing the implementation affects future instances only.
 
-Democracy requires a factory that advertises the seven-argument `ProposalCreator` interface through ERC-165 and an implementation that accepts the voting source and quorum. `ProposalFactory.createProposal` supplies the caller as controller. A generic `InstanceFactory` forwards the arguments unchanged, even when configured with the same proposal implementation. For deterministic creation with `newInstance`, encode the eight-argument initializer with an explicit controller.
+Democracy requires a factory advertising both creation methods of [`ProposalCreator`](contracts/democracy/proposal/ProposalFactory.sol) through ERC-165 and an implementation compatible with its voting source, quorum and `QuorumExceptions` runtime code hash. `createProposalWithExceptions` pins the immutable set for each track. The seven-argument `createProposal` creates a track with no exceptions. Both use the caller as controller. For deterministic creation with `newInstance`, encode the initializer with an explicit controller.
 
 A token clone inherits the closing state of the selected block. Wait until the next block before transferring, minting or burning in the clone.
 

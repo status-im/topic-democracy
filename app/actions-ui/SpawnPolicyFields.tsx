@@ -6,6 +6,7 @@ import { address, field, uint, useAction, WalletPrompt } from './common.tsx';
 import { factoryAbi, readFactory, sameDispute, sameSettings, type Settings } from './spawnFactory.ts';
 import { checkAssertionWindow } from './proofSnapshot.ts';
 import { packedTallyRetryBlocks, type DisputePolicy } from './optimistic.ts';
+import { ExceptionField, readQuorumExceptions } from './QuorumExceptions.tsx';
 
 const optimisticConstructor = parseAbi(['constructor(address source,bool enrolled,address verifier,bytes32 imageId,address collateral,uint256 assertionBond,uint256 challengeBond,uint256 reviewBlocks,uint256 responseBlocks,address treasury)']);
 export function parseDisputePolicy(data: FormData): DisputePolicy {
@@ -45,11 +46,11 @@ function usePreparedFactory({ source, verifier, imageId, enrolled }: FactorySele
   const [candidate, setCandidate] = useState<{ key: string; factory: Address; block: bigint; base?: Address; controller?: Address }>();
   const key = [chainId, source, verifier, imageId, enrolled].join('/').toLowerCase();
   const active = candidate?.key === key ? candidate : undefined;
-  async function prepareFactory(optimistic?: { dispute: DisputePolicy; tabulationDelay: string }) {
+  async function prepareFactory(optimistic?: { dispute: DisputePolicy; tabulationDelay: string; exceptions: number }) {
     if (!source) throw Error('Select a voting source first.');
     const settings = { source, verifier, imageId, enrolled };
     if (optimistic) {
-      await checkAssertionWindow(client, source, !enrolled, optimistic.dispute, optimistic.tabulationDelay, await client.getBlockNumber({ cacheTime: 0 }));
+      await checkAssertionWindow(client, source, !enrolled, optimistic.dispute, optimistic.tabulationDelay, await client.getBlockNumber({ cacheTime: 0 }), optimistic.exceptions);
     }
     let created = active;
     if (!created) {
@@ -74,7 +75,7 @@ function OptimisticFactorySetup({ source, verifier, imageId, allowComplete }: { 
   const { account, task, active, prepareFactory, reset } = usePreparedFactory({ source, verifier, imageId, enrolled: !whole });
   async function prepare(data: FormData) {
     if (whole && (!allowComplete || !field(data, 'confirmedConservation'))) throw Error('Confirm that all holder balances sum to supply.');
-    await prepareFactory({ dispute: parseDisputePolicy(data), tabulationDelay: uint(field(data, 'tabulationDelay'), 'tabulation period').toString() });
+    await prepareFactory({ dispute: parseDisputePolicy(data), tabulationDelay: uint(field(data, 'tabulationDelay'), 'tabulation period').toString(), exceptions: readQuorumExceptions(data).length });
   }
   return <fieldset disabled={task.busy} onChange={reset}><legend>Optimistic tally policy</legend>
     <p>After review, an unchallenged tally can determine the outcome. Challenging it requires posting collateral.</p>
@@ -133,6 +134,7 @@ export function SpawnPolicyFields({ separateBond, setSeparateBond, tallyFactory,
   const factory = selection === 'whole' && !allowComplete ? '' : selection;
   const hasVerifier = addresses.TallyVerifier && tallyImageId;
   return <fieldset><legend>Proposal settings</legend>
+    <ExceptionField />
     <label>Proposal bond asset<select value={separateBond ? 'separate' : 'default'} onChange={e => setSeparateBond(e.target.value === 'separate')}>
       <option value="default">Use the voting asset for any bond</option>
       <option value="separate">Use a separate ERC-20</option>
@@ -165,7 +167,7 @@ export function readSpawnPolicy(data: FormData, addresses: Deployment['addresses
   const prepared = factory === 'receipt' || factory === 'whole' || factory === 'optimistic';
   // The deployment's default can differ from the immutable default of the clone factory.
   const selected = factory ? address(prepared ? field(data, 'receiptFactory') : factory === 'custom' ? field(data, 'customTallyFactory') : factory, 'proposal factory') : addresses.ProposalFactory;
-  const instance = { bondAsset: bond ? address(bond, 'ERC-20 bond asset') : zeroAddress, proposalFactory: selected };
+  const instance = { bondAsset: bond ? address(bond, 'ERC-20 bond asset') : zeroAddress, proposalFactory: selected, quorumExceptions: readQuorumExceptions(data) };
   const mode = prepared ? factory : !factory ? 'default' : factory === 'custom' ? 'custom'
     : selected === addresses.EnrolledProposalFactory ? 'enrolled' : selected === addresses.PackedProposalFactory ? 'complete' : 'custom';
   return { instance, mode, model: prepared ? address(field(data, 'receiptModel'), 'proposal implementation') : undefined } as const;

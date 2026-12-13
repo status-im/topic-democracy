@@ -85,11 +85,6 @@ contract PackedProposalTest is GovernanceFixture {
         return abi.encodePacked(uint8(choice), r, s, v);
     }
 
-    function _one(address who) private pure returns (address[] memory holders) {
-        holders = new address[](1);
-        holders[0] = who;
-    }
-
     function testPackedRecountOverEntireElectorate() public {
         address first = vm.addr(1);
         address next = vm.addr(2);

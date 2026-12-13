@@ -23,7 +23,7 @@ test('a paired optimistic election executes after both reviews or refunds a canc
   const trust = { source: zeroAddress, specialize: true, defaultDelegate: zeroAddress };
   const manifest = keccak256(stringToHex('paired settlement'));
   const launch = await mined(democracies.write.spawnWithPolicy([zeroAddress, zeroHash, source, trust, trust, 3n, 2, [5n, 6n, 3n],
-    manifest, { proposalFactory: proposals, bondAsset: stake.address }], { account: voter }));
+    manifest, { proposalFactory: proposals, bondAsset: stake.address, quorumExceptions: [] }], { account: voter }));
   const { democracy } = parseEventLogs({ abi: factory, logs: launch.logs, eventName: 'DemocracySpawned' })[0].args;
   const council = getContract({ client, address: democracy, abi: [...governance, ...settlement] as const });
   const escrow = await council.read.stakeEscrow();

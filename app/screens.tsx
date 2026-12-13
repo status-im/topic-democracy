@@ -5,6 +5,7 @@ import type { Address } from 'viem';
 import { cidForDigest } from '../storage/manifest.ts';
 import { useGovernance } from './governance.tsx';
 import { outcomes, same, shorten } from './model.ts';
+import { ExceptionList, ProposedExceptions } from './actions-ui/QuorumExceptions.tsx';
 import type { DemocracyItem, Directory, ProposalItem, TopicItem } from './model.ts';
 const DelegationForm = lazy(() => import('./actions-ui/DelegationForm.tsx').then(m => ({ default: m.DelegationForm })));
 const ProposalActions = lazy(() => import('./actions-ui/ProposalActions.tsx').then(m => ({ default: m.ProposalActions })));
@@ -101,7 +102,9 @@ function TrustSources({ topic, democracy }: {topic: TopicItem; democracy: Democr
 function ProposalDetail({ d, p }: {d: DemocracyItem; p: ProposalItem}) {
   return <><Heading title={p.title}/><p className="lead">{p.manifest?.description}</p>
     <div className="section-title"><h2>Proposed action</h2><span className="pill">{p.settled === undefined ? 'Open' : outcomes[p.settled]}</span></div>
-    <section className="panel">{p.action ? <dl><dt>Destination</dt><dd><code>{p.action.destination}</code></dd><dt>Calldata</dt><dd><code>{p.action.data}</code></dd></dl> : <p>Action details unavailable.</p>}
+    <section className="panel">{p.action ? <dl><dt>Destination</dt><dd><code>{p.action.destination}</code></dd>
+      <ProposedExceptions democracy={d.address} {...p.action} />
+      <dt>Calldata</dt><dd><code>{p.action.data}</code></dd></dl> : <p>Action details unavailable.</p>}
       {!p.verified && <p role="status">Signing is disabled until the manifest and both on-chain action hashes are verified.</p>}<ManifestInfo item={p}/></section>
     <Suspense fallback={<Blank>Loading voting controls…</Blank>}><ProposalActions democracy={d} proposal={p} verified={p.verified}/></Suspense>
   </>;
@@ -135,6 +138,7 @@ export function Community({ parts }: {parts: string[]}) {
     <div className="actions-bar"><a href={base + '/new'} className="button primary"><Plus size={16}/>New proposal</a>
       <a href={base + '/spawn'} className="button"><GitBranch size={16}/>Spawn sub-democracy</a><a href={base + '/delegate'} className="button"><UsersRound size={16}/>Manage delegation</a></div>
     <section><SectionTitle title="Delegated trust"/><TrustSources topic={topic} democracy={d}/></section>
+    <dl><ExceptionList accounts={d.quorumExceptions} label="Quorum exceptions for new proposals" /></dl>
     {isTopic ? <><section className="panel"><h2>Topic rules</h2><dl>{topic.id !== zeroHash && <><dt>Parent topic</dt><dd><a href={path(d.address) + '/topic/' + topic.parent}>{topics.find(t => t.id === topic.parent)?.title ?? shorten(topic.parent)}</a></dd></>}
       <dt>Quorum</dt><dd>{['Qualified majority','Absolute majority','Simple majority'][topic.quorum]}</dd><dt>Proposal stake</dt><dd>{topic.stake.toString()} token base units</dd>
       <dt>Voting schedule</dt><dd>{String(topic.startDelay)} blocks to start · {String(topic.votingDelay)} voting · {String(topic.tabulationDelay || 1n)} tabulation</dd></dl></section>

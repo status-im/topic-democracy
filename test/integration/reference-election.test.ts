@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { concatHex, createPublicClient, custom, getContract, parseAbi, parseEventLogs, toHex, zeroAddress, zeroHash } from 'viem';
+import { concatHex, createPublicClient, custom, getContract, parseAbi, parseEventLogs, toFunctionSelector, toHex, zeroAddress, zeroHash } from 'viem';
 import type { Hash } from 'viem';
 import { exportElection } from '../../scripts/export-election.ts';
 import { ballot } from '../../utils/signedVote.ts';
@@ -51,6 +51,18 @@ test('an independent recount reproduces signed and delegated claim totals for in
     assert.equal(result.report.supply, 100n);
     assert.equal(result.report.count, 4n);
     assert.equal(result.report.approved, true);
+    // A legacy track rejects both new selectors. A failed read on a current track must stay visible.
+    const withoutViews = (...views: string[]) => {
+      const omitted = views.map(view => toFunctionSelector(view));
+      return createPublicClient({ cacheTime: 0, transport: custom({ request: ({ method, params }) => {
+        if (method === 'eth_call' && omitted.includes(params[0].data)) {
+          params = [{ ...params[0], data: '0xffffffff' }, params[1]];
+        }
+        return client.transport.request({ method, params });
+      } }, { retryCount: 0 }) });
+    };
+    assert.deepEqual(await exportElection(withoutViews('tallySource()', 'quorumPolicyCodeHash()'), track.address), result);
+    await assert.rejects(exportElection(withoutViews('tallySource()'), track.address), /tallySource/);
     await mined(track.write.pinSnapshot({ account: payer }));
     assert.equal(result.report.journalDigest, await track.read.journalDigest([[100n, 0n, 0n, 0n, 100n]]));
     await assert.rejects(exportElection(reader, track.address, [other]), /Incomplete electorate/);

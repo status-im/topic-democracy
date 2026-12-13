@@ -205,7 +205,7 @@ contract OptimisticProposal is PackedProposal {
     }
 
     function resolveRecount() external tallyOpen {
-        if (!_recountComplete()) revert TallyNotReady();
+        if (!_recountStatus().complete) revert TallyNotReady();
         _decideRecount();
     }
 
@@ -251,19 +251,17 @@ contract OptimisticProposal is PackedProposal {
     }
 
     function finalize() public override {
-        if (!_tallySealed()) {
-            if (_recountComplete()) {
-                _decideRecount();
-            } else {
-                if (phase != Phase.Asserted || block.number <= reviewEnd || block.number >= recoveryBlock()) {
-                    revert TallyNotReady();
-                }
-                _recordTotals(assertedTotals);
-                _decide(Phase.Accepted, journalDigest(assertedTotals));
+        if (_tallySealed()) return Proposal.finalize();
+        Recount memory status = _recountStatus();
+        if (status.complete) {
+            _decideRecount();
+        } else {
+            if (phase != Phase.Asserted || block.number <= reviewEnd || block.number >= recoveryBlock()) {
+                revert TallyNotReady();
             }
+            _recordTotals(assertedTotals);
+            _decide(Phase.Accepted, journalDigest(assertedTotals));
         }
-        // Coverage was checked above for recounts or by the pinned verifier. An uncontested claim
-        // deliberately uses its own assurance rule. All three paths share the normal governance deadline.
-        Proposal.finalize();
+        _finalizeAfterRecount(status);
     }
 }

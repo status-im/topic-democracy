@@ -6,9 +6,21 @@ import {MiniMeToken} from "../../token/MiniMeToken.sol";
 import {IDelegation} from "../delegation/IDelegation.sol";
 import {IProposal} from "./IProposal.sol";
 import {Proposal} from "./Proposal.sol";
+import {QuorumExceptions} from "../QuorumExceptions.sol";
 
-/// @notice The creation method used by Democracy assigns the caller as controller.
+/// @notice Both creation methods assign the caller as controller.
 interface ProposalCreator {
+    function createProposalWithExceptions(
+        MiniMeToken token,
+        IDelegation delegation,
+        bytes32 actionHash,
+        uint256 tabulationDelay,
+        uint256 startBlock,
+        uint256 votingDelay,
+        IProposal.QuorumType quorum,
+        QuorumExceptions exceptions
+    ) external returns (Proposal);
+
     function createProposal(
         MiniMeToken token,
         IDelegation delegation,
@@ -25,11 +37,34 @@ contract ProposalFactory is GovernanceInstanceFactory, ProposalCreator {
     constructor(Proposal implementation) GovernanceInstanceFactory(implementation) {}
 
     function supportsInterface(bytes4 interfaceId) public pure override returns (bool) {
-        return interfaceId == type(ProposalCreator).interfaceId || super.supportsInterface(interfaceId);
+        // Older democracies probe the original one-method ProposalCreator ID, equal to createProposal's selector.
+        return interfaceId == type(ProposalCreator).interfaceId || interfaceId == ProposalCreator.createProposal.selector
+            || super.supportsInterface(interfaceId);
     }
 
     function _validateSelector(bytes4 selector) internal pure override {
-        require(selector == Proposal.initialize.selector, "Explicit controller required");
+        require(selector == Proposal.initialize.selector || selector == Proposal.initializeWithExceptions.selector,
+            "Explicit controller required");
+    }
+
+    function createProposalWithExceptions(
+        MiniMeToken token,
+        IDelegation delegation,
+        bytes32 actionHash,
+        uint256 tabulationDelay,
+        uint256 startBlock,
+        uint256 votingDelay,
+        IProposal.QuorumType quorum,
+        QuorumExceptions exceptions
+    ) external override returns (Proposal) {
+        return Proposal(
+            _createInstance(
+                abi.encodeCall(
+                    Proposal.initializeWithExceptions,
+                    (token, delegation, actionHash, tabulationDelay, startBlock, votingDelay, quorum, payable(msg.sender), exceptions)
+                )
+            )
+        );
     }
 
     function createProposal(

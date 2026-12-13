@@ -4,6 +4,7 @@ pragma solidity 0.9.0;
 import {DemocracyFixture} from "./Democracy.t.sol";
 import {Proposal, ProposalFactory} from "./GovernanceFixture.sol";
 import {ProposalCreator} from "../../contracts/democracy/proposal/ProposalFactory.sol";
+import {QuorumExceptions} from "../../contracts/democracy/QuorumExceptions.sol";
 import {Delegation} from "../../contracts/democracy/delegation/Delegation.sol";
 import {ERC1167} from "../../contracts/deploy/ERC1167.sol";
 import {IInstance} from "../../contracts/deploy/IInstance.sol";
@@ -14,9 +15,22 @@ contract FactoryTest is DemocracyFixture {
     function testProposalCreationInterfaceMatchesTheControllerAssigningOverload() public view {
         bytes4 selector = ProposalCreator.createProposal.selector;
         assertTrue(proposalFactory.supportsInterface(selector));
+        assertTrue(proposalFactory.supportsInterface(type(ProposalCreator).interfaceId));
         assertFalse(delegationFactory.supportsInterface(selector));
         assertTrue(proposalFactory.supportsInterface(InstanceFactory.supportsInterface.selector));
         assertFalse(proposalFactory.supportsInterface(0xffffffff));
+    }
+
+    function testExceptionPolicyMustMatchTheModelAtRegistrationAndCreation() public {
+        vm.expectRevert("Invalid quorum policy");
+        proposalFactory.createProposalWithExceptions(
+            token, delegation, bytes32(0), 10, block.number, 5, SIMPLE, QuorumExceptions(address(token))
+        );
+        Proposal model = Proposal(address(proposalFactory.base()));
+        vm.mockCall(address(model), abi.encodeCall(model.quorumPolicyCodeHash, ()), abi.encode(bytes32(0)));
+        vm.prank(address(democracy));
+        vm.expectRevert("Incompatible quorum policy");
+        democracy.addTopic(keccak256("child"), proposalFactory, 0, 0, SIMPLE, 3, 7, 12, new address[](0), new bytes4[](0));
     }
 
     function testGenericFactoryCannotReplaceRootProposalFactory() public {
@@ -32,6 +46,37 @@ contract FactoryTest is DemocracyFixture {
         // The original factory must still create the next approval and veto pair.
         _pass(0, address(token), abi.encodeCall(token.approve, (delegate, 1)));
         assertEq(token.allowance(address(democracy), delegate), 1);
+    }
+
+    function testExceptionUpdateRechecksEveryActiveFactoryAtExecution() public {
+        Proposal replacement = Proposal(deployCode("Proposal.sol:Proposal"));
+        ProposalFactory childFactory = new ProposalFactory(Proposal(address(proposalFactory.base())));
+        vm.prank(address(democracy));
+        democracy.addTopic(keccak256("child"), childFactory, 0, 0, SIMPLE, 3, 7, 12, new address[](0), new bytes4[](0));
+
+        address[] memory owners = new address[](1);
+        owners[0] = delegate;
+        (Proposal approval, Proposal veto) = _propose(0, address(democracy), abi.encodeCall(democracy.setQuorumExceptions, (owners)));
+        _decide(approval, veto, false);
+        // The child factory selects a model built against a different exception policy after the vote.
+        vm.mockCall(address(replacement), abi.encodeCall(replacement.quorumPolicyCodeHash, ()), abi.encode(bytes32(0)));
+        childFactory.setImplementation(replacement);
+        vm.expectRevert("Incompatible quorum policy");
+        democracy.executeProposal(approval);
+        assertEq(democracy.quorumExceptions().length, 0);
+
+        // A clone forwards all policy getters but cannot initialize another valid factory clone.
+        childFactory.setImplementation(approval);
+        vm.expectRevert("Invalid clone target");
+        democracy.executeProposal(approval);
+        assertEq(democracy.quorumExceptions().length, 0);
+
+        childFactory.setImplementation(proposalFactory.base());
+        democracy.executeProposal(approval);
+        assertEq(democracy.quorumExceptions(), owners);
+        childFactory.setImplementation(replacement);
+        _pass(0, address(democracy), abi.encodeCall(democracy.setQuorumExceptions, (new address[](0))));
+        assertEq(democracy.quorumExceptions().length, 0);
     }
 
     function testTypedFactoriesRequireDeployedCodeForTheirUnifiedModel() public {
