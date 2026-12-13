@@ -7,6 +7,8 @@ import {IReceiptVerifier} from "../../common/IReceiptVerifier.sol";
 import {WeightRequirements} from "../WeightRequirements.sol";
 
 /// @notice Encrypted approval or veto track. Only a verified private tally can set its totals.
+/// @dev Anyone holding the track secret can read every ballot and generate the tally proof.
+///      Without a proof, a governance pair can only settle by cancellation after the retry period.
 contract PrivateProposal is Proposal {
     error InvalidConfiguration();
     error InvalidKey();
@@ -181,6 +183,9 @@ contract PrivateProposal is Proposal {
         _admit(msg.sender, envelope, seal);
     }
 
+    /// @dev Admission checks command authorization. Delegates need no balance or enrollment.
+    ///      MAX_BATCH_SIZE limits one sponsored call. There is no per-account or per-track cap.
+    ///      Every direct submission and each distinct sponsored ciphertext add work to the tally.
     function _admit(address caller, bytes calldata envelope, bytes calldata seal) private {
         if (encryptionKey == bytes32(0)) revert InvalidKey();
         if (envelope.length != ENVELOPE_SIZE) revert InvalidEnvelope();
@@ -217,6 +222,8 @@ contract PrivateProposal is Proposal {
         }
     }
 
+    /// @notice Anyone can cache the closing hash in blocks voteBlockEnd + 1 through voteBlockEnd + 256 inclusive.
+    /// @dev Once cached, the hash remains usable after the blockhash window expires.
     function pinSnapshot() public returns (bytes32 hash) {
         hash = snapshotHash;
         if (hash != bytes32(0)) return hash;

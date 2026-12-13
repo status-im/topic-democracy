@@ -192,6 +192,24 @@ contract PrivateProposalTest is DemocracyFixture {
         p.voteEncrypted(bodies[1], direct);
     }
 
+    function testUnenrolledCallerWithNoBalanceCanRepeatDirectBallots() public {
+        proposalFactory = _factory(token, true);
+        PrivateProposal p = _track();
+        _key(p, KEY);
+        address caller = makeAddr("unfunded delegate");
+        assertEq(token.balanceOf(caller), 0);
+        assertFalse(p.enrolled(caller));
+        bytes memory body = _envelope(p, 0x42);
+        bytes memory seal = _admission(p, caller, body);
+        vm.startPrank(caller);
+        p.voteEncrypted(body, seal);
+        p.voteEncrypted(body, seal);
+        vm.stopPrank();
+        assertEq(p.inboxCount(), 2);
+        assertEq(p.envelopeHashAt(0), sha256(body));
+        assertEq(p.envelopeHashAt(1), sha256(body));
+    }
+
     function testAdmissionBindsKeyChainTrackKindCallerPayloadAndImage() public {
         PrivateProposal p = _track();
         PrivateProposal sibling = _track();
@@ -305,6 +323,24 @@ contract PrivateProposalTest is DemocracyFixture {
         p.finalize();
         _finalize(p);
         assertTrue(p.isApproved());
+    }
+
+    function testLastBlockPinKeepsTallyAvailableAfterBlockhashExpires() public {
+        PrivateProposal p = _track();
+        _key(p, KEY);
+        uint256 end = p.voteBlockEnd();
+        vm.roll(end);
+        vm.expectRevert(PrivateProposal.SnapshotUnavailable.selector);
+        p.pinSnapshot();
+        vm.roll(end + 256);
+        bytes32 closingHash = keccak256(abi.encode(end));
+        vm.setBlockhash(end, closingHash);
+        vm.prank(delegate);
+        assertEq(p.pinSnapshot(), closingHash);
+        vm.roll(end + 257);
+        assertEq(blockhash(end), bytes32(0));
+        _prove(p, [uint256(0), 0, 0, 100, 100]);
+        assertTrue(p.tallyProven());
     }
 
     function testIncompleteKeyAndUnpinnedCloseFailClosed() public {
