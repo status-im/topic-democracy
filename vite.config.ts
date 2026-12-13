@@ -11,7 +11,8 @@ const factoryModules = new Map([
   ['virtual:verified-enrolled-factory-bytecode', 'PackedProposalFactory.sol:VerifiedEnrolledProposalFactory'],
   ['virtual:complete-token-factory-bytecode', 'PackedProposalFactory.sol:PackedProposalFactory'],
   ['virtual:private-factory-bytecode', 'PrivateProposalFactory.sol:PrivateProposalFactory'],
-  ['virtual:batch-private-factory-bytecode', 'BatchPrivateProposalFactory.sol:BatchPrivateProposalFactory']
+  ['virtual:batch-private-factory-bytecode', 'BatchPrivateProposalFactory.sol:BatchPrivateProposalFactory'],
+  ['virtual:optimistic-factory-bytecode', 'OptimisticProposalFactory.sol:OptimisticProposalFactory']
 ]);
 
 export default defineConfig({
@@ -37,7 +38,7 @@ export default defineConfig({
   build: {
     outDir: '../dist',
     emptyOutDir: true,
-    rolldownOptions: { output: { codeSplitting: { groups: [
+    rolldownOptions: { input: ['app/index.html', 'app/delegation.html'], output: { codeSplitting: { groups: [
       { name: 'react', test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/ },
     ] } } },
   },

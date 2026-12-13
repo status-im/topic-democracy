@@ -33,6 +33,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
     uint256 public blockStart;
     uint256 public voteBlockEnd;
     uint256 public tabulationBlockEnd;
+    uint256 public override signedRevealBlockEnd;
     uint256 public lastTabulationBlock;
     bytes32[] public signatures;
     mapping(address => RecordedBallot) internal ballots;
@@ -61,6 +62,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         blockStart = type(uint256).max;
         voteBlockEnd = type(uint256).max;
         tabulationBlockEnd = type(uint256).max;
+        signedRevealBlockEnd = type(uint256).max;
     }
 
     function initialize(
@@ -81,7 +83,8 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         dataHash = actionHash;
         blockStart = startBlock;
         voteBlockEnd = startBlock + votingDelay;
-        tabulationBlockEnd = voteBlockEnd + (tabulationDelay == 0 ? 1 : tabulationDelay);
+        signedRevealBlockEnd = voteBlockEnd + (tabulationDelay == 0 ? 1 : tabulationDelay);
+        tabulationBlockEnd = signedRevealBlockEnd;
         controller = ballotController;
     }
 
@@ -97,7 +100,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
 
     /// @notice The configured delay, including zero when the one-block minimum applies.
     function tabulationBlockDelay() external view returns (uint256) {
-        return zeroTabulationDelay ? 0 : tabulationBlockEnd - voteBlockEnd;
+        return zeroTabulationDelay ? 0 : signedRevealBlockEnd - voteBlockEnd;
     }
 
     function voteMap(address voter) external view returns (Vote) {
@@ -115,6 +118,10 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
      * @param _signatures Merkle root with leaves keccak256(0x00 || vote digest || voter || signature)
      */
     function voteSigned(bytes32 _signatures) external virtual override votingPeriod {
+        if (signatures.length == 0) {
+            // Leave a full period to update delegated balances after the last reveal.
+            tabulationBlockEnd += signedRevealBlockEnd - voteBlockEnd;
+        }
         emit VoteSignatures(signatures.length, _signatures);
         signatures.push(_signatures);
     }
@@ -156,6 +163,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         override
         tabulationPeriod
     {
+        require(block.number <= signedRevealBlockEnd, "Signed reveals ended");
         address voter = checkSignedVote(_vote, _position, _proof, _signature);
         RecordedBallot storage recorded = ballots[voter];
         require(!recorded.direct, "Already voted directly");
@@ -225,11 +233,15 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
     function withdrawEther(address payable recipient) external override onlyController {
         require(result != Vote.Null, "Not finalized");
         require(recipient != address(0), "Invalid recipient");
-        uint256 amount = address(this).balance;
+        uint256 amount = _recoverableEther();
         require(amount != 0, "No Ether");
         (bool success,) = recipient.call{value: amount}("");
         require(success, "Ether transfer failed");
         emit EtherWithdrawn(recipient, amount);
+    }
+
+    function _recoverableEther() internal view virtual returns (uint256) {
+        return address(this).balance;
     }
 
     function isApproved() external view override returns (bool) {
@@ -246,6 +258,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         view
         returns (address)
     {
+        require(_position < signatures.length, "Unknown ballot batch");
         bytes32 digest = voteHash(_vote);
         address voter = recoverAddress(digest, _signature);
         bytes32 leaf = keccak256(abi.encodePacked(bytes1(0), digest, voter, _signature));
@@ -257,7 +270,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         return voteHash(_vote);
     }
 
-    /// @notice Returns the full EIP-712 digest, including the 0x1901 prefix.
+    /// @notice Alias of getVoteHash. Both return the full EIP-712 digest, including the 0x1901 prefix.
     function getVotePrefixedHash(Vote _vote) external view returns (bytes32) {
         return voteHash(_vote);
     }
@@ -274,9 +287,13 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         return delegateOfAt(_who, voteBlockEnd, true);
     }
 
-    /**
-     * @notice get result
-     */
+    /// @dev Once claims close, zero approval weight cannot pass either supply threshold.
+    /// An unused veto must be able to expire even if its supply snapshot was never pinned.
+    function _needsQuorumSupply(uint256 approvals) internal pure virtual returns (bool) {
+        return approvals != 0;
+    }
+
+    /// @notice Get the result of the currently tabulated votes.
     function calculateResult() public view returns (Vote finalResult) {
         uint256 approvals = results[uint8(Vote.Approve)];
         bool approved;
@@ -284,7 +301,7 @@ contract Proposal is GovernanceInstance, DelegationReader, IProposal, Controlled
         if (quorum == QuorumType.Simple) {
             uint256 rejects = results[uint8(Vote.Reject)];
             approved = approvals > rejects;
-        } else {
+        } else if (_needsQuorumSupply(approvals)) {
             uint256 totalTokens = token.totalSupplyAt(voteBlockEnd);
             if (quorum == QuorumType.Absolute) {
                 approved = approvals > (totalTokens / 2);

@@ -162,14 +162,15 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   const signVeto = page.getByRole('button', { name: 'Sign and send to relayer', exact: true });
   const sendVeto = page.getByRole('button', { name: 'Send ballots to relayer', exact: true });
   await expect(signVeto).toBeDisabled(wait);
-  await client.mine({ blocks: Number(end - 1n - await client.getBlockNumber()) });
+  await client.mine({ blocks: Number(end - 2n - await client.getBlockNumber()) });
+  const beforeVeto = await client.snapshot();
+  await client.mine({ blocks: 1 });
   await expect(signVeto).toBeEnabled(wait);
   const vetoPanel = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Veto', exact: true }) });
   await expect(vetoPanel.getByText('Scheduled · Submit now for the opening block', { exact: true })).toBeVisible(wait);
   await signVeto.click();
   await status(page, /Relayer accepted 1 signed ballot/);
   await expect(sendVeto).toBeEnabled(wait);
-  const beforeVeto = await client.snapshot();
   await publisher.tick();
   const vetoTx = store.pending(chainId);
   assert.ok(vetoTx);
@@ -183,8 +184,34 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   await press(page, 'Check ballot inclusion');
   await status(page, /Ballot confirmed in batch 0, record 0/);
 
-  // A wallet can also submit directly in the sole veto block without sponsorship.
+  // Start two blocks before the veto. Give the app less than the two-second block
+  // interval to detect the next head, without depending on CI wall-clock speed.
   await client.revert({ id: beforeVeto });
+  const direct = await browser.newContext();
+  await installWallet(direct);
+  page = await direct.newPage();
+  await page.clock.install();
+  await openTrack(page);
+  // Let startup finish, then advance past the four-second directory scan.
+  // The next scan must fall outside the 3.5 seconds of veto checks below.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 5_000);
+  await page.getByRole('button', { name: 'Connect wallet', exact: true }).first().click();
+  await page.getByLabel('Ballot track').selectOption('veto');
+  await expect(page.getByText(veto, { exact: true }).first()).toBeVisible(wait);
+  const rejectVeto = page.getByRole('button', { name: 'Vote reject', exact: true });
+  await expect(rejectVeto).toBeDisabled(wait);
+  await client.mine({ blocks: 1 });
+  await page.clock.fastForward(1_500);
+  await expect(rejectVeto).toBeEnabled(wait);
+  // A short reorg can reopen the exact same window on the already open page.
+  const beforeClose = await client.snapshot();
+  await client.mine({ blocks: 1 });
+  await page.clock.fastForward(1_000);
+  await expect(rejectVeto).toBeDisabled(wait);
+  await client.revert({ id: beforeClose });
+  await page.clock.fastForward(1_000);
+  await expect(rejectVeto).toBeEnabled(wait);
+  await page.clock.resume();
   await press(page, 'Vote reject');
   await status(page, /Rejection vote recorded/);
   assert.equal(await client.getBlockNumber(), end);

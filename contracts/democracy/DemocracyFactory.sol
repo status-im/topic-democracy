@@ -62,8 +62,7 @@ contract SpawnedDemocracy is DemocracyCore {
     ) private {
         require(msg.sender == factory && address(token) == address(0), "Unauthorized");
         require(periods[1] != 0, "Missing voting period");
-        votingToken.balanceOfAt(address(this), block.number);
-        token = votingToken;
+        _initializeAssets(votingToken);
         if (address(policy.bondAsset) != address(0)) _configureBondAsset(policy.bondAsset);
         ProposalFactory selectedFactory = address(policy.proposalFactory) == address(0) ? proposalsFactory : policy.proposalFactory;
         _registerWeightRequirements(stake, quorum);

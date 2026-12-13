@@ -4,14 +4,16 @@ import { ArrowRight, CircleCheck, Landmark } from 'lucide-react';
 import { t, votingWindow } from '../locale.ts';
 import './creation.css';
 import { isAddress, keccak256, parseAbi, parseEventLogs, zeroAddress, zeroHash } from 'viem';
-import type { Address, Hex } from 'viem';
+import type { Address, Hex, PublicClient } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import type { TopicItem } from '../model.ts';
 import { delegation, factory, governance, tokenAbi, unsupportedRead } from './contracts.ts';
-import { ERC20WeightSetup } from './ERC20WeightSetup.tsx';
+import { ERC20WeightSetup, type PreparedAdapter } from './ERC20WeightSetup.tsx';
 import { mainnetWETH9CodeHash, readERC20Source } from './erc20Proof.ts';
 import { useERC20Weight } from './useERC20Weight.ts';
-import { SpawnPolicyFields, checkReceiptFactory, readSpawnPolicy } from './SpawnPolicyFields.tsx';
+import { checkClaimWindow } from './proofSnapshot.ts';
+import { SpawnPolicyFields, parseDisputePolicy, readSpawnPolicy } from './SpawnPolicyFields.tsx';
+import { readFactory, sameDispute, sameSettings } from './spawnFactory.ts';
 import { address, field, MetadataFields, PeriodFields, publishOrImport, readPolicy, useAction, useVotingToken, WalletPrompt } from './common.tsx';
 import type { TopicProps } from './common.tsx';
 
@@ -51,19 +53,31 @@ function readTrust(data: FormData, role: string) {
     defaultDelegate: address(field(data, role + 'Default') || zeroAddress, t('default delegate', 'do representante padrão'), true)
   };
 }
-type Launch = {
-  approval: ReturnType<typeof readTrust>; veto: ReturnType<typeof readTrust>; policy: ReturnType<typeof readPolicy>;
-  token: Address; inherited: boolean; layout?: ReturnType<typeof useERC20Weight>;
-  instance: ReturnType<typeof readSpawnPolicy>; title: string; description: string; cid: string;
-  receiptFactory?: { base: Address; controller: Address; verifier: Address; imageId: Hex; enrolled: boolean; privatePolicy?: { batchImageId?: Hex; coordinator: Address; admissionImageId: Hex } } };
-function relationship(role: Launch['approval']) {
-  if (!role.specialize) return t(`Reuse ${role.source} directly. Its current controller retains authority.`,
-    `Reutilizar ${role.source}. O controlador atual mantém a autoridade.`);
+type Launch = { approval: ReturnType<typeof readTrust>; veto: ReturnType<typeof readTrust>; policy: ReturnType<typeof readPolicy>; token: Address;
+  inherited: boolean; layout?: ReturnType<typeof useERC20Weight>;
+  instance: ReturnType<typeof readSpawnPolicy>['instance']; title: string; description: string; cid: string };
+const coverageAbi = parseAbi(['function parentToken() view returns(address)']);
+const controllerAbi = parseAbi(['function controller() view returns (address)']);
+async function readControllers(client: PublicClient, launch: Launch, blockNumber?: bigint) {
+  const reused = [launch.approval, launch.veto].filter(role => !role.specialize).map(role => role.source);
+  return new Map(await Promise.all([...new Set(reused)].map(async source => {
+    const controller = await client.readContract({ address: source, abi: controllerAbi, functionName: 'controller', blockNumber }).catch(unsupportedRead);
+    return [source, controller] as const;
+  })));
+}
+type Review = Launch & { controllers: Awaited<ReturnType<typeof readControllers>>; ballot: Awaited<ReturnType<typeof readFactory>> };
+function relationship(role: Launch['approval'], controllers: Review['controllers']) {
+  if (!role.specialize) {
+    const controller = controllers.get(role.source);
+    const authority = !controller ? t('Controller unavailable.', 'Controlador indisponível.')
+      : controller === zeroAddress ? t('No controller is set.', 'Nenhum controlador definido.')
+      : t(`Current controller: ${controller}.`, `Controlador atual: ${controller}.`);
+    return t(`Reuse ${role.source} directly.`, `Reutilizar ${role.source} diretamente.`) + ' ' + authority;
+  }
   const source = role.source === zeroAddress ? t('Start a new trust network.', 'Criar uma nova rede de confiança.') : t(`Inherit from ${role.source}.`, `Herdar de ${role.source}.`);
   const fallback = role.defaultDelegate === zeroAddress ? '' : ' · ' + role.defaultDelegate;
   return source + ' ' + t('The new democracy controls the local default', 'A nova democracia controla o representante padrão local') + fallback + '.';
 }
-const coverageAbi = parseAbi(['function base() view returns (address)', 'function parentToken() view returns(address)', 'function pinnedSource() view returns (address)']);
 export function SpawnForm({ democracy, topic }: TopicProps) {
   const { account, addresses, chainId, client, storage, tallyImageId, privateAdmissionImageId, privateTallyImageId, privateBatchImageId, topics, transact } = useGovernance();
   const task = useAction({ focusError: true });
@@ -71,16 +85,18 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
   const [assetMode, setAssetMode] = useState('parent');
   const [separateBond, setSeparateBond] = useState(false);
   const [customToken, setCustomToken] = useState('');
-  const [erc20Adapter, setERC20Adapter] = useState<Address>();
-  const weightSource = assetMode === 'erc20' ? erc20Adapter : assetMode === 'native' ? addresses.NativeETHWeight : assetMode === 'parent' ? parentToken : customToken;
+  const [erc20Adapter, setERC20Adapter] = useState<PreparedAdapter>();
+  const weightSource = assetMode === 'erc20' ? erc20Adapter?.adapter : assetMode === 'native' ? addresses.NativeETHWeight : assetMode === 'parent' ? parentToken : customToken;
   const nativeETH = !!addresses.NativeETHWeight && weightSource?.toLowerCase() === addresses.NativeETHWeight.toLowerCase();
   const source = weightSource && isAddress(weightSource) && weightSource.toLowerCase() !== zeroAddress ? weightSource : undefined;
-  const layout = useERC20Weight(source);
+  const inheritedLayout = useERC20Weight(assetMode === 'erc20' ? undefined : source);
+  const layout = assetMode === 'erc20' ? erc20Adapter?.layout : inheritedLayout;
+  const allowComplete = assetMode === 'erc20' && !!erc20Adapter?.allowComplete;
   const [completeSource, setCompleteSource] = useState<Address>();
   useEffect(() => {
     let active = true;
     setCompleteSource(undefined);
-    if (source && (!layout || !('totalSupplySlot' in layout) || layout.totalSupplySlot !== undefined)) {
+    if (assetMode !== 'erc20' && source && (!layout || !('totalSupplySlot' in layout) || layout.totalSupplySlot !== undefined)) {
       const adapter = source;
       void (async () => {
         const at = await client.getBlockNumber({ cacheTime: 0 });
@@ -93,15 +109,14 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
     }
     return () => { active = false; };
   }, [assetMode, client, layout, source]);
-  const allowPrivateComplete = !!source && source === completeSource;
-  const allowComplete = assetMode === 'erc20' && allowPrivateComplete;
-  const [prepared, setReview] = useState<Launch | 'changed'>();
+  const allowPrivateComplete = assetMode === 'erc20' ? allowComplete : !!source && source === completeSource;
+  const [prepared, setReview] = useState<Review | 'changed'>();
   const changed = t('The parent democracy’s voting asset changed. Review the settings again.', 'O ativo de voto da democracia de origem mudou. Revise as configurações novamente.');
   const review = prepared === 'changed' ? undefined : prepared;
   useEffect(() => {
     if (review?.inherited && review.token !== parentToken) setReview('changed');
   }, [review, parentToken]);
-  const [created, setCreated] = useState<{ address: Address; block: bigint; transaction: Hex; launch: Launch }>();
+  const [created, setCreated] = useState<{ address: Address; block: bigint; transaction: Hex; launch: Review }>();
   const [step, setStep] = useState(0);
   const result = useRef<HTMLDivElement>(null);
   const sections = [t('Identity and asset', 'Identidade e ativo'), t('Governance', 'Governança'),
@@ -123,61 +138,67 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
   async function prepare(data: FormData) {
     setReview(undefined); setCreated(undefined);
     if (assetMode === 'erc20' && !erc20Adapter) throw Error(t('Find or deploy the ERC-20 adapter before reviewing the democracy.', 'Localize ou implante o adaptador ERC-20 antes da revisão.'));
-    const launch: Launch = { approval: readTrust(data, 'approval'), veto: readTrust(data, 'veto'), policy: readPolicy(data), inherited: assetMode === 'parent',
-      token: address(weightSource ?? '', t('voting weight source', 'da fonte de peso de voto')), instance: readSpawnPolicy(data), title: field(data, 'title'), description: field(data, 'description'), cid: field(data, 'cid') };
-    const at = await client.getBlockNumber();
+    const { instance, mode, model } = readSpawnPolicy(data, addresses);
+    const launch: Launch = { inherited: assetMode === 'parent', approval: readTrust(data, 'approval'), veto: readTrust(data, 'veto'), policy: readPolicy(data),
+      token: address(weightSource ?? '', t('voting weight source', 'da fonte de peso de voto')), instance, title: field(data, 'title'), description: field(data, 'description'), cid: field(data, 'cid') };
+    const at = await client.getBlockNumber({ cacheTime: 0 });
     if (!nativeETH) launch.layout = layout ?? await readERC20Source(client, launch.token, at).catch(unsupportedRead);
-    const factoryMode = field(data, 'tallyFactory');
-    if (factoryMode === 'receipt' || factoryMode === 'whole' || factoryMode === 'private') {
-      const isPrivate = factoryMode === 'private';
-      const enrolled = factoryMode === 'receipt' || (isPrivate && field(data, 'privateElectorate') === 'enrolled');
+    const ballot = await readFactory(client, instance.proposalFactory, at);
+    const { packed } = ballot;
+    if ((mode === 'enrolled' && (!packed?.enrolled || packed.verifier !== zeroAddress)) ||
+        (mode === 'complete' && packed?.enrolled !== false)) {
+      throw Error(t('The configured factory does not match the selected electorate. Choose another ballot processing option.', 'A fábrica configurada diverge do eleitorado selecionado. Escolha outra opção de processamento.'));
+    }
+    if (packed && packed.source !== launch.token && !(packed.enrolled && packed.source === zeroAddress)) {
+      throw Error(t(`The tally factory covers voting source ${packed.source}. Choose a factory for the selected asset.`, `A fábrica de apuração cobre a fonte ${packed.source}. Escolha uma fábrica para o ativo selecionado.`));
+    }
+    if (model) {
+      const selectedDispute = mode === 'optimistic' ? parseDisputePolicy(data) : undefined;
+      const isPrivate = mode === 'private';
       const privatePolicy = isPrivate && privateAdmissionImageId ? { batchImageId: privateBatchImageId, admissionImageId: privateAdmissionImageId, coordinator: address(field(data, 'keyCoordinator'), t('coordinator', 'do coordenador')) } : undefined;
       if (isPrivate && (!privatePolicy || !addresses.TallyVerifier || !privateTallyImageId)) throw Error(t('Configure the private verifier and its programs in the network manifest.', 'Configure o verificador privado e os programas no manifesto da rede.'));
-      if (!enrolled && !(isPrivate ? allowPrivateComplete : allowComplete)) throw Error(t('Select a reviewed ERC-20 adapter with snapshot supply.', 'Selecione um adaptador ERC-20 validado com histórico de oferta.'));
+      const enrolled = mode === 'receipt' || (isPrivate && field(data, 'privateElectorate') === 'enrolled') || (mode === 'optimistic' && field(data, 'optimisticElectorate') === 'enrolled');
+      if (!enrolled && !(isPrivate ? allowPrivateComplete : allowComplete) && !(selectedDispute && launch.token.toLowerCase() === addresses.MiniMeToken.toLowerCase())) {
+        throw Error(t('Select a reviewed conserving voting source with snapshot supply.', 'Selecione uma fonte validada em que a soma dos saldos corresponda à oferta registrada.'));
+      }
       const image = isPrivate ? privateTallyImageId : tallyImageId;
       const hasVerifier = addresses.TallyVerifier && image;
       if (enrolled && !hasVerifier) throw Error(t('The deployment manifest has no enrolled tally verifier or program.', 'Verificador ou programa de apuração de inscritos ausente no manifesto da rede.'));
       const settings = { source: launch.token, enrolled, verifier: hasVerifier ? addresses.TallyVerifier! : zeroAddress, imageId: hasVerifier ? image : zeroHash, privatePolicy };
-      const model = address(field(data, 'receiptModel'), t('proposal implementation', 'da implementação da proposta'));
-      const checked = await checkReceiptFactory(client, launch.instance.proposalFactory, settings, model, at);
-      launch.receiptFactory = { ...checked, ...settings };
-    }
-    if (launch.instance.proposalFactory.toLowerCase() === addresses.PackedProposalFactory?.toLowerCase()) {
-      const implementation = await client.readContract({ address: launch.instance.proposalFactory, abi: coverageAbi, functionName: 'base', blockNumber: at });
-      const source = await client.readContract({ address: implementation, abi: coverageAbi, functionName: 'pinnedSource', blockNumber: at });
-      if (launch.token.toLowerCase() !== source.toLowerCase()) {
-        throw Error(t(`The whole-supply tally factory covers voting source ${source}. Select the enrolled tally or the claims factory for this asset.`, `A apuração de toda a oferta cobre a fonte ${source}. Selecione a apuração de inscritos ou a fábrica padrão para este ativo.`));
+      if (ballot.base !== model || !ballot.controller || !sameSettings(packed, settings) || !sameDispute(ballot.dispute, selectedDispute)) {
+        throw Error(t('The prepared factory no longer matches the reviewed implementation and tally settings.', 'A fábrica preparada diverge da implementação e da apuração revisadas.'));
       }
     }
+    await checkClaimWindow(client, launch.token, ballot, launch.policy.tabulationDelay, at);
     const trustReads = [...new Set([launch.approval.source, launch.veto.source])].filter(src => src !== zeroAddress).flatMap(src => [
-      client.readContract({ address: src, abi: delegation, functionName: 'delegatedTo', args: [account ?? zeroAddress] }),
-      client.readContract({ address: src, abi: delegation, functionName: 'delegatedToAt', args: [account ?? zeroAddress, at] })
+      client.readContract({ address: src, abi: delegation, functionName: 'delegatedTo', args: [account ?? zeroAddress], blockNumber: at }),
+      client.readContract({ address: src, abi: delegation, functionName: 'delegatedToAt', args: [account ?? zeroAddress, at], blockNumber: at })
     ]);
-    await Promise.all([...trustReads, checkParent(launch, at),
+    const [controllers] = await Promise.all([readControllers(client, launch, at), ...trustReads, checkParent(launch, at),
       client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'balanceOfAt', args: [account ?? zeroAddress, at], blockNumber: at }),
-      (launch.policy.quorum !== 2 || launch.receiptFactory?.enrolled === false) && client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'totalSupplyAt', args: [at], blockNumber: at }),
+      (launch.policy.quorum !== 2 || packed?.enrolled === false) && client.readContract({ address: launch.token, abi: tokenAbi, functionName: 'totalSupplyAt', args: [at], blockNumber: at }),
       launch.policy.stake !== '0' && client.readContract({ address: launch.instance.bondAsset === zeroAddress ? launch.token : launch.instance.bondAsset, abi: tokenAbi, functionName: 'allowance', args: [account ?? zeroAddress, democracy.address], blockNumber: at })
     ]);
-    setReview(launch);
+    setReview({ ...launch, controllers, ballot });
   }
-  async function submit(r: Launch) {
+  async function submit(r: Review) {
     await checkParent(r);
-    const customPolicy = r.instance.bondAsset !== zeroAddress || r.instance.proposalFactory !== zeroAddress;
     const manifest = await publishOrImport(storage, { version: 1, kind: 'democracy', title: r.title, description: r.description, chainId,
-      context: { parent: democracy.address, parentTopic: topic.id, token: r.token, approval: r.approval, veto: r.veto, policy: r.policy, ...(customPolicy ? r.instance : {}) } }, r.cid);
-    if (r.receiptFactory) {
-      const { base, controller } = r.receiptFactory;
-      const current = await checkReceiptFactory(client, r.instance.proposalFactory, { source: r.token, ...r.receiptFactory }, base);
-      if (controller !== current.controller) throw Error(t('Factory control changed. Review the updated launch before submitting.', 'O controlador da fábrica mudou. Revise a configuração antes do envio.'));
+      context: { parent: democracy.address, parentTopic: topic.id, token: r.token, approval: r.approval, veto: r.veto, policy: r.policy, ...r.instance } }, r.cid);
+    const at = await client.getBlockNumber({ cacheTime: 0 });
+    const [ballot, controllers] = await Promise.all([
+      readFactory(client, r.ballot.address, at, r.ballot), readControllers(client, r, at), checkParent(r, at)
+    ]);
+    await checkClaimWindow(client, r.token, ballot, r.policy.tabulationDelay, at);
+    for (const [source, controller] of r.controllers) {
+      if (controllers.get(source) !== controller) throw Error(t('Delegation control changed. Review the updated launch before submitting.', 'O controle da delegação mudou. Revise a configuração antes do envio.'));
     }
     const p = r.policy;
     const args = [
       democracy.address, topic.id, r.token, r.approval, r.veto, BigInt(p.stake), p.quorum,
-      [BigInt(p.startDelay), BigInt(p.votingDelay), BigInt(p.tabulationDelay)], manifest.digest
+      [BigInt(p.startDelay), BigInt(p.votingDelay), BigInt(p.tabulationDelay)], manifest.digest, r.instance
     ];
-    const receipt = await transact({ address: addresses.DemocracyFactory, abi: factory,
-      functionName: customPolicy ? 'spawnWithPolicy' : 'spawn', args: customPolicy ? [...args, r.instance] : args },
-      () => checkParent(r));
+    const receipt = await transact({ address: addresses.DemocracyFactory, abi: factory, functionName: 'spawnWithPolicy', args }, () => checkParent(r));
     const event = parseEventLogs({ abi: factory, logs: receipt.logs, eventName: 'DemocracySpawned' }).find(e => e.address.toLowerCase() === addresses.DemocracyFactory.toLowerCase());
     if (event) setCreated({ address: event.args.democracy, block: receipt.blockNumber, transaction: receipt.transactionHash, launch: r });
     setReview(undefined);
@@ -186,6 +207,9 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
   const summary = review ?? created?.launch;
   const summaryNative = summary && summary.token.toLowerCase() === addresses.NativeETHWeight?.toLowerCase();
   const summaryLayout = summary?.layout;
+  const packed = summary?.ballot.packed;
+  const privacy = packed?.privatePolicy;
+  const dispute = summary?.ballot.dispute;
   function goTo(index: number) {
     const target = document.getElementById('spawn-step-' + index);
     target?.focus({ preventScroll: true });
@@ -217,7 +241,7 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
               <option value="custom">{t('Use another snapshot contract', 'Usar outro contrato com histórico de saldos')}</option>
             </select></label>
             {assetMode === 'custom' && <label>{t('Snapshot voting token', 'Contrato com histórico de saldos')}<input value={customToken} onChange={e => setCustomToken(e.target.value)} required spellCheck={false} /></label>}
-            {assetMode === 'erc20' && addresses.ERC20StorageWeightFactory && <ERC20WeightSetup factory={addresses.ERC20StorageWeightFactory} onSelect={setERC20Adapter} />}
+            {assetMode === 'erc20' && addresses.ERC20StorageWeightFactory && <ERC20WeightSetup factory={addresses.ERC20StorageWeightFactory} onSelect={adapter => { setERC20Adapter(adapter); setReview(undefined); setCreated(undefined); }} />}
             {nativeETH && <p>{t('Wallet ETH at each track’s closing block determines voting weight. Native ETH uses simple majority.', 'O saldo de ETH da carteira no bloco final de cada votação define o peso do voto. O ETH nativo usa maioria simples.')}</p>}
             {tokenError && <p role="alert">{tokenError}</p>}
           </div>
@@ -251,6 +275,9 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
     {prepared === 'changed' && <p role="alert" className="error">{changed}</p>}
     {summary && <div className="review creation-card" id="spawn-step-3" tabIndex={-1} ref={result} onFocus={() => setStep(3)}>
       <h3>{created ? t('Creation confirmed', 'Criação confirmada') : t('Launch review', 'Revisar subdemocracia')}</h3>
+      {dispute && <p className="creation-warning"><strong>{t('An incorrect tally can authorize execution if nobody challenges it.', 'Uma apuração incorreta pode autorizar a execução se ninguém contestá-la.')}</strong>{' '}
+        {t('Arrange independent monitoring for both approval and veto. Check that observers can fund each challenge and that a proof or recount can finish within the response window.',
+          'Organize monitoramento independente da aprovação e do veto. Confirme que os observadores podem financiar cada contestação e que uma prova ou recontagem pode ser concluída no prazo de resposta.')}</p>}
       <dl>
         <dt>{t('Name', 'Nome')}</dt><dd>{summary.title}</dd>
         <dt>{t('Origin', 'Origem')}</dt><dd>{recordTitle(democracy)} · {recordTitle(topic)}</dd>
@@ -261,18 +288,26 @@ export function SpawnForm({ democracy, topic }: TopicProps) {
         <dt>{t('Voting windows', 'Janelas de votação')}</dt>
         <dd>{t('Approval', 'Aprovação')} {votingWindow(summary.policy.votingDelay)} · {t('Veto', 'Veto')} {votingWindow(summary.policy.startDelay)}.
           {' '}{t('Both include the block where approval ends and veto starts.', 'Ambas incluem o bloco em que termina a aprovação e começa o veto.')}</dd>
-      <dt>{t('Voting asset', 'Ativo de voto')}</dt><dd>{summaryNative && t('Native ETH · ', 'ETH nativo · ')}{summary.token}</dd><dt>{t('Approval', 'Aprovação')}</dt><dd>{relationship(summary.approval)}</dd><dt>{t('Veto', 'Veto')}</dt><dd>{relationship(summary.veto)}</dd>
+      <dt>{t('Voting asset', 'Ativo de voto')}</dt><dd>{summaryNative && t('Native ETH · ', 'ETH nativo · ')}{summary.token}</dd><dt>{t('Approval', 'Aprovação')}</dt><dd>{relationship(summary.approval, summary.controllers)}</dd><dt>{t('Veto', 'Veto')}</dt><dd>{relationship(summary.veto, summary.controllers)}</dd>
       {summaryLayout && <><dt>{t('Underlying ERC-20', 'Token ERC-20')}</dt><dd>{summaryLayout.asset}</dd></>}
       {summaryLayout && 'verifier' in summaryLayout && <><dt>{t('ERC-20 view verifier', 'Verificador de consulta ERC-20')}</dt><dd>{summaryLayout.verifier}</dd><dt>{t('ERC-20 view program', 'Programa de consulta ERC-20')}</dt><dd>{summaryLayout.imageId}</dd></>}
-      {summary.receiptFactory?.privatePolicy && <><dt>{t('Ballot privacy', 'Privacidade dos votos')}</dt><dd>{t('Encrypted commands', 'Comandos criptografados')}</dd><dt>{t('Key coordinator', 'Coordenador de chaves')}</dt><dd>{summary.receiptFactory.privatePolicy.coordinator}</dd>
-        <dt>{t('Admission program', 'Programa de admissão')}</dt><dd>{summary.receiptFactory.privatePolicy.admissionImageId}</dd>
-        {summary.receiptFactory.privatePolicy.batchImageId && <><dt>{t('Batch program', 'Programa de lotes')}</dt><dd>{summary.receiptFactory.privatePolicy.batchImageId}</dd></>}</>}
+      {privacy && <><dt>{t('Ballot privacy', 'Privacidade dos votos')}</dt><dd>{t('Encrypted commands', 'Comandos criptografados')}</dd><dt>{t('Key coordinator', 'Coordenador de chaves')}</dt><dd>{privacy.coordinator}</dd>
+        <dt>{t('Admission program', 'Programa de admissão')}</dt><dd>{privacy.admissionImageId}</dd>
+        {privacy.batchImageId && <><dt>{t('Batch program', 'Programa de lotes')}</dt><dd>{privacy.batchImageId}</dd></>}</>}
       <dt>{t('Stake', 'Garantia')}</dt><dd>{summary.policy.stake} {t('base units', 'unidades mínimas')}{summary.instance.bondAsset !== zeroAddress && t(' of ', ' de ') + summary.instance.bondAsset}</dd>
-      {summary.instance.proposalFactory !== zeroAddress && <><dt>{t('Proposal factory', 'Fábrica de propostas')}</dt><dd>{summary.instance.proposalFactory}</dd></>}
-      {summary.receiptFactory && <><dt>{t('Electorate', 'Eleitorado')}</dt><dd>{summary.receiptFactory.enrolled ? t('Enrolled holders', 'Titulares inscritos') : t('All token holders at the closing block', 'Todos os titulares no bloco final')}</dd>
-        <dt>{t('Factory controller', 'Controlador da fábrica')}</dt><dd>{summary.receiptFactory.controller}</dd>
-        {summary.receiptFactory.verifier !== zeroAddress ? <><dt>{t('Tally verifier', 'Verificador da apuração')}</dt><dd>{summary.receiptFactory.verifier}</dd><dt>{t('Tally program', 'Programa de apuração')}</dt><dd>{summary.receiptFactory.imageId}</dd></> :
-          <><dt>{t('Tally method', 'Método de apuração')}</dt><dd>{t('On-chain recount', 'Recontagem na rede')}</dd></>}</>}
+      <dt>{t('Proposal factory', 'Fábrica de propostas')}</dt><dd>{summary.ballot.address}</dd>
+      <dt>{t('Proposal implementation', 'Implementação das propostas')}</dt><dd>{summary.ballot.base}</dd>
+      <dt>{t('Factory controller', 'Controlador da fábrica')}</dt><dd>{summary.ballot.controller ?? t('Controller unavailable.', 'Controlador indisponível.')}</dd>
+      {packed ? <><dt>{t('Electorate', 'Eleitorado')}</dt><dd>{packed.enrolled ? t('Enrolled holders', 'Titulares inscritos') : t('All token holders at the closing block', 'Todos os titulares no bloco final')}</dd>
+        {packed.verifier !== zeroAddress ? <><dt>{t('Tally verifier', 'Verificador da apuração')}</dt><dd>{packed.verifier}</dd><dt>{t('Tally program', 'Programa de apuração')}</dt><dd>{packed.imageId}</dd></> :
+          <><dt>{t('Tally method', 'Método de apuração')}</dt><dd>{t('On-chain recount', 'Recontagem na rede')}</dd></>}</>
+        : <><dt>{t('Tally method', 'Método de apuração')}</dt><dd>{t('Individual claims', 'Apuração individual')}</dd></>}
+      {dispute && <>
+        <dt>{t('Dispute collateral', 'Ativo de garantia da contestação')}</dt><dd>{dispute.collateral === zeroAddress ? t('Native currency', 'Moeda nativa') : dispute.collateral}</dd>
+        <dt>{t('Assertion / challenge bonds (base units)', 'Garantias de declaração e contestação (unidades mínimas)')}</dt><dd>{String(dispute.assertionBond)} / {String(dispute.challengeBond)}</dd>
+        <dt>{t('Challenge / response windows (blocks)', 'Prazos de contestação e resposta (blocos)')}</dt><dd>{String(dispute.reviewBlocks)} / {String(dispute.responseBlocks)}</dd>
+        <dt>{t('Dispute treasury', 'Tesouraria de contestações')}</dt><dd>{dispute.treasury}</dd>
+      </>}
       {created && <>
           <dt>{t('Contract', 'Contrato')}</dt><dd>{created.address}</dd>
           <dt>{t('Confirmed at block', 'Bloco de confirmação')}</dt><dd>{String(created.block)}</dd>

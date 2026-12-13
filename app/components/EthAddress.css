@@ -1,0 +1,47 @@
+.eth-address {
+  display: block;
+  min-width: 0;
+  margin: .75rem 0;
+}
+
+.eth-address label { font-weight: 600; }
+.eth-address .address-row {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  background: #fff;
+  border: 1px solid #a7b5cc;
+  border-left-width: .3rem;
+  border-radius: .5rem;
+  padding: .25rem;
+  margin-top: .25rem;
+}
+
+.eth-address input {
+  padding: .5rem .25rem;
+  min-width: 0;
+  border: none;
+  flex: 1;
+  color: inherit;
+  font: .9rem monospace;
+}
+
+.eth-address svg { flex: none; background: #e8edf6; }
+.eth-address small { display: block; overflow-wrap: anywhere; }
+.eth-address small code { display: block; }
+.eth-address .address-actions { position: relative; margin-left: auto; }
+.eth-address button { color: #183559; background: #edf3ff; padding: .45rem .65rem; }
+.eth-address button:hover { background: #dbe8ff; }
+.eth-address .address-options {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  z-index: 1;
+  display: grid;
+  gap: .25rem;
+  padding: .5rem;
+  white-space: nowrap;
+  background: white;
+  border: 1px solid #a7b5cc;
+  border-radius: .5rem;
+}

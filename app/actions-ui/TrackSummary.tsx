@@ -11,6 +11,7 @@ import { readERC20Source, storageWeightAbi } from './erc20Proof.ts';
 import type { ViewPolicy } from './viewWeight.ts';
 import { cachedWeight } from './proofSnapshot.ts';
 import { packedAbi } from './packedInbox.ts';
+import { Phase, optimisticStatus, readOptimisticPolicy, readOptimisticState, type OptimisticPolicy, type OptimisticState } from './optimistic.ts';
 
 import { readPrivateImage, readPrivateTrack } from './privateInbox.ts';
 
@@ -19,13 +20,15 @@ const progressAbi = parseAbi([
   'function processedBatches() view returns (uint256)', 'function coveredWeight() view returns (uint256)', 'function unrepresented() view returns (uint256)',
   'function countedHolders() view returns (uint256)', 'function enrolledCount() view returns (uint256)'
 ]);
-type Rules = { address: Address; privateImage?: Hex; start: bigint; end: bigint; last: bigint; delegation: Address; token: Address; asset?: Address; weth?: boolean; view?: ViewPolicy; enrollment?: boolean; proofEnabled?: boolean; decimals: number; unit: string; quorum: number };
-type State = { account?: Address; privateTrack?: Awaited<ReturnType<typeof readPrivateTrack>>; result: number; approves: bigint; rejects: bigint; conflicts: bigint; total?: bigint; effective?: string; progress?: Awaited<ReturnType<typeof tallyProgress>> };
+type Rules = { address: Address; privateImage?: Hex; start: bigint; end: bigint; revealEnd: bigint; delegation: Address; token: Address; asset?: Address; weth?: boolean; view?: ViewPolicy; enrollment?: boolean; proofEnabled?: boolean; optimisticPolicy?: OptimisticPolicy; decimals: number; unit: string; quorum: number };
+type State = { account?: Address; privateTrack?: Awaited<ReturnType<typeof readPrivateTrack>>; observedAt: bigint; last: bigint; result: number; approves: bigint; rejects: bigint; conflicts: bigint; total?: bigint; effective?: string; progress?: Awaited<ReturnType<typeof tallyProgress>>; optimistic?: OptimisticState };
 export type TrackState = Rules & State;
 export function acceptsVoteAt(state: Pick<Rules, 'start' | 'end'>, inclusionBlock: bigint) {
   return inclusionBlock >= state.start && inclusionBlock <= state.end;
 }
-export function needsSupply(state: Pick<Rules, 'quorum' | 'enrollment'>) {
+export function needsSupply(state: TrackState) {
+  // Only a snapshot that includes the last tabulation block can rule out a late approval.
+  if (state.enrollment === undefined && state.observedAt >= state.last && state.approves === 0n) return false;
   return state.quorum !== 2 || state.enrollment === false;
 }
 async function tallyProgress(client: PublicClient, address: Address, blockNumber: bigint, enrollment: boolean) {
@@ -38,18 +41,30 @@ async function tallyProgress(client: PublicClient, address: Address, blockNumber
   ]);
   return { proven, batches, replayed, covered, unrepresented, counted, enrolled };
 }
-export function completeTally(state: TrackState) {
-  if (state.privateTrack) return state.privateTrack.proven && (!needsSupply(state) || state.total !== undefined);
+export function completeRecount(state: TrackState) {
   const p = state.progress;
-  if (!p) return !needsSupply(state) || state.total !== undefined;
+  if (!p) return false;
   const covered = state.enrollment ? p.counted === p.enrolled : p.covered === state.total;
-  return (p.proven || (p.replayed === p.batches && covered)) && (!needsSupply(state) || state.total !== undefined);
+  return p.replayed === p.batches && covered;
+}
+export function canFinalizeAt(state: TrackState, inclusionBlock: bigint) {
+  if (state.result !== 0 || inclusionBlock <= state.last || state.observedAt < state.last) return false;
+  if (needsSupply(state) && state.total === undefined) return false;
+  if (state.privateTrack) return state.privateTrack.proven;
+  if (!state.progress || state.progress.proven || completeRecount(state)) return true;
+  const o = state.optimistic, policy = state.optimisticPolicy;
+  return !!policy && o?.phase === Phase.Asserted && !!o.claim && state.observedAt >= o.claim.reviewEnd &&
+    inclusionBlock > o.claim.reviewEnd && inclusionBlock < policy.recoveryBlock;
 }
 async function readRules(client: PublicClient, address: Address, blockNumber: bigint): Promise<Rules> {
   const query = { address, abi: track, blockNumber };
-  const [start, end, last, delegation, token, quorum, enrollment, privateImage] = await Promise.all([
+  const [start, end, revealEnd, delegation, token, quorum, enrollment, privateImage] = await Promise.all([
     client.readContract({ ...query, functionName: 'blockStart' }), client.readContract({ ...query, functionName: 'voteBlockEnd' }),
-    client.readContract({ ...query, functionName: 'tabulationBlockEnd' }), client.readContract({ ...query, functionName: 'delegation' }),
+    client.readContract({ ...query, functionName: 'signedRevealBlockEnd' }).catch(error => {
+      unsupportedRead(error);
+      return client.readContract({ ...query, functionName: 'tabulationBlockEnd' });
+    }),
+    client.readContract({ ...query, functionName: 'delegation' }),
     client.readContract({ ...query, functionName: 'token' }), client.readContract({ ...query, functionName: 'quorum' }),
     client.readContract({ ...query, abi: progressAbi, functionName: 'enrollmentRequired' }).catch(unsupportedRead),
     readPrivateImage(client, address, blockNumber)
@@ -59,13 +74,14 @@ async function readRules(client: PublicClient, address: Address, blockNumber: bi
     enrollment === undefined ? zeroHash : client.readContract({ ...query, abi: packedAbi, functionName: 'imageId' })
   ]);
   const metadata = { address: layout?.asset ?? token, abi: tokenAbi, blockNumber };
-  const [decimals, symbol] = await Promise.allSettled([
+  const metadataReads = Promise.allSettled([
     client.readContract({ ...metadata, functionName: 'decimals' }),
     client.readContract({ ...metadata, functionName: 'symbol' })
   ]);
+  const [[decimals, symbol], optimisticPolicy] = await Promise.all([metadataReads, !privateImage && imageId !== zeroHash ? readOptimisticPolicy(client, address, blockNumber) : undefined]);
   const hasDecimals = decimals.status === 'fulfilled';
   if (privateImage && enrollment === undefined) throw Error(t('Unable to read the private electorate policy.', 'Não foi possível consultar as regras do eleitorado privado.'));
-  return { address, privateImage, start, end, last, delegation, token, proofEnabled: imageId !== zeroHash, asset: layout?.asset, view: layout && 'verifier' in layout ? layout : undefined,
+  return { address, privateImage, start, end, revealEnd, delegation, token, optimisticPolicy, proofEnabled: imageId !== zeroHash, asset: layout?.asset, view: layout && 'verifier' in layout ? layout : undefined,
     weth: !!layout && 'totalSupplySlot' in layout && layout.totalSupplySlot === undefined, enrollment, quorum, decimals: hasDecimals ? decimals.value : 0,
     unit: hasDecimals ? (symbol.status === 'fulfilled' ? symbol.value : 'tokens') : '' };
 }
@@ -74,7 +90,7 @@ export function useTrackState(address: Address) {
   const anchor = useRef<{ client: PublicClient; address: Address; height: bigint; hash: Hex; rules: Rules } | undefined>(undefined);
   const [state, setState] = useState<TrackState>();
   const [error, setError] = useState('');
-  const [attempt, retry] = useState(0);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => { setState(undefined); setError(''); }, [address, client]);
   useEffect(() => {
     if (currentBlockHash === zeroHash) return;
@@ -87,7 +103,8 @@ export function useTrackState(address: Address) {
       const r = canonical ? previous.rules : await readRules(client, address, currentBlock);
       const readSupply = () => client.readContract({ address: r.token, abi: storageWeightAbi, functionName: 'totalSupplyAt', args: [r.end], blockNumber: currentBlock });
       const progressRead = !r.privateImage && r.enrollment !== undefined ? tallyProgress(client, address, currentBlock, r.enrollment) : Promise.resolve(undefined);
-      const [result, approves, rejects, conflicts, total, effective, progress, privateTrack] = await Promise.all([
+      const [last, result, approves, rejects, conflicts, total, effective, progress, privateTrack, optimistic] = await Promise.all([
+        client.readContract({ ...query, functionName: 'tabulationBlockEnd' }),
         client.readContract({ ...query, functionName: 'result' }), client.readContract({ ...query, functionName: 'results', args: [2] }),
         client.readContract({ ...query, functionName: 'results', args: [1] }), client.readContract({ ...query, functionName: 'results', args: [3] }),
         currentBlock >= r.end && r.token.toLowerCase() !== addresses.NativeETHWeight?.toLowerCase()
@@ -100,19 +117,20 @@ export function useTrackState(address: Address) {
           try { return await client.readContract({ ...query, functionName: 'delegateOf', args: [account] }); }
           catch (e) { return String(e).includes('No delegate voted') ? 'none' : 'unavailable'; }
         })() : undefined,
-        progressRead, r.privateImage ? readPrivateTrack(client, address, currentBlock) : undefined
+        progressRead, r.privateImage ? readPrivateTrack(client, address, currentBlock) : undefined,
+        r.optimisticPolicy ? readOptimisticState(client, address, currentBlock, r.optimisticPolicy, account) : undefined
       ]);
       if ((await client.getBlock({ blockNumber: currentBlock })).hash !== currentBlockHash) throw Error(t('Chain reorganized during the track lookup.', 'A rede foi reorganizada durante a consulta da votação.'));
       if (active) {
         if (!canonical) anchor.current = { client, address, rules: r, height: currentBlock, hash: currentBlockHash };
-        setState({ ...r, account, result, approves, rejects, conflicts, total, effective, progress, privateTrack }); setError('');
+        setState({ ...r, account, privateTrack, observedAt: currentBlock, last, result, approves, rejects, conflicts, total, effective, progress, optimistic }); setError('');
       }
     }
     let timer: number | undefined;
     void load().catch(e => {
       if (!active) return;
       setError(explain(e));
-      timer = window.setTimeout(() => retry(n => n + 1), 4000);
+      timer = window.setTimeout(() => setAttempt(n => n + 1), 4000);
     });
     return () => { active = false; window.clearTimeout(timer); };
   }, [address, account, addresses.NativeETHWeight, client, currentBlock, currentBlockHash, attempt]);
@@ -123,7 +141,10 @@ export function useTrackState(address: Address) {
       state.effective === 'none' ? t('No delegate has voted', 'Nenhum representante votou') :
       state.effective === 'unavailable' ? t('Lookup unavailable', 'Consulta indisponível') : state.effective,
   } : undefined;
-  return { state: error ? undefined : current, previous: error ? current : undefined, error };
+  const waitingForWallet = current?.optimistic && current.account !== account;
+  const unavailable = error || waitingForWallet;
+  return { state: unavailable ? undefined : current, previous: unavailable ? current : undefined,
+    error, retry: () => setAttempt(n => n + 1) };
 }
 function trackPhase(state: TrackState, block: bigint) {
   if (state.result) return state.result === 2 ? ['approved', t('Approved', 'Aprovada')] : ['rejected', t('Rejected', 'Rejeitada')];
@@ -132,8 +153,8 @@ function trackPhase(state: TrackState, block: bigint) {
     : t('Scheduled', 'Agendada')];
   if (block === state.end) return ['active', t('Voting · Voting submissions closed', 'Votação · Envios encerrados')];
   if (block < state.end) return ['active', t('Voting', 'Em andamento')];
-  if (block <= state.last) return ['counting', t('Tabulation', 'Em apuração')];
-  return completeTally(state) ? ['ready', t('Ready to finalize', 'Pronta para finalizar')] : ['pending', t('Tally pending', 'Apuração pendente')];
+  if (block < state.last) return ['counting', t('Tabulation', 'Em apuração')];
+  return canFinalizeAt(state, block + 1n) ? ['ready', t('Ready to finalize', 'Pronta para finalizar')] : ['pending', t('Tally pending', 'Apuração pendente')];
 }
 
 function VoteDistribution({ state }: { state: TrackState }) {
@@ -149,7 +170,8 @@ function VoteDistribution({ state }: { state: TrackState }) {
   if (!total) return <p className="empty-weights">{t('No voting weight counted.', 'Nenhum peso de voto contabilizado.')}</p>;
   const groups = weights.map(group => ({ ...group, percentage: Number(10000n * group.weight / total) / 100 }));
   return <div className="vote-distribution">
-    <p>{state.result ? t('Final counted weights', 'Pesos finais apurados') : t('Weights counted so far', 'Pesos apurados até agora')}</p>
+    <p>{state.optimistic?.phase === Phase.Accepted ? t('Weights accepted after review', 'Pesos aceitos após o prazo de contestação')
+      : state.result ? t('Final counted weights', 'Pesos finais apurados') : t('Weights counted so far', 'Pesos apurados até agora')}</p>
     <div className="vote-bar" aria-hidden="true">
       {groups.map(g => <span key={g.className} className={g.className} style={{ width: g.percentage + '%' }}>
         {g.percentage >= 20 && number(g.percentage) + '%'}
@@ -162,14 +184,17 @@ function VoteDistribution({ state }: { state: TrackState }) {
 }
 
 type TrackProps = {
-  name: string; address: Address; state?: TrackState; error: string;
+  name: string; address: Address; state?: TrackState; error: string; retry: () => void;
   selected: boolean; disabled: boolean; onSelect: () => void; showVetoHint?: boolean; choices: Map<Address, Address | undefined>;
 };
 
-export function TrackSummary({ name, address, state, error, selected, disabled, onSelect, showVetoHint, choices }: TrackProps) {
+export function TrackSummary({ name, address, state, error, retry, selected, disabled, onSelect, showVetoHint, choices }: TrackProps) {
   const { account, currentBlock } = useGovernance();
-  if (!state) return <article className="panel track"><h3>{name}</h3><p role="status">{error || t('Loading track…', 'Carregando votação…')}</p></article>;
+  if (!state) return <article className="panel track"><h3>{name}</h3><p role="status">{error || t('Loading track…', 'Carregando votação…')}</p>
+    {error && <button type="button" onClick={retry}>{t('Retry track lookup', 'Consultar votação novamente')}</button>}
+  </article>;
   const p = state.progress;
+  const acceptedClaim = state.optimistic?.phase === Phase.Accepted;
   const privateTrack = state.privateTrack;
   const amount = (n: bigint) => formatUnits(n, state.decimals) + ' ' + state.unit;
   const [phase, label] = trackPhase(state, currentBlock);
@@ -188,6 +213,9 @@ export function TrackSummary({ name, address, state, error, selected, disabled, 
       <p>{p || privateTrack
         ? t(`Earliest finalization · Block ${state.last + 1n}, once the tally is complete`, `Finalização a partir do bloco ${state.last + 1n}, após a apuração`)
         : t(`Tabulation blocks ${state.end + 1n} – ${state.last}`, `Blocos de apuração ${state.end + 1n} – ${state.last}`)}</p>
+      {state.last > state.revealEnd && !p && !privateTrack && <p>
+        {t('Last signed reveal', 'Última revelação de cédula assinada')} · {t('Block', 'Bloco')} {number(state.revealEnd)}
+      </p>}
       {phase === 'counting' && <div className="voting-clock">
         <progress aria-label={t('Tabulation period elapsed', 'Período de apuração transcorrido')} max="10000"
           value={Number((currentBlock - state.end) * 10000n / (state.last - state.end))}/>
@@ -220,11 +248,13 @@ export function TrackSummary({ name, address, state, error, selected, disabled, 
       {(p || privateTrack) && <><dt>{t('Electorate', 'Eleitorado')}</dt>
         <dd>{state.enrollment ? t(`${enrolled} enrolled holder${enrolled === 1n ? '' : 's'}`, `Titulares inscritos · ${enrolled}`) : t('Complete token electorate', 'Todos os titulares do token')}</dd></>}
       {p && <>
-        {p.proven ? <><dt>{t('Tally verification', 'Verificação da apuração')}</dt><dd>{t('Validity proof accepted', 'Prova aceita')}</dd></>
-          : <><dt>{t('Batches processed', 'Lotes processados')}</dt><dd>{String(p.replayed)} / {String(p.batches)}</dd>
+        {state.optimistic && state.optimisticPolicy && <><dt>{t('Tally status', 'Estado da apuração')}</dt>
+          <dd>{optimisticStatus(state.optimistic, state.optimisticPolicy, currentBlock, state.end)}</dd></>}
+        {p.proven && !state.optimistic && <><dt>{t('Tally verification', 'Verificação da apuração')}</dt><dd>{t('Validity proof accepted', 'Prova aceita')}</dd></>}
+        {!p.proven && !acceptedClaim && <><dt>{t('Batches processed', 'Lotes processados')}</dt><dd>{String(p.replayed)} / {String(p.batches)}</dd>
             <dt>{t('Holders counted', 'Titulares apurados')}</dt><dd>{String(p.counted)}</dd></>}
-        <dt>{t('Counted weight', 'Peso apurado')}</dt><dd>{amount(p.covered)}</dd>
-        <dt>{t('Unrepresented weight counted', 'Peso apurado sem representação')}</dt><dd>{amount(p.unrepresented)}</dd>
+        <dt>{acceptedClaim ? t('Asserted eligible weight', 'Peso elegível declarado') : t('Counted weight', 'Peso apurado')}</dt><dd>{amount(p.covered)}</dd>
+        <dt>{acceptedClaim ? t('Asserted unrepresented weight', 'Peso declarado sem representação') : t('Unrepresented weight counted', 'Peso apurado sem representação')}</dt><dd>{amount(p.unrepresented)}</dd>
       </>}
       {(state.total !== undefined || needsSupply(state)) && <><dt>{state.weth ? t('Reported WETH9 supply', 'Oferta declarada de WETH9') : t('Voting supply', 'Oferta para votação')} {t('at block', 'no bloco')} {String(state.end)}</dt>
         <dd>{state.total === undefined ? t('Snapshot pending', 'Referência pendente') : amount(state.total)}</dd></>}

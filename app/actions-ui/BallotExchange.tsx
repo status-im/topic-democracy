@@ -86,7 +86,7 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
   async function checkReceipt() {
     const index = position.trim() === '' ? undefined : uint(position, t('inbox batch', 'o lote da caixa de entrada'));
     const { match, asOf } = await findBallotReceipt(client, proposal, votes[selected], index);
-    if (match) return t(`Ballot confirmed in batch ${match.batch}, record ${match.record}, at block ${asOf}.`, `Cédula confirmada no lote ${match.batch}, registro ${match.record}, bloco ${asOf}.`);
+    if (match) return t(`Ballot confirmed in batch ${match.batch}, record ${match.record}, at block ${match.blockNumber}.`, `Cédula confirmada no lote ${match.batch}, registro ${match.record}, bloco ${match.blockNumber}.`);
     return t(`Ballot absent from ${index === undefined ? 'the published inbox' : 'batch ' + index} through block ${asOf}.`, `Cédula ausente ${index === undefined ? 'dos lotes publicados' : 'do lote ' + index} até o bloco ${asOf}.`) +
       (voting ? t(' Anyone can publish this signed ballot before voting closes.', ' Qualquer pessoa pode publicar a cédula assinada antes do encerramento da votação.') : '');
   }

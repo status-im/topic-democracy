@@ -101,6 +101,23 @@ contract DelegationTest is Test {
         assertEq(child.delegatedTo(alice), dana);
     }
 
+    function testSameBlockHistoryKeepsTheLastChoiceAfterLaterChanges() public {
+        Delegation child = childOf(root, dana);
+        setAndCheckDelegate(root, alice, bob);
+        vm.roll(101);
+        setAndCheckDelegate(child, alice, bob);
+        setAndCheckDelegate(child, alice, carol);
+        vm.roll(102);
+        vm.prank(alice);
+        child.delegate(address(0));
+        vm.roll(103);
+        setAndCheckDelegate(child, alice, dana);
+        assertEq(child.delegatedToAt(alice, 100), bob);
+        assertEq(child.delegatedToAt(alice, 101), carol);
+        assertEq(child.delegatedToAt(alice, 102), bob);
+        assertEq(child.delegatedToAt(alice, 103), dana);
+    }
+
     function testDelegationRejectsUnrepresentableBlock() public {
         vm.roll(uint256(type(uint96).max) + 1);
         vm.prank(alice);

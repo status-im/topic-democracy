@@ -13,13 +13,15 @@ import type { TopicProps } from './common.tsx';
 import { governance, tokenAbi } from './contracts.ts';
 import { creationKeys, ImportedKeyRequest, PrivateCreationKeys, privatePolicy, reservedKeys, type PrivateCreation } from './PrivateCreationKeys.tsx';
 import { privateAbi } from './privateInbox.ts';
+import { simulateAction } from './actionSimulation.ts';
 import { useERC20Weight } from './useERC20Weight.ts';
+import { checkClaimWindow } from './proofSnapshot.ts';
 
 type Review = { manifest: Manifest; cid: string; topicManifest?: Manifest; topicCid: string; bond: Address; guarded: boolean;
   privateKeys?: PrivateCreation; destination: Address; data: Hex; start?: bigint; needsAllowance: boolean; allowance: bigint; account?: Address };
 
-async function readBond(client: PublicClient, democracy: Address) {
-  const contract = { abi: governance, address: democracy };
+async function readBond(client: PublicClient, democracy: Address, blockNumber?: bigint) {
+  const contract = { abi: governance, address: democracy, blockNumber };
   try {
     return { bond: await client.readContract({ ...contract, functionName: 'bondAsset' }), guarded: true };
   } catch (e) {
@@ -58,12 +60,18 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
   }, [review, created]);
   const task = useAction({ focusError: true });
   const children = topics.filter(t => t.democracy.toLowerCase() === democracy.address.toLowerCase());
+  async function checkedStart(start?: bigint) {
+    const earliest = await client.getBlockNumber({ cacheTime: 0 }) + topic.startDelay + 1n;
+    if (start !== undefined && start < earliest) throw Error(t('Choose a later voting start block.', 'Escolha um bloco inicial de votação posterior.'));
+    return start ?? earliest + 3n;
+  }
   async function prepare(form: FormData) {
     setReview(undefined); setCreated(undefined);
     let destination = democracy.address;
     let data: Hex;
     let topicManifest: Manifest | undefined;
     const topicCid = field(form, 'topicCid');
+    const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
     if (mode === 'advanced') {
       destination = address(field(form, 'destination'), t('destination', 'de destino'));
       data = hex(field(form, 'calldata'), t('calldata', 'os dados da chamada'));
@@ -80,6 +88,8 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
       const id = keccak256(encodePacked(['bytes32','string'], [parent, label]));
       const policy = readPolicy(form);
       const proposalFactory = address(field(form, 'proposalFactory') || topic.proposalFactory, t('proposal factory', 'da fábrica de propostas'));
+      const source = await client.readContract({ address: democracy.address, abi: governance, functionName: 'token', blockNumber });
+      await checkClaimWindow(client, source, proposalFactory, policy.tabulationDelay, blockNumber);
       const dests: Address[] = [], sigs: Hex[] = [];
       if (field(form, 'destination') || field(form, 'selector')) {
         dests.push(address(field(form, 'destination'), t('permission destination', 'de destino da permissão'), true));
@@ -94,16 +104,15 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
       ] });
     }
     const [allowed, { bond, guarded }, policy] = await Promise.all([
-      client.readContract({ abi: governance, address: democracy.address, functionName: 'isTopicAllowed', args: [topic.id, destination, data] }),
-      readBond(client, democracy.address), privatePolicy(client, topic.proposalFactory)
+      client.readContract({ abi: governance, address: democracy.address, functionName: 'isTopicAllowed', args: [topic.id, destination, data], blockNumber }),
+      readBond(client, democracy.address, blockNumber), privatePolicy(client, topic.proposalFactory, blockNumber)
     ]);
     if (!allowed) throw Error(t('This topic does not have permission to call that destination and selector.', 'O tópico não tem permissão para chamar esse destino e seletor.'));
-    await client.call({ account: democracy.address, to: destination, data });
-    const allowance = topic.stake && account ? await client.readContract({ abi: tokenAbi, address: bond, functionName: 'allowance', args: [account, democracy.address] }) : 0n;
+    await simulateAction(client, { democracy: democracy.address, destination, data, bond, blockNumber });
+    const allowance = topic.stake && account ? await client.readContract({ abi: tokenAbi, address: bond, functionName: 'allowance', args: [account, democracy.address], blockNumber }) : 0n;
     const fixedStart = field(form, 'start');
-    const height = await client.getBlockNumber({ cacheTime: 0 });
-    const start = fixedStart ? uint(fixedStart, t('voting start', 'o bloco inicial da votação'), 1n) : policy ? height + topic.startDelay + 16n : undefined;
-    if (start !== undefined && start < height + topic.startDelay + 1n) throw Error(t('Choose a later voting start block.', 'Escolha um bloco inicial de votação posterior.'));
+    const start = fixedStart ? uint(fixedStart, t('voting start', 'o bloco inicial da votação'), 1n) : policy ? blockNumber + topic.startDelay + 16n : undefined;
+    if (start !== undefined) await checkedStart(start);
     if (policy && !account) throw Error(t('Connect the proposer wallet to prepare a private key request.', 'Conecte a carteira do proponente para solicitar chaves para a votação privada.'));
     const privateKeys = policy ? await creationKeys(client, chainId, topic, policy, account!, destination, data, start!) : undefined;
     setReview({ manifest: { version: 1, kind: 'proposal', chainId, title: field(form, 'title'), description: field(form, 'description'),
@@ -114,7 +123,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     if (!account || r.account !== account) throw Error(t('Review again with the connected wallet.', 'Revise novamente com a carteira conectada.'));
     const desired = r.allowance > 0n ? 0n : topic.stake;
     if ((await readBond(client, democracy.address)).bond !== r.bond) throw Error(t('The proposal bond asset changed. Review the proposal again.', 'O ativo de garantia mudou. Revise a proposta novamente.'));
-    await transact({ address: r.bond, abi: tokenAbi, functionName: 'approve', args: [democracy.address, desired] });
+    await transact({ address: r.bond, abi: tokenAbi, functionName: 'approve', args: [democracy.address, desired], optionalApprovalReturn: true });
     const allowance = await client.readContract({ address: r.bond, abi: tokenAbi, functionName: 'allowance', args: [account, democracy.address] });
     if (allowance !== desired) throw Error(t('The bond token did not set the requested allowance. Review the proposal again.', 'A autorização de garantia não corresponde ao solicitado. Revise a proposta novamente.'));
     setReview({ ...r, allowance, needsAllowance: allowance < topic.stake });
@@ -127,8 +136,8 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     if (pair && (!reviewedKeys || pair[0] !== reviewedKeys[0] || pair[1] !== reviewedKeys[1])) throw Error(t('The reserved keys changed. Review this proposal again.', 'As chaves reservadas mudaram. Revise a proposta novamente.'));
     if (r.topicManifest) await publishOrImport(storage, r.topicManifest, r.topicCid);
     const ref = await publishOrImport(storage, r.manifest, r.cid);
-    const start = r.start ?? await client.getBlockNumber({ cacheTime: 0 }) + topic.startDelay + 4n;
-    const call = { address: democracy.address, abi: governance };
+    const start = await checkedStart(r.start);
+    const call = { address: democracy.address, abi: governance, blockTag: 'pending' as const };
     const args = [topic.id, r.destination, r.data, start, ref.digest] as const;
     const pairDigest = r.privateKeys && reviewedKeys && keccak256(encodeAbiParameters(parseAbiParameters('bytes32,bytes32,bytes32'),
       [r.privateKeys.request.scope, ...reviewedKeys]));

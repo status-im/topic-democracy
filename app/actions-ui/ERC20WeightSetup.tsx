@@ -1,12 +1,30 @@
 import { t } from '../locale.ts';
-import { useState } from 'react';
-import type { Address } from 'viem';
+import { useRef, useState } from 'react';
+import { keccak256, type Address, type PublicClient } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import { address, hex, uint, useAction, WalletPrompt } from './common.tsx';
-import { mainnetWETH9CodeHash, prepareERC20Adapter, prepareWETH9Adapter } from './erc20Proof.ts';
+import { mainnetWETH9CodeHash, prepareERC20Adapter, prepareWETH9Adapter, readERC20Source } from './erc20Proof.ts';
 import { prepareViewAdapter } from './viewWeight.ts';
+import { tokenAbi, unsupportedRead } from './contracts.ts';
 
-export function ERC20WeightSetup({ factory, onSelect }: { factory: Address; onSelect: (adapter?: Address) => void }) {
+// Check against one height. A failed RPC must leave the check retryable, while adapters
+// without a suitable supply getter can still be used with the enrolled electorate.
+async function inspectAdapter(client: PublicClient, adapter: Address) {
+  const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
+  const layout = await readERC20Source(client, adapter, blockNumber);
+  let allowComplete = false;
+  if (!('totalSupplySlot' in layout) || layout.totalSupplySlot !== undefined) {
+    const [code, supply] = await Promise.all([
+      client.getCode({ address: layout.asset, blockNumber }),
+      client.readContract({ address: adapter, abi: tokenAbi, functionName: 'totalSupplyAt', args: [blockNumber], blockNumber }).catch(unsupportedRead)
+    ]);
+    allowComplete = !!code && code !== '0x' && keccak256(code) !== mainnetWETH9CodeHash && supply !== undefined;
+  }
+  return { adapter, layout, allowComplete };
+}
+export type PreparedAdapter = Awaited<ReturnType<typeof inspectAdapter>>;
+
+export function ERC20WeightSetup({ factory, onSelect }: { factory: Address; onSelect: (adapter?: PreparedAdapter) => void }) {
   const { account, addresses, client, transact, viewWeightImageId } = useGovernance();
   const [asset, setAsset] = useState('');
   const [balances, setBalances] = useState('');
@@ -17,6 +35,7 @@ export function ERC20WeightSetup({ factory, onSelect }: { factory: Address; onSe
   const [image, setImage] = useState<string>(viewWeightImageId ?? '');
   const [reviewedHash, setReviewedHash] = useState<string>(mainnetWETH9CodeHash);
   const task = useAction();
+  const fields = useRef<HTMLFieldSetElement>(null);
   async function prepare() {
     if (!account) throw Error(t('Connect a wallet to prepare an adapter.', 'Conecte a carteira para preparar um adaptador.'));
     const token = address(asset.trim(), t('ERC-20 token', 'do token ERC-20'));
@@ -30,10 +49,16 @@ export function ERC20WeightSetup({ factory, onSelect }: { factory: Address; onSe
         asset: token, balancesSlot: uint(balances.trim(), t('balances mapping slot', 'a posição do mapeamento de saldos')), totalSupplySlot: uint(supply.trim(), t('total supply slot', 'a posição da oferta total'))
       }, address(holder.trim() || account, t('sample holder', 'do titular de teste')));
     }
-    onSelect(adapter);
+    try {
+      const prepared = await inspectAdapter(client, adapter);
+      // Switching voting assets can unmount this form while its RPC calls are in flight.
+      if (fields.current) onSelect(prepared);
+    } catch (cause) {
+      throw Error(t('Could not check the ERC-20 electorate. Select “Find or deploy ERC-20 adapter” again to retry with the existing adapter.', 'Não foi possível verificar o eleitorado ERC-20. Selecione “Localizar ou implantar adaptador ERC-20” para tentar novamente com o adaptador existente.'), { cause });
+    }
     return t(`ERC-20 voting adapter ready at ${adapter}.`, `Adaptador de voto ERC-20 disponível em ${adapter}.`);
   }
-  return <fieldset disabled={task.busy} onChange={() => onSelect(undefined)}><legend>{t('ERC-20 voting adapter', 'Adaptador de voto ERC-20')}</legend>
+  return <fieldset ref={fields} disabled={task.busy} onChange={() => onSelect(undefined)}><legend>{t('ERC-20 voting adapter', 'Adaptador de voto ERC-20')}</legend>
     <label>{t('Token accounting', 'Contabilização do token')}<select value={accounting} onChange={e => setAccounting(e.target.value)}>
       <option value="stored">{t('Stored balances and supply', 'Saldo e oferta armazenados')}</option><option value="weth9">{t('Canonical WETH9 accounting', 'Contabilização padrão do WETH9')}</option>
       <option value="view">{t('Proven ERC-20 contract calls', 'Chamadas comprovadas ao contrato ERC-20')}</option>

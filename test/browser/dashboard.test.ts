@@ -7,6 +7,7 @@ import { dashboardFixture } from './fixture.ts'
 import { cidForDigest } from '../../storage/manifest.ts'
 
 const token = parseAbi(['function mint(uint256)', 'function approve(address,uint256) returns (bool)',
+  'function transfer(address,uint256) returns (bool)',
   'function allowance(address,address) view returns (uint256)'])
 const governance = parseAbi([
   'function topicInfo(bytes32) view returns ((bytes32 parent,address approveDelegation,address vetoDelegation,address proposalFactory,uint256 stakeValue,uint8 quorum,uint256 startBlockDelay,uint256 votingBlockDelay,uint256 tabulationBlockDelay))',
@@ -14,6 +15,7 @@ const governance = parseAbi([
   'function blockStart() view returns (uint256)', 'function voteBlockEnd() view returns (uint256)',
   'function tabulationBlockEnd() view returns (uint256)', 'function result() view returns (uint8)',
   'event ProposalCreated(address indexed approval,address indexed veto,bytes32 indexed topic,bytes32 manifestHash)',
+  'function signedRevealBlockEnd() view returns (uint256)',
   'function delegatedTo(address) view returns (address)', 'function delegatedToAt(address,uint256) view returns (address)'
 ])
 const wait = { timeout: 16_000 }
@@ -112,6 +114,13 @@ test('mixed-trust sub-democracy, independent discovery, portable approval ballot
     await page.getByLabel('Description', { exact: true }).fill('Allow the grants steward to distribute 42 token units.')
     await page.getByRole('combobox', { name: /^Action/ }).selectOption('advanced')
     await page.getByLabel('Destination contract').fill(addresses.MiniMeToken)
+    const unfunded = encodeFunctionData({ abi: token, functionName: 'transfer', args: [spender, 1n] })
+    assert.equal((await client.call({ account: child, to: addresses.MiniMeToken, data: unfunded })).data, zeroHash)
+    await page.getByLabel('Calldata', { exact: true }).fill(unfunded)
+    await press(page, 'Review proposal')
+    await expect(page.getByRole('alert').filter({ hasText: /Token action failed/ })).toBeVisible(wait)
+    await expect(page.getByText('Successful from the democracy address')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Submit proposal' })).toHaveCount(0)
     await page.getByLabel('Calldata', { exact: true }).fill(encodeFunctionData({ abi: token, functionName: 'approve', args: [spender, 42n] }))
     await press(page, 'Review proposal')
     await expect(page.getByText('0x095ea7b3', { exact: true })).toBeVisible(wait)
@@ -122,7 +131,7 @@ test('mixed-trust sub-democracy, independent discovery, portable approval ballot
     const events = await client.getLogs({ address: child, event: governance[6], fromBlock: 0n, strict: true })
     assert.equal(events.length, 1)
     const { approval, veto: vetoTrack, manifestHash } = events[0].args
-    const end = (address: Address, functionName: 'blockStart' | 'voteBlockEnd' | 'tabulationBlockEnd') =>
+    const end = (address: Address, functionName: 'blockStart' | 'voteBlockEnd' | 'signedRevealBlockEnd' | 'tabulationBlockEnd') =>
       client.readContract({ address, abi: governance, functionName })
     await advanceTo(await end(approval, 'blockStart'))
     const corrupt = await browser.newContext()
@@ -150,10 +159,20 @@ test('mixed-trust sub-democracy, independent discovery, portable approval ballot
     await advanceTo(await end(approval, 'voteBlockEnd') + 1n)
     await press(page, 'Reveal selected ballot')
     await expect(page.getByRole('status').filter({ hasText: /reveal/i })).toBeVisible(wait)
-    await advanceTo(await end(vetoTrack, 'tabulationBlockEnd') + 1n)
+    const [revealEnd, approvalEnd, vetoEnd] = await Promise.all([
+      end(approval, 'signedRevealBlockEnd'), end(approval, 'tabulationBlockEnd'), end(vetoTrack, 'tabulationBlockEnd')
+    ])
+    assert.ok(approvalEnd > revealEnd)
+    await advanceTo(revealEnd)
+    await expect(page.getByRole('button', { name: 'Reveal selected ballot' })).toBeDisabled(wait)
+    await expect(page.getByRole('button', { name: 'Tabulate delegated weight' })).toBeEnabled(wait)
+    await expect(page.getByRole('button', { name: 'Finalize track' })).toBeDisabled()
+    await advanceTo(approvalEnd)
     await press(page, 'Finalize track')
     await expect.poll(() => client.readContract({ address: approval, abi: governance, functionName: 'result' }), wait).toBe(2)
+    assert.equal(await client.getBlockNumber(), approvalEnd + 1n)
     await page.getByLabel('Ballot track').selectOption({ label: 'Veto' })
+    await advanceTo(vetoEnd)
     await press(page, 'Finalize track')
     await expect.poll(() => client.readContract({ address: vetoTrack, abi: governance, functionName: 'result' }), wait).not.toBe(0)
     await press(page, 'Settle proposal')

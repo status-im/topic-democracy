@@ -19,6 +19,11 @@ contract InstanceFactory is Controlled {
         _select(implementation, init);
     }
 
+    /// @dev Handle ERC-165 probes without invoking the instance-creating fallback.
+    function supportsInterface(bytes4 interfaceId) public pure virtual returns (bool) {
+        return interfaceId == this.supportsInterface.selector;
+    }
+
     function setImplementation(IInstance implementation, IInstance init) external onlyController {
         _select(implementation, init);
     }

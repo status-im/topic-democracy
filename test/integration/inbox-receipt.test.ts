@@ -30,7 +30,7 @@ test('an imported signed ballot finds its committed batch without a sponsor posi
   const submit = (records: Hash) => mined(track.write.submitBallots([records], { account: payer }));
   // This published body contains the target signature and choice at offset 1, across two records.
   await submit(concatHex(['0xff', absentRecord, toHex(0, { size: 65 })]));
-  await submit(body);
+  const inclusion = await submit(body);
   await mineTo(start + 6n);
 
   function source(transform: (logs: RpcLog[], from: bigint, to: bigint) => Promise<RpcLog[]> | RpcLog[] = logs => logs) {
@@ -46,7 +46,10 @@ test('an imported signed ballot finds its committed batch without a sponsor posi
   const found = await findBallotReceipt(reader, proposal, b);
   assert.equal(found.match?.batch, 1n);
   assert.equal(found.match?.record, 1);
+  assert.equal(found.match?.blockNumber, inclusion.blockNumber);
   assert.equal(found.asOf, await client.getBlockNumber());
+  assert.ok(found.asOf > inclusion.blockNumber);
+  assert.equal((await findBallotReceipt(reader, proposal, b, 1n)).match?.blockNumber, inclusion.blockNumber);
   assert.equal((await findBallotReceipt(reader, proposal, b, 0n)).match, undefined);
   assert.equal(await publishedBatch(reader, proposal, 1n), body);
   assert.equal((await findBallotReceipt(reader, proposal, absent)).match, undefined);
@@ -66,6 +69,9 @@ test('an imported signed ballot finds its committed batch without a sponsor posi
     return { ...log, data: encodeAbiParameters([{ type: 'bytes' }], [absentRecord]), topics: [topic, index, keccak256(absentRecord)] };
   }));
   await assert.rejects(findBallotReceipt(falseEvent, proposal, absent), /incomplete or inconsistent inbox/);
+
+  const staleBlock = source(logs => logs.map(log => ({ ...log, blockHash: zeroHash })));
+  await assert.rejects(findBallotReceipt(staleBlock, proposal, b), /incomplete or inconsistent inbox/);
 
   const snap = await client.snapshot();
   await client.mine({ blocks: 1 });
