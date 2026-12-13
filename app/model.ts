@@ -30,11 +30,13 @@ export interface TopicItem extends RecordMetadata {
 }
 export interface ProposalItem extends RecordMetadata {
   democracy: Address;
+  creationBlockHash: Hex;
   topic: Hex;
   approval: Address;
   veto: Address;
   settled?: number;
-  action?: { destination: Address; data: Hex };
+  action?: { destination: Address; data: Hex; signature?: string };
+  parameter?: { values: readonly Hex[]; tracks: readonly Address[]; selected?: Hex };
   verified: boolean;
 }
 export interface Directory {
@@ -47,4 +49,4 @@ export function shorten(value: string) {
   return value.slice(0, 6) + '…' + value.slice(-4);
 }
 export function same(a: string, b: string) { return a.toLowerCase() === b.toLowerCase(); }
-export const outcomes = ['Executed', 'Rejected', 'Vetoed', 'Permission revoked', 'Cancelled with unfinished tally'];
+export const outcomes = ['Executed', 'Rejected', 'Vetoed', 'Permission revoked', 'Cancelled with unfinished tally', 'No winning value'];

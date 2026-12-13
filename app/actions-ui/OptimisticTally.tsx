@@ -1,15 +1,14 @@
 import { formatEther, zeroAddress, type Address } from 'viem';
 import { useGovernance } from '../governance.tsx';
-import { address, field, uint, useAction } from './common.tsx';
+import { address, field, uint, type ActionTask } from './common.tsx';
 import { tokenAbi } from './contracts.ts';
 import { expiredClaim, isTallyOpen, lastAssertionBlock, optimisticAbi, optimisticStatus, Phase, totalNames, type OptimisticPolicy, type OptimisticState } from './optimistic.ts';
 
-export function OptimisticTally({ track, policy, state, end, verified, settled, recountComplete, wholeElectorate, supply }: {
+export function OptimisticTally({ task, track, policy, state, end, verified, settled, recountComplete, wholeElectorate, supply }: {
   track: Address; policy: OptimisticPolicy; state: OptimisticState; end: bigint; verified: boolean; settled: boolean; recountComplete: boolean;
-  wholeElectorate: boolean; supply?: bigint
+  task: ActionTask; wholeElectorate: boolean; supply?: bigint
 }) {
   const { account, client, currentBlock, transact } = useGovernance();
-  const task = useAction();
   const { phase, claim, allowance } = state;
   const call = { address: track, abi: optimisticAbi, blockTag: 'pending' } as const;
   const locked = !account || !verified || task.busy;

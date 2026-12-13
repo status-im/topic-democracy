@@ -40,16 +40,23 @@ export function useVotingToken(democracy: Address) {
   }, [client, democracy, currentBlockHash]);
   return { token, error };
 }
-export function useAction() {
+type FeedbackScope = 'account' | 'chain';
+export type ActionTask = ReturnType<typeof useAction>;
+export function useAction(account?: Address) {
+  const { chainRevision } = useGovernance();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
-  async function run(action: () => Promise<string | void>) {
+  const [feedback, setFeedback] = useState<{ scope: FeedbackScope; account?: Address; chainRevision: number; error?: string; message?: string }>();
+  async function run(action: () => Promise<string | void>, scope: FeedbackScope = 'account') {
     if (busy) return;
-    setBusy(true); setError(''); setMessage('');
-    try { setMessage(await action() || ''); } catch (e) { setError(explain(e)); }
+    const context = { scope, account, chainRevision };
+    setBusy(true); setFeedback(undefined);
+    try { setFeedback({ ...context, message: await action() || '' }); }
+    catch (e) { setFeedback({ ...context, error: explain(e) }); }
     finally { setBusy(false); }
   }
+  // Wallet-independent actions share the lock, but their feedback survives an account change.
+  const current = feedback && feedback.chainRevision === chainRevision && (feedback.scope === 'chain' || feedback.account === account);
+  const { error, message } = current ? feedback : {};
   return { busy, run, notice: <>{error && <p role="alert" className="error">{error}</p>}{message && <p role="status">{message}</p>}</> };
 }
 export function WalletPrompt() {
@@ -73,11 +80,19 @@ function ordered(value: unknown): unknown {
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, ordered(v)]));
   return value;
 }
+function comparableField(manifest: Manifest, key: keyof Manifest) {
+  // Normalize only the validated ABI words for comparison. The CID covers the original bytes.
+  const { action } = manifest;
+  const value = key === 'action' && action?.values
+    ? { ...action, values: action.values.map(word => word.toLowerCase()) }
+    : manifest[key];
+  return JSON.stringify(ordered(value));
+}
 export async function publishOrImport(storage: ManifestStore, manifest: Manifest, cid: string) {
   if (!cid) return storage.publish(manifest);
   const imported = await storage.importCid(cid);
   for (const key of Object.keys(manifest) as (keyof Manifest)[]) {
-    if (JSON.stringify(ordered(imported.manifest[key])) !== JSON.stringify(ordered(manifest[key]))) {
+    if (comparableField(imported.manifest, key) !== comparableField(manifest, key)) {
       throw Error(`Pinned manifest differs from the form in “${key}”.`);
     }
   }

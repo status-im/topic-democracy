@@ -1,7 +1,7 @@
 import { zeroHash } from 'viem';
 import type { GovernanceIndex } from './directory.ts';
 import type { DemocracyItem, Directory, ProposalItem, TopicItem } from './model.ts';
-import { emptyDirectory } from './model.ts';
+import { emptyDirectory, same } from './model.ts';
 
 type Item = DemocracyItem | TopicItem | ProposalItem;
 function identity(item: Item) {
@@ -57,7 +57,13 @@ export class DirectoryMetadata {
     const merge = <T extends Item>(item: T): T => {
       const cached = this.cache.get(identity(item))?.item;
       if (!cached || item.digest !== cached.digest) return item;
-      const proposal = 'approval' in item && 'approval' in cached ? { verified: cached.verified, action: item.action ?? cached.action } : {};
+      const proposal = 'approval' in item && 'approval' in cached ? {
+        verified: cached.verified && (!item.action || !!cached.action &&
+          same(item.action.destination, cached.action.destination) && same(item.action.data, cached.action.data)),
+        action: item.action && cached.verified && cached.action?.signature &&
+          same(item.action.destination, cached.action.destination) && same(item.action.data, cached.action.data)
+          ? { ...item.action, signature: cached.action.signature } : item.action ?? cached.action
+      } : {};
       return { ...item, title: cached.title, manifest: cached.manifest, metadataError: cached.metadataError, ...proposal };
     };
     this.onChange({ democracies: this.current.democracies.map(merge), topics: this.current.topics.map(merge), proposals: this.current.proposals.map(merge) });

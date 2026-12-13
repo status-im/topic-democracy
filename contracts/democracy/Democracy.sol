@@ -11,6 +11,7 @@ import {WeightRequirements} from "./WeightRequirements.sol";
 import {StakeEscrow} from "./StakeEscrow.sol";
 import {ProposalBond} from "./ProposalBond.sol";
 import {ERC20Token} from "../token/ERC20Token.sol";
+import {IInstance} from "../deploy/IInstance.sol";
 
 interface IPackedRecovery {
     function packedTabulationEnd() external view returns (uint256);
@@ -20,12 +21,19 @@ interface IPackedRecovery {
  * @author Ricardo Guilherme Schmidt (Status Research & Development GmbH)
  */
 abstract contract DemocracyCore {
-    enum Settlement { Executed, Rejected, Vetoed, PermissionRevoked, CancelledIncomplete }
+    enum Settlement { Executed, Rejected, Vetoed, PermissionRevoked, CancelledIncomplete, NoWinner }
 
     uint256 public constant TALLY_RETRY_BLOCKS = PACKED_TALLY_RETRY_BLOCKS;
+    uint256 public constant MAX_PARAMETER_CHOICES = 8;
+    uint256 private constant MAX_PARAMETER_SALT_ATTEMPTS = 8;
+    bytes32 private constant PARAMETER_DOMAIN = keccak256("TopicDemocracy.ParameterProposal.v1");
 
     event TopicCreated(bytes32 indexed topic, bytes32 indexed parent, bytes32 manifestHash);
     event ProposalCreated(address indexed approval, address indexed veto, bytes32 indexed topic, bytes32 manifestHash);
+    event ParameterChoices(
+        address indexed approval, address destination, bytes4 selector, bytes32[] values, Proposal[] tracks
+    );
+    event ParameterSelected(address indexed approval, bytes32 value);
     event ProposalSettled(address indexed approval, Settlement outcome);
     event BondAssetConfigured(ERC20Token configuredAsset);
 
@@ -49,6 +57,8 @@ abstract contract DemocracyCore {
         bytes32 topic;
         address destination;
         bytes data;
+        bytes32[] values;
+        Proposal[] choices;
     }
     
     mapping (bytes32 => mapping (bytes4 => bool)) allowance;
@@ -76,6 +86,7 @@ abstract contract DemocracyCore {
 
     // Each clone creates its own escrow during initialization, outside the shared implementation.
     StakeEscrow public stakeEscrow;
+    uint256 private nextParameterSalt;
 
     function _initializeAssets(MiniMeToken source) internal {
         _checkToken(source);
@@ -97,9 +108,16 @@ abstract contract DemocracyCore {
         return topics[topic];
     }
 
+    /// @notice For a parameter proposal, data is the selector. See parameterChoices for the possible arguments.
     function proposalAction(address approval) external view returns (address destination, bytes memory data) {
         ProposalData storage action = proposals[approval];
         return (action.destination, action.data);
+    }
+
+    /// @notice Each pending value has an independent approval ballot at the same index.
+    function parameterChoices(address approval) external view returns (bytes32[] memory values, Proposal[] memory tracks) {
+        ProposalData storage action = proposals[approval];
+        return (action.values, action.choices);
     }
 
     function bondAsset() public view returns (ERC20Token) {
@@ -111,15 +129,21 @@ abstract contract DemocracyCore {
         return (proposal.stakeToken, proposal.lockedStake);
     }
 
-    /// @notice First block at which an unfinished packed pair can be cancelled. Legacy and settled pairs return zero.
+    /// @notice First cancellation block after the last packed track. Legacy and settled proposals return zero.
     function unfinishedCancellationBlock(IProposal approval) public view returns (uint256) {
-        IProposal veto = proposals[address(approval)].vetoProposal;
+        ProposalData storage action = proposals[address(approval)];
+        IProposal veto = action.vetoProposal;
         if (address(veto) == address(0)) return 0;
         uint256 approvalEnd = _packedEnd(approval);
         if (approvalEnd == 0) return 0;
         uint256 vetoEnd = _packedEnd(veto);
         if (vetoEnd == 0) return 0;
         uint256 last = approvalEnd > vetoEnd ? approvalEnd : vetoEnd;
+        for (uint256 i; i < action.choices.length; ++i) {
+            uint256 end = _packedEnd(action.choices[i]);
+            if (end == 0) return 0;
+            if (end > last) last = end;
+        }
         return last + TALLY_RETRY_BLOCKS + 1;
     }
 
@@ -128,18 +152,31 @@ abstract contract DemocracyCore {
         return ok && value.length == 32 ? abi.decode(value, (uint256)) : 0;
     }
 
-    /// @notice Refund the recorded bond to the proposer when either packed tally remains unfinished after its grace period.
+    /// @notice Refund the recorded bond when a required packed tally remains unfinished after its grace period.
     function cancelUnfinishedProposal(IProposal approval) external {
         uint256 earliest = unfinishedCancellationBlock(approval);
         require(earliest != 0 && block.number >= earliest, "Cancellation unavailable");
         ProposalData storage proposal = proposals[address(approval)];
-        require(!approval.isFinalized() || !proposal.vetoProposal.isFinalized(), "Both tracks finalized");
+        if (approval.isFinalized() && proposal.vetoProposal.isFinalized()) {
+            // A missing choice cannot turn a settled vote against the action into a bond refund.
+            require(
+                approval.isApproved() && !proposal.vetoProposal.isApproved() && _unfinishedChoice(proposal),
+                "Both tracks finalized"
+            );
+        }
         ERC20Token asset = proposal.stakeToken;
         address proponent = proposal.proponent;
         uint256 amount = proposal.lockedStake;
         delete proposals[address(approval)];
         if (amount != 0) stakeEscrow.release(asset, proponent, amount);
         emit ProposalSettled(address(approval), Settlement.CancelledIncomplete);
+    }
+
+    function _unfinishedChoice(ProposalData storage proposal) private view returns (bool) {
+        for (uint256 i; i < proposal.choices.length; ++i) {
+            if (!proposal.choices[i].isFinalized()) return true;
+        }
+        return false;
     }
 
     /// @notice Select a bond asset for future proposals. Zero follows the voting source.
@@ -165,30 +202,139 @@ abstract contract DemocracyCore {
     }
 
     function _newProposal(bytes32 _topicId, address _destination, bytes calldata _data, uint256 blockStart, bytes32 manifestHash) internal {
-        require(_destination != address(0), "Missing destination");
-        require(_destination != address(stakeEscrow), "Reserved destination");
-        Topic memory topic = topics[_topicId];
+        _createProposal(_topicId, _destination, _data, blockStart, manifestHash, new bytes32[](0));
+    }
+
+    /// @notice Ask voters to choose one static ABI argument. Each candidate is a separate approval sub-proposal.
+    /// @dev Verify the target ABI before proposing. Settlement sends the selector followed by the winning 32-byte word.
+    /// A permitted selector with a mismatched ABI can still revert, reach another function or fallback, or succeed
+    /// while ignoring the word.
+    function newParameterProposal(
+        bytes32 topic,
+        address destination,
+        bytes4 selector,
+        bytes32[] calldata values,
+        uint256 blockStart,
+        bytes32 manifestHash,
+        ERC20Token expectedBondAsset
+    ) external returns (Proposal approval) {
+        require(address(expectedBondAsset) == address(bondAsset()), "Bond asset changed");
+        require(manifestHash != bytes32(0), "Missing manifest");
+        require(values.length >= 2 && values.length <= MAX_PARAMETER_CHOICES, "Bad choice count");
+        for (uint256 i; i < values.length; ++i) {
+            for (uint256 j; j < i; ++j) require(values[i] != values[j], "Duplicate choice");
+        }
+        return _createProposal(topic, destination, abi.encodePacked(selector), blockStart, manifestHash, values);
+    }
+
+    function _createProposal(
+        bytes32 topicId,
+        address destination,
+        bytes memory data,
+        uint256 blockStart,
+        bytes32 manifestHash,
+        bytes32[] memory values
+    ) private returns (Proposal approval) {
+        require(destination != address(0), "Missing destination");
+        require(destination != address(stakeEscrow), "Reserved destination");
+        if (values.length != 0) _checkParameterTarget(destination);
+        Topic memory topic = topics[topicId];
         require(address(topic.approveDelegation) != address(0), "Invalid topic");
-        require(isTopicAllowed(_topicId, _destination, _data)); //require call allowance
+        require(isTopicAllowed(topicId, destination, data));
         require(blockStart >= block.number + topic.startBlockDelay, "Bad blockStart");
         MiniMeToken proposalToken = token;
-        ERC20Token stakeToken = bondAsset();
-        if(topic.stakeValue > 0) {
-            ProposalBond.collect(stakeToken, address(stakeEscrow), topic.stakeValue);
+        ProposalData memory action;
+        action.proponent = msg.sender;
+        action.stakeToken = bondAsset();
+        action.lockedStake = topic.stakeValue;
+        action.topic = topicId;
+        action.destination = destination;
+        action.data = data;
+        action.values = values;
+        if (topic.stakeValue > 0) {
+            ProposalBond.collect(action.stakeToken, address(stakeEscrow), topic.stakeValue);
         }
-        uint256 blockEnd = blockStart + topic.votingBlockDelay;
-        bytes32 dataHash = keccak256(
-            abi.encodePacked(
-                _topicId,
-                _destination,
-                _data
-            )
-        );
-        IProposal approveProposal = topic.proposalFactory.createProposal(proposalToken, topic.approveDelegation, dataHash, topic.tabulationBlockDelay, blockStart, topic.votingBlockDelay, topic.quorum);
-        IProposal vetoProposal = topic.proposalFactory.createProposal(proposalToken, topic.vetoDelegation, dataHash, topic.tabulationBlockDelay, blockEnd, topic.startBlockDelay, topic.quorum);
+        approval = _createTracks(action, topic, proposalToken, blockStart);
+        proposals[address(approval)] = action;
+        emit ProposalCreated(address(approval), address(action.vetoProposal), topicId, manifestHash);
+        if (values.length != 0) {
+            emit ParameterChoices(address(approval), destination, bytes4(data), values, action.choices);
+        }
+    }
 
-        emit ProposalCreated(address(approveProposal), address(vetoProposal), _topicId, manifestHash);
-        proposals[address(approveProposal)] = ProposalData(msg.sender, stakeToken, vetoProposal, topic.stakeValue, _topicId, _destination, _data);
+    // A low-level call to an address with no code would otherwise appear to execute the winning choice.
+    function _checkParameterTarget(address destination) private view {
+        require(destination.code.length != 0, "Missing parameter target code");
+    }
+
+    function _createTracks(ProposalData memory action, Topic memory topic, MiniMeToken source, uint256 start)
+        private returns (Proposal approval)
+    {
+        if (action.values.length == 0) {
+            bytes32 fixedHash = keccak256(abi.encodePacked(action.topic, action.destination, action.data));
+            approval = topic.proposalFactory.createProposal(
+                source, topic.approveDelegation, fixedHash, topic.tabulationBlockDelay, start, topic.votingBlockDelay, topic.quorum
+            );
+            action.vetoProposal = topic.proposalFactory.createProposal(
+                source, topic.vetoDelegation, fixedHash, topic.tabulationBlockDelay,
+                start + topic.votingBlockDelay, topic.startBlockDelay, topic.quorum
+            );
+            return approval;
+        }
+        bytes32 hash = keccak256(
+            abi.encode(PARAMETER_DOMAIN, action.topic, action.destination, bytes4(action.data), action.values)
+        );
+        approval = _parameterTrack(topic, source, start, hash, false);
+        action.vetoProposal = _parameterTrack(topic, source, start, hash, true);
+        action.choices = new Proposal[](action.values.length);
+        for (uint256 i; i < action.values.length; ++i) {
+            bytes32 choiceHash = keccak256(abi.encode(hash, action.values[i]));
+            action.choices[i] = _parameterTrack(topic, source, start, choiceHash, false);
+        }
+    }
+
+    function _parameterTrack(
+        Topic memory topic, MiniMeToken source, uint256 start, bytes32 hash, bool veto
+    ) private returns (Proposal) {
+        IDelegation delegation = veto ? topic.vetoDelegation : topic.approveDelegation;
+        uint256 duration = veto ? topic.startBlockDelay : topic.votingBlockDelay;
+        if (veto) start += topic.votingBlockDelay;
+
+        // Ballots sign the track address. CREATE2 includes the action hash in the address,
+        // so a replacement block cannot assign the same signatures to different choices.
+        bytes memory init = abi.encodeCall(
+            Proposal.initialize,
+            (source, delegation, hash, topic.tabulationBlockDelay, start, duration, topic.quorum, payable(address(this)))
+        );
+        ProposalFactory factory = topic.proposalFactory;
+        IInstance implementation = factory.base();
+        // Block entropy hides predicted addresses. The bounded fallback survives a collision without gas growth.
+        uint256 sequence = nextParameterSalt;
+        for (uint256 attempt; attempt < MAX_PARAMETER_SALT_ATTEMPTS; ++attempt) {
+            uint256 salt = uint256(keccak256(abi.encode(sequence++, hash, veto, block.prevrandao)));
+            if (factory.predictInstanceAddress(implementation, init, salt).code.length != 0) continue;
+            nextParameterSalt = sequence;
+            return Proposal(factory.newInstance(implementation, init, salt));
+        }
+        revert("Parameter track salts occupied");
+    }
+
+    /// @dev Only quorum-passing choices compete. A later, higher total breaks an earlier tie.
+    function _winner(ProposalData memory action) private view returns (bool unique, bytes32 value) {
+        uint256 highest;
+        for (uint256 i; i < action.choices.length; ++i) {
+            Proposal choice = action.choices[i];
+            require(choice.isFinalized(), "Choice not finalized");
+            if (!choice.isApproved()) continue;
+            uint256 weight = choice.results(uint8(IProposal.Vote.Approve));
+            if (weight > highest) {
+                highest = weight;
+                value = action.values[i];
+                unique = true;
+            } else if (weight == highest) {
+                unique = false;
+            }
+        }
     }
 
     function executeProposal(
@@ -201,22 +347,30 @@ abstract contract DemocracyCore {
         require(pdata.destination != address(0), "Invalid proposal");
         require(proposal.isFinalized(), "Approve not finalized");
         require(pdata.vetoProposal.isFinalized(), "Veto not finalized");
-        delete proposals[address(proposal)];
         Settlement outcome;
+        bytes32 selected;
         if (pdata.vetoProposal.isApproved()) {
             outcome = Settlement.Vetoed;
         } else if (!proposal.isApproved()) {
             outcome = Settlement.Rejected;
+        } else if (pdata.choices.length != 0) {
+            bool unique;
+            (unique, selected) = _winner(pdata);
+            if (unique) pdata.data = bytes.concat(pdata.data, selected);
+            else outcome = Settlement.NoWinner;
         }
-        bool approved = outcome == Settlement.Executed;
+        delete proposals[address(proposal)];
         if (pdata.lockedStake > 0) {
-            stakeEscrow.release(pdata.stakeToken, approved ? pdata.proponent : address(this), pdata.lockedStake);
+            bool forfeited = outcome == Settlement.Rejected || outcome == Settlement.Vetoed;
+            stakeEscrow.release(pdata.stakeToken, forfeited ? address(this) : pdata.proponent, pdata.lockedStake);
         }
-        if (approved) {
+        if (outcome == Settlement.Executed) {
             if (isTopicAllowed(pdata.topic, pdata.destination, pdata.data)) {
+                if (pdata.choices.length != 0) _checkParameterTarget(pdata.destination);
                 (success, r) = pdata.destination.call(pdata.data);
                 checkCallResult(success, r);
                 checkTokenResult(pdata, r);
+                if (pdata.choices.length != 0) emit ParameterSelected(address(proposal), selected);
             } else {
                 outcome = Settlement.PermissionRevoked;
             }

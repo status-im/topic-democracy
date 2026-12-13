@@ -23,6 +23,30 @@ Open **Democracies → Root democracy → Spawn sub-democracy**. Choose each del
 
 The local test token starts with zero supply. To give your development wallet voting weight, call `mint(uint256)` on the deployed `TestStatusNetwork` from that wallet before the voting snapshot. Amounts are in token base units. [Local test mint](contracts/status/TestStatusNetwork.sol)
 
+### Choose a parameter with sub-proposals
+
+Use **New proposal → Choose a parameter** to elect one address with `elect(address)` or set a limit with `setLimit(uint256)`. Enter the contract address, a function signature claim and 2–8 distinct values, one per line. The dashboard accepts decimal integers, addresses and full 32-byte hex words. Existing deployments need a democracy with `newParameterProposal` to offer this action.
+
+**Verify the target ABI before submitting or voting.** The target must accept exactly one static ABI argument. The dashboard derives the selector and simulates each choice. Even a successful simulation can reach a different function or fallback, interpret the word differently, or ignore it. Check the deployed contract's function and argument type against its verified source.
+
+1. Vote on the parent action. Under **Ballot track**, approve or reject each option independently. Voters can support several values. Each option uses the parent approval track’s voting period, weight source, delegation, factory and quorum. The veto applies to the entire proposal and may close before a winning value is known.
+2. Count and finalize each track. For example, if three limits pass quorum with 20, 35 and 30 units of approval weight, the second limit wins. Each additional value requires its own ballot contract and tally. For enrolled voting, enroll on each relevant track. For optimistic voting, monitor each assertion separately.
+3. Select **Settle proposal**. The democracy derives the argument from the ballots and checks the target and selector permission again. Anyone can settle using `executeProposal(approval)`. The caller supplies no argument for the target.
+
+| Result | Action | Proposal bond |
+| --- | --- | --- |
+| Parent rejected or veto approved | Skip execution once both parent tracks finish, even with unfinished choices | Treasury |
+| Parent passed, veto failed, a choice is unfinished | Wait for all results. A required unfinished packed tally permits cancellation after the grace period | Locked until settlement or refunded on cancellation |
+| Tie for highest approval weight or no choice passes quorum | Settle as `NoWinner` without a call | Refunded |
+| Permission revoked | Settle as `PermissionRevoked` without a call | Refunded |
+| Unique winner with permission | Execute the winning call once. A revert rolls back settlement for retry | Refunded on success |
+
+`ParameterChoices` publishes the target, selector, ordered values and ballot addresses at creation. The manifest stores the selector in `action.data`, the optional signature claim and the ordered words in `action.values`. Older version 1 parameter manifests without a signature claim remain readable. Both parent ballots commit to the full list and each sub-proposal also commits to its own word. The dashboard checks that a declared signature produces the selector and verifies all on-chain action hashes before enabling signing. A four-byte selector collision can still map to a different target function, so the signature claim does not prove the target ABI. `ParameterSelected` records the executed word.
+
+Parameter proposals use the factory’s `predictInstanceAddress` and `newInstance` methods. All bundled proposal factories support these methods. The dashboard checks both methods by simulating track creation before offering this action. A custom factory that only creates fixed proposals can still serve those proposals.
+
+The CREATE2 address of each track depends on the action commitment in its initializer. If a replacement block changes the target, selector or ordered values, the signed ballots for the original tracks no longer match the new addresses. Fixed calls keep their existing deployment path. [Contract](contracts/democracy/Democracy.sol) · [Settlement tests](test/foundry/ParameterProposal.t.sol) · [Dashboard example](test/browser/parameter-proposal.test.ts)
+
 ### Configure networks and storage
 
 The static site reads `networks.json` beside its index at runtime. With no catalog it uses `31337.json`. During development put these files in `deployments/`. For a static deployment, build with `npm run build:ui` and serve `dist/` with the intended public network files beside its index. Example catalog:
@@ -33,7 +57,7 @@ The static site reads `networks.json` beside its index at runtime. With no catal
 
 Use the output of `npm run deploy:local` as the deployment manifest format. Each network needs its numeric `chainId`, HTTP `rpcUrl`, factory `deploymentBlock`, and `addresses` for `DemocracyFactory`, `Democracy` (a root launched by that factory), `DelegationFactory`, `ProposalFactory`, and `MiniMeToken`. On other networks set `gateways` to an array of IPFS gateway base URLs and optionally set `publishUrl` to the operator's full `/manifests` endpoint. Keep credentials out of these public files. The directory reads canonical logs from that deployment block and replays them on a chain reorganization.
 
-Creation events carry the SHA-256 digest of a versioned UTF-8 JSON manifest. The IPFS adapter maps it to a raw CIDv1. Readers verify the bytes and match proposal actions against both on-chain ballot contracts. The publisher checks a durable Kubo pin and reads its contents back before acknowledging publication. Forms can also import a verified, already-pinned CID. Additional storage providers can implement the byte-level `ContentBackend` interface. [Manifest adapter](storage/manifest.ts) · [Publisher](storage/server.ts)
+Creation events carry the SHA-256 digest of a versioned UTF-8 JSON manifest. The IPFS adapter maps it to a raw CIDv1. Readers verify the bytes and match proposal actions against every on-chain ballot contract. The publisher checks a durable Kubo pin and reads its contents back before acknowledging publication. Forms can also import a verified, already-pinned CID. Additional storage providers can implement the byte-level `ContentBackend` interface. [Manifest adapter](storage/manifest.ts) · [Publisher](storage/server.ts)
 
 The publisher accepts JSON up to 64 KiB. Set `PUBLISH_ORIGINS` to a comma-separated list of dashboard origins, `KUBO_RPC` to the operator's private Kubo API, and `PUBLISH_HOST` and `PUBLISH_PORT` for the HTTP listener. The defaults allow Vite on localhost or 127.0.0.1 port 5173 and bind the publisher to 127.0.0.1 port 8787. `PUBLISH_PER_IP` and `PUBLISH_TOTAL` set requests per minute. Back up the pin volume or replicate pins to another node for availability. Sending a ballot to the optional relayer shares its signed choice with the sponsor, who publishes it in the public proposal inbox.
 

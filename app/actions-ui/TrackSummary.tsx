@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback } from 'react';
 import { formatUnits, parseAbi, zeroHash } from 'viem';
-import type { Address, Hex, PublicClient } from 'viem';
+import type { Address, PublicClient } from 'viem';
 import { useGovernance } from '../governance.tsx';
-import { explain } from './common.tsx';
+import { useBlockRead } from './useBlockRead.ts';
 import { tokenAbi, track, unsupportedRead } from './contracts.ts';
 import { readERC20Source, storageWeightAbi } from './erc20Proof.ts';
 import type { ViewPolicy } from './viewWeight.ts';
@@ -74,49 +74,33 @@ async function readRules(client: PublicClient, address: Address, blockNumber: bi
     unit: hasDecimals ? (symbol.status === 'fulfilled' ? symbol.value : 'tokens') : 'base units' };
 }
 export function useTrackState(address: Address) {
-  const { account, addresses, client, currentBlock, currentBlockHash } = useGovernance();
-  const anchor = useRef<{ client: PublicClient; address: Address; height: bigint; hash: Hex; rules: Rules } | undefined>(undefined);
-  const [state, setState] = useState<TrackState>();
-  const [error, setError] = useState('');
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => { setState(undefined); setError(''); }, [address, client, account]);
-  useEffect(() => {
-    if (currentBlockHash === zeroHash) return;
-    let active = true;
+  const { account, addresses, client } = useGovernance();
+  const load = useCallback(async (currentBlock: bigint, previous?: TrackState): Promise<TrackState> => {
     const query = { address, abi: track, blockNumber: currentBlock };
-    async function load() {
-      const previous = anchor.current;
-      const canonical = previous && previous.client === client && previous.address === address && previous.height <= currentBlock &&
-        (previous.height === currentBlock ? currentBlockHash : (await client.getBlock({ blockNumber: previous.height })).hash) === previous.hash;
-      const r = canonical ? previous.rules : await readRules(client, address, currentBlock);
-      const readSupply = () => client.readContract({ address: r.token, abi: storageWeightAbi, functionName: 'totalSupplyAt', args: [r.end], blockNumber: currentBlock });
-      const progressRead = r.enrollment !== undefined ? tallyProgress(client, address, currentBlock, r.enrollment) : Promise.resolve(undefined);
-      const [last, result, approves, rejects, conflicts, total, effective, progress, optimistic] = await Promise.all([
-        client.readContract({ ...query, functionName: 'tabulationBlockEnd' }),
-        client.readContract({ ...query, functionName: 'result' }), client.readContract({ ...query, functionName: 'results', args: [2] }),
-        client.readContract({ ...query, functionName: 'results', args: [1] }), client.readContract({ ...query, functionName: 'results', args: [3] }),
-        currentBlock >= r.end && r.token.toLowerCase() !== addresses.NativeETHWeight?.toLowerCase()
-          ? (r.asset ? cachedWeight(readSupply) : readSupply().catch(error => { if (r.quorum !== 2) throw error; return undefined; })) : undefined,
-        account && currentBlock >= r.end ? (async () => {
-          const p = await progressRead;
-          if (p && p.replayed !== p.batches) return undefined;
-          const choice = await client.readContract({ ...query, functionName: 'voteMap', args: [account] });
-          if (choice) return account;
-          try { return await client.readContract({ ...query, functionName: 'delegateOf', args: [account] }); }
-          catch (e) { return String(e).includes('No delegate voted') ? 'No delegate has voted' : 'Lookup unavailable'; }
-        })() : undefined,
-        progressRead, r.optimisticPolicy ? readOptimisticState(client, address, currentBlock, r.optimisticPolicy, account) : undefined
-      ]);
-      if ((await client.getBlock({ blockNumber: currentBlock })).hash !== currentBlockHash) throw Error('Chain reorganized during the track lookup.');
-      if (active) {
-        if (!canonical) anchor.current = { client, address, rules: r, height: currentBlock, hash: currentBlockHash };
-        setState({ ...r, observedAt: currentBlock, last, result, approves, rejects, conflicts, total, effective, progress, optimistic }); setError('');
-      }
-    }
-    void load().catch(e => { if (active) { setError(explain(e)); setState(undefined); } });
-    return () => { active = false; };
-  }, [address, account, addresses.NativeETHWeight, client, currentBlock, currentBlockHash, attempt]);
-  return { state, error, retry: () => { setError(''); setAttempt(n => n + 1); } };
+    // Rules are immutable for a track on the same chain of blocks.
+    const r = previous ?? await readRules(client, address, currentBlock);
+    const readSupply = () => client.readContract({ address: r.token, abi: storageWeightAbi, functionName: 'totalSupplyAt', args: [r.end], blockNumber: currentBlock });
+    const progressRead = r.enrollment !== undefined ? tallyProgress(client, address, currentBlock, r.enrollment) : Promise.resolve(undefined);
+    const [last, result, approves, rejects, conflicts, total, effective, progress, optimistic] = await Promise.all([
+      client.readContract({ ...query, functionName: 'tabulationBlockEnd' }),
+      client.readContract({ ...query, functionName: 'result' }), client.readContract({ ...query, functionName: 'results', args: [2] }),
+      client.readContract({ ...query, functionName: 'results', args: [1] }), client.readContract({ ...query, functionName: 'results', args: [3] }),
+      currentBlock >= r.end && r.token.toLowerCase() !== addresses.NativeETHWeight?.toLowerCase()
+        ? (r.asset ? cachedWeight(readSupply) : readSupply().catch(error => { if (r.quorum !== 2) throw error; return undefined; })) : undefined,
+      account && currentBlock >= r.end ? (async () => {
+        const p = await progressRead;
+        if (p && p.replayed !== p.batches) return undefined;
+        const choice = await client.readContract({ ...query, functionName: 'voteMap', args: [account] });
+        if (choice) return account;
+        try { return await client.readContract({ ...query, functionName: 'delegateOf', args: [account] }); }
+        catch (e) { return String(e).includes('No delegate voted') ? 'No delegate has voted' : 'Lookup unavailable'; }
+      })() : undefined,
+      progressRead, r.optimisticPolicy ? readOptimisticState(client, address, currentBlock, r.optimisticPolicy, account) : undefined
+    ]);
+    return { ...r, observedAt: currentBlock, last, result, approves, rejects, conflicts, total, effective, progress, optimistic };
+  }, [address, account, addresses.NativeETHWeight, client]);
+  // A single stalled RPC must not block the only opportunity to vote on a one-block veto.
+  return useBlockRead(load, { maxInFlight: 2 });
 }
 export function TrackSummary({ name, address, state, error, retry }: { name: string; address: Address } & ReturnType<typeof useTrackState>) {
   const { currentBlock } = useGovernance();

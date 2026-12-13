@@ -1,6 +1,6 @@
-import { lazy, Suspense, useState } from 'react';
+import { Fragment, lazy, Suspense, useState } from 'react';
 import { ArrowDownRight, ArrowRight, BookOpen, ChevronRight, FileText, GitBranch, Landmark, Layers3, Plus, Search, ShieldCheck, UsersRound, Vote } from 'lucide-react';
-import { zeroAddress, zeroHash } from 'viem';
+import { concatHex, zeroAddress, zeroHash } from 'viem';
 import type { Address } from 'viem';
 import { cidForDigest } from '../storage/manifest.ts';
 import { useGovernance } from './governance.tsx';
@@ -99,11 +99,25 @@ function TrustSources({ topic, democracy }: {topic: TopicItem; democracy: Democr
       {s.role.specialize && s.role.defaultDelegate !== zeroAddress && <> Initial default delegate <code>{s.role.defaultDelegate}</code>.</>}</p>}</div>)}</div>;
 }
 function ProposalDetail({ d, p }: {d: DemocracyItem; p: ProposalItem}) {
+  const { action, parameter } = p;
   return <><Heading title={p.title}/><p className="lead">{p.manifest?.description}</p>
     <div className="section-title"><h2>Proposed action</h2><span className="pill">{p.settled === undefined ? 'Open' : outcomes[p.settled]}</span></div>
-    <section className="panel">{p.action ? <dl><dt>Destination</dt><dd><code>{p.action.destination}</code></dd><dt>Calldata</dt><dd><code>{p.action.data}</code></dd></dl> : <p>Action details unavailable.</p>}
-      {!p.verified && <p role="status">Signing is disabled until the manifest and both on-chain action hashes are verified.</p>}<ManifestInfo item={p}/></section>
-    <Suspense fallback={<Blank>Loading voting controls…</Blank>}><ProposalActions democracy={d} proposal={p} verified={p.verified}/></Suspense>
+    <section className="panel">{action ? <><dl><dt>Destination</dt><dd><code>{action.destination}</code></dd>
+      <dt>{parameter ? 'Function selector' : 'Calldata'}</dt><dd><code>{action.data}</code></dd>
+      {parameter && action.signature && <><dt>Signature claim</dt><dd><code>{action.signature}</code></dd></>}
+      {parameter?.values.map((value, i) => <Fragment key={value}>
+        <dt>Option {i + 1}</dt><dd><code>{value}</code>
+          <div>As uint256 <code>{BigInt(value).toString()}</code></div>
+          <details><summary>Exact calldata</summary><code>{concatHex([action.data, value])}</code></details>
+        </dd>
+      </Fragment>)}
+      {parameter?.selected && <><dt>{p.settled === 0 ? 'Executed value' : 'Selected value'}</dt><dd><code>{parameter.selected}</code></dd></>}
+    </dl>{parameter && action.signature && <p className="muted">This name is a manifest claim. The target contract ABI is not verified.</p>}</> : <p>Action details unavailable.</p>}
+      {!p.verified && <p role="status">Signing is disabled until the manifest and all on-chain action hashes are verified.</p>}<ManifestInfo item={p}/></section>
+    <Suspense fallback={<Blank>Loading voting controls…</Blank>}>
+      {/* A replacement block can reuse the same action and track addresses with a different manifest. */}
+      <ProposalActions key={p.approval + ':' + p.creationBlockHash} democracy={d} proposal={p} verified={p.verified}/>
+    </Suspense>
   </>;
 }
 export function Community({ parts }: {parts: string[]}) {

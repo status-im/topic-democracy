@@ -8,7 +8,7 @@ import { uint, useAction } from './common.tsx';
 import { leafFor, makeFile, mergeBallots, readBallotFile, treeFor } from './ballotFiles.ts';
 import type { SignedBallot } from './ballotFiles.ts';
 import { findBallotReceipt, packedAbi, packBallots } from './packedInbox.ts';
-import { PackedTally } from './PackedTally.tsx';
+import { PackedTally, usePackedTally } from './PackedTally.tsx';
 import { readRelayStatus, submitToRelay } from './ballotRelay.ts';
 
 function download(name: string, contents: unknown) {
@@ -25,16 +25,25 @@ function RelayStatus({ url, proposal, id }: { url: string; proposal: Address; id
     {task.notice}</div>;
 }
 
-export function BallotExchange({ proposal, voting, tabulating, verified, mode, canCount }: {
-  proposal: Address; voting: boolean; tabulating: boolean; verified: boolean;
-  mode?: { enrollmentRequired: boolean; proofEnabled: boolean }; canCount: boolean
-}) {
-  const { account, chainId, client, sign, transact, relayerUrl } = useGovernance();
+export function useBallotBatch() {
+  const { account } = useGovernance();
+  const [open, setOpen] = useState(false);
   const [votes, setVotes] = useState<SignedBallot[]>([]);
   const [choice, setChoice] = useState<1 | 2>(2);
   const [position, setPosition] = useState('');
   const [selected, setSelected] = useState(0);
-  const task = useAction();
+  const task = useAction(account);
+  const tally = usePackedTally(account);
+  return { open, setOpen, votes, setVotes, choice, setChoice, position, setPosition, selected, setSelected, task, tally };
+}
+
+export function BallotExchange({ batch, proposal, voting, tabulating, verified, mode, canCount }: {
+  batch: ReturnType<typeof useBallotBatch>;
+  proposal: Address; voting: boolean; tabulating: boolean; verified: boolean;
+  mode?: { enrollmentRequired: boolean; proofEnabled: boolean }; canCount: boolean
+}) {
+  const { account, chainId, client, sign, transact, relayerUrl } = useGovernance();
+  const { open, setOpen, votes, setVotes, choice, setChoice, position, setPosition, selected, setSelected, task } = batch;
   const tree = votes.length ? treeFor(chainId, proposal, votes) : undefined;
   const prefix = 'ballots-' + chainId + '-' + proposal;
   const locked = !verified || !account || task.busy;
@@ -104,7 +113,8 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
     await transact({ address: proposal, abi: track, functionName: 'tabulateSigned', args: [vote.choice, pos, tree.proof(leafFor(chainId, proposal, vote)), vote.signature], blockTag: 'pending' });
     return 'Signed ballot revealed and tabulated.';
   }
-  return <details className="ballot-exchange"><summary>Portable signed ballots</summary>
+  return <details className="ballot-exchange" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Portable signed ballots</summary>
     <fieldset disabled={task.busy}><legend>Sign a ballot</legend>
       <label>Ballot choice<select value={choice} onChange={e => setChoice(e.target.value === '2' ? 2 : 1)}><option value="2">Approve</option><option value="1">Reject</option></select></label>
       <button type="button" disabled={locked || !voting} onClick={() => void task.run(() => signVote())}>Sign ballot file</button>
@@ -112,7 +122,10 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
         <small>Request gas sponsorship from {new URL(relay).host}.</small></>}
     </fieldset>
     <fieldset disabled={task.busy}><legend>Collect and publish</legend>
-      <label>Import ballot files<input type="file" multiple accept=".json,application/json" onChange={e => { const files = Array.from(e.target.files ?? []); e.target.value = ''; void task.run(() => load(files)); }} /></label>
+      <label>Import ballot files<input type="file" multiple accept=".json,application/json" onChange={e => {
+        const files = Array.from(e.target.files ?? []); e.target.value = '';
+        void task.run(() => load(files), 'chain');
+      }} /></label>
       {tree && <><p>{votes.length} distinct ballots</p><p>{mode ? 'Inbox batch hash' : 'Batch root'} <code>{mode ? keccak256(packBallots(votes)) : tree.root}</code></p>
         <button type="button" onClick={() => download(prefix + '-batch.json', makeFile(chainId, proposal, votes, position))}>Export batch</button>
         <button type="button" onClick={() => { setVotes([]); setPosition(''); setSelected(0); }}>Clear batch</button></>}
@@ -128,7 +141,7 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
         <button type="button" disabled={locked || !tabulating || position === ''} onClick={() => void task.run(reveal)}>Reveal selected ballot</button>}
     </fieldset>}
     {task.notice}
-    {mode && <PackedTally proposal={proposal} voting={voting} verified={verified} canCount={canCount}
+    {mode && <PackedTally tally={batch.tally} proposal={proposal} voting={voting} verified={verified} canCount={canCount}
       enrollment={mode.enrollmentRequired} proofEnabled={mode.proofEnabled} />}
   </details>;
 }

@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import test from 'node:test'
-import { sha256 } from 'viem'
+import { sha256, toFunctionSelector, toHex, zeroAddress, zeroHash } from 'viem'
 import { cidForDigest, createManifestStore, decodeManifest, digestForCid, encodeManifest,
   MAX_MANIFEST_BYTES, type Manifest } from '../../storage/manifest.ts'
 import { createPublisher, publisherConfig } from '../../storage/server.ts'
@@ -29,6 +29,35 @@ test('raw CIDv1 SHA-256 roundtrip; stable encoding; invalid schema, codecs and s
   assert.throws(() => encodeManifest({ ...topic, kind: 'proposal' }), /exact topic/)
   assert.throws(() => encodeManifest({ ...topic, description: 'x'.repeat(MAX_MANIFEST_BYTES) }), /64 KiB/)
   assert.throws(() => decodeManifest(new Uint8Array([255])))
+})
+
+test('a parameter manifest needs one selector and a bounded set of distinct ABI words', () => {
+  const word = toHex(255, { size: 32 })
+  const signature = 'setLimit(uint256)'
+  const action: NonNullable<Manifest['action']> = { topic: zeroHash, destination: zeroAddress,
+    data: toFunctionSelector(signature), values: [zeroHash, word], signature }
+  const proposal: Manifest = { ...topic, kind: 'proposal', action }
+  assert.deepEqual(decodeManifest(encodeManifest(proposal)), proposal)
+  const legacyAction = { ...action }
+  delete legacyAction.signature
+  const legacyProposal = { ...proposal, action: legacyAction }
+  assert.deepEqual(decodeManifest(new TextEncoder().encode(JSON.stringify(legacyProposal))), legacyProposal)
+  assert.throws(() => encodeManifest(legacyProposal), /requires a function signature/)
+  for (const values of [[], [word], [word, word.replace('ff', 'FF')], [zeroHash, '0x01'], null,
+    Array.from({ length: 9 }, (_, i) => toHex(i, { size: 32 }))]) {
+    const bytes = new TextEncoder().encode(JSON.stringify({ ...proposal, action: { ...action, values } }))
+    assert.throws(() => decodeManifest(bytes), /parameter proposal/)
+  }
+  assert.throws(() => encodeManifest({ ...proposal, action: { ...action, data: '0x' } }), /parameter proposal/)
+  assert.throws(() => encodeManifest({ ...proposal, action: { ...action, signature: 'setLimit()' } }), /function signature/)
+  assert.throws(() => encodeManifest({ ...proposal, action: { ...action, signature: 'setLimit(uint256,bool)' } }), /function signature/)
+  assert.throws(() => encodeManifest({ ...proposal, action: { ...action, signature: 'setLimit(uint256[])' } }), /function signature/)
+  assert.throws(() => encodeManifest({ ...proposal, action: { ...action, signature: 'setLimit(uint8)' } }), /parameter proposal/)
+  const collidingSignature = 'collate_propagate_storage(bytes16)'
+  const selector = toFunctionSelector('burn(uint256)')
+  assert.equal(toFunctionSelector(collidingSignature), selector)
+  const claim = { ...action, data: selector, signature: collidingSignature }
+  assert.deepEqual(decodeManifest(encodeManifest({ ...proposal, action: claim })).action, claim)
 })
 
 test('reader skips a corrupt gateway; CID import works without a publisher', async t => {
