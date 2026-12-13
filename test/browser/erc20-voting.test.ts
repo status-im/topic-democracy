@@ -111,12 +111,14 @@ test('an unused ERC-20 claims veto expires after its snapshot window and the app
     const vetoClose = await client.readContract({ address: veto, abi, functionName: 'voteBlockEnd' });
     assert.equal(vetoClose, close + 8n);
     await advance(await client.readContract({ address: proposal, abi, functionName: 'blockStart' }));
-    await client.writeContract({ address: proposal, abi, functionName: 'voteDirect', args: [2], account: holder });
+    const vote = await client.writeContract({ address: proposal, abi, functionName: 'voteDirect', args: [2], account: holder });
+    assert.equal((await client.waitForTransactionReceipt({ hash: vote })).status, 'success');
     await advance(close + 1n);
     await proposalLink.click();
     await page.getByLabel('Voter or token holder').fill(holder);
     await press('Prove ERC-20 balance');
     await expect(page.getByRole('status').filter({ hasText: /balance for.*100 base units/ })).toBeVisible(wait);
+    assert.equal(await client.getBlockNumber(), close + 3n, 'the next block must still be inside the tabulation window');
     await press('Tabulate direct vote');
     await expect(page.getByText('Direct vote tabulated.')).toBeVisible(wait);
     assert.equal(await client.getBlockNumber(), close + 4n);

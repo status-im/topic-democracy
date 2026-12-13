@@ -206,6 +206,9 @@ abstract contract DemocracyCore {
     }
 
     /// @notice Ask voters to choose one static ABI argument. Each candidate is a separate approval sub-proposal.
+    /// @dev Verify the target ABI before proposing. Settlement sends the selector followed by the winning 32-byte word.
+    /// A permitted selector with a mismatched ABI can still revert, reach another function or fallback, or succeed
+    /// while ignoring the word.
     function newParameterProposal(
         bytes32 topic,
         address destination,

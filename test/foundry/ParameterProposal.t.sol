@@ -44,11 +44,25 @@ contract ParameterProposalTest is OptimisticFixture {
     }
 
     function _openAt(bytes32 topic, address target, bytes4 selector, bytes32[] memory options) private {
+        _createAt(topic, target, selector, options);
+        _loadTracks(options);
+    }
+
+    function _createAt(bytes32 topic, address target, bytes4 selector, bytes32[] memory options)
+        private returns (uint256 gasUsed)
+    {
         vm.recordLogs();
+        uint256 start = vm.getBlockNumber() + START_DELAY;
         vm.prank(voter);
-        approval = democracy.newParameterProposal(
-            topic, target, selector, options, vm.getBlockNumber() + START_DELAY, MANIFEST, ERC20Token(address(token))
+        uint256 before = gasleft();
+        Proposal created = democracy.newParameterProposal(
+            topic, target, selector, options, start, MANIFEST, ERC20Token(address(token))
         );
+        gasUsed = before - gasleft();
+        approval = created;
+    }
+
+    function _loadTracks(bytes32[] memory options) private {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter == address(democracy) && logs[i].topics[0] == DemocracyCore.ProposalCreated.selector) {
@@ -196,16 +210,30 @@ contract ParameterProposalTest is OptimisticFixture {
         assertEq(calls, 1);
     }
 
-    function testElectionUsesTheLastAddressInAMaximumSizeList() public {
-        bytes32[] memory candidates = new bytes32[](democracy.MAX_PARAMETER_CHOICES());
+    function testGasForMaximumSizeElection() public {
+        _mint(delegate, 10);
+        assertEq(democracy.MAX_PARAMETER_CHOICES(), 8);
+        bytes32[] memory candidates = new bytes32[](8);
         for (uint256 i; i < candidates.length; ++i) candidates[i] = bytes32(uint256(uint160(vm.addr(i + 1))));
-        _openAt(0, address(this), this.elect.selector, candidates);
-        Proposal preferred = choices[choices.length - 1];
-        _vote(preferred, voter, YES);
+        uint256 creationGas = _createAt(0, address(this), this.elect.selector, candidates);
+        emit log_named_uint("newParameterProposal gas (10 clones)", creationGas);
+        _loadTracks(candidates);
+
+        // All choices pass quorum so settlement must read each one's approval weight.
+        uint256 last = choices.length - 1;
+        for (uint256 i; i < last; ++i) _vote(choices[i], delegate, YES);
+        _vote(choices[last], voter, YES);
         _approveParent();
-        preferred.tabulateDirect(voter);
+        for (uint256 i; i < last; ++i) choices[i].tabulateDirect(delegate);
+        choices[last].tabulateDirect(voter);
         _finish(choices.length);
-        democracy.executeProposal(approval);
+        for (uint256 i; i < choices.length; ++i) assertTrue(choices[i].isApproved());
+
+        uint256 before = gasleft();
+        (bool executed,) = democracy.executeProposal(approval);
+        uint256 executionGas = before - gasleft();
+        emit log_named_uint("executeProposal gas (8 approved choices)", executionGas);
+        assertTrue(executed);
         assertEq(representative, vm.addr(candidates.length));
         (bytes32[] memory values, Proposal[] memory tracks) = democracy.parameterChoices(address(approval));
         assertEq(values.length, 0);
@@ -419,8 +447,16 @@ contract ParameterProposalTest is OptimisticFixture {
         _executeWinner();
     }
 
-    function testUnfinishedPackedChoicesPermitCancellationOnlyAfterGrace() public {
-        _packedParents(false);
+    function testOneUnfinishedPackedChoicePermitsCancellationOnlyAfterGrace() public {
+        address[] memory holders = _packedParents(false);
+        uint256 last = choices.length - 1;
+        for (uint256 i; i < last; ++i) {
+            PackedProposal(address(choices[i])).countHolders(holders);
+            choices[i].finalize();
+        }
+        assertFalse(choices[last].isFinalized());
+        vm.expectRevert("Choice not finalized");
+        democracy.executeProposal(approval);
         uint256 earliest = democracy.unfinishedCancellationBlock(approval);
         vm.roll(earliest - 1);
         vm.expectRevert("Cancellation unavailable");
@@ -430,6 +466,8 @@ contract ParameterProposalTest is OptimisticFixture {
         emit DemocracyCore.ProposalSettled(address(approval), DemocracyCore.Settlement.CancelledIncomplete);
         democracy.cancelUnfinishedProposal(approval);
         assertEq(token.balanceOf(voter), 100);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), 0);
+        assertEq(calls, 0);
         vm.expectRevert("Invalid proposal");
         democracy.executeProposal(approval);
     }

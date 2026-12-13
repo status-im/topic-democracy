@@ -189,8 +189,8 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
         {(mode === 'advanced' || mode === 'parameter') && <label>Destination contract<input name="destination" required spellCheck={false} /></label>}
         {mode === 'advanced' && <label>Calldata<textarea name="calldata" required placeholder="0x…" spellCheck={false} /></label>}
         {mode === 'parameter' && <>
-          <label>Function signature claim<input name="signature" required placeholder="setLimit(uint256)" spellCheck={false} /></label>
-          <small>The signature must match the selector, but the target contract’s ABI is not verified. Confirm the function name and argument type against its source.</small>
+          <label>Function signature claim<input name="signature" required placeholder="setLimit(uint256)" spellCheck={false} aria-describedby="parameter-abi-warning" /></label>
+          <p id="parameter-abi-warning"><strong>Verify the target ABI.</strong> Even a successful simulation can call another function or ignore the value. Check the function and argument type against the deployed contract’s source.</p>
           <label>Allowed values<textarea name="values" required rows={4} maxLength={1024} spellCheck={false} aria-describedby="value-format" /></label>
           <small id="value-format">Use one static argument such as uint256, address, bool or bytes32. Enter 2 to {MAX_PARAMETER_CHOICES} distinct ABI words, one per line. Use decimal integers, addresses or 32-byte hex values.</small>
           <p>Vote on the parent proposal and approve any number of values. Among values that pass the topic quorum, the highest approval weight wins. A tie for first place, no passing value, parent rejection or a veto prevents execution.</p>

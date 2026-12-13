@@ -25,7 +25,9 @@ The local test token starts with zero supply. To give your development wallet vo
 
 ### Choose a parameter with sub-proposals
 
-Use **New proposal → Choose a parameter** to elect one address with `elect(address)` or set a limit with `setLimit(uint256)`. The target must accept one static ABI argument. Enter the contract address, a function signature claim and 2–8 distinct values, one per line. The dashboard derives the selector from the signature and simulates every choice. It cannot verify the target contract's ABI, so confirm the function and argument type against its source. The dashboard accepts decimal integers, addresses and full 32-byte hex words. Existing deployments need a democracy with `newParameterProposal` to offer this action.
+Use **New proposal → Choose a parameter** to elect one address with `elect(address)` or set a limit with `setLimit(uint256)`. Enter the contract address, a function signature claim and 2–8 distinct values, one per line. The dashboard accepts decimal integers, addresses and full 32-byte hex words. Existing deployments need a democracy with `newParameterProposal` to offer this action.
+
+**Verify the target ABI before submitting or voting.** The target must accept exactly one static ABI argument. The dashboard derives the selector and simulates each choice. Even a successful simulation can reach a different function or fallback, interpret the word differently, or ignore it. Check the deployed contract's function and argument type against its verified source.
 
 1. Vote on the parent action. Under **Ballot track**, approve or reject each option independently. Voters can support several values. Each option uses the parent approval track’s voting period, weight source, delegation, factory and quorum. The veto applies to the entire proposal and may close before a winning value is known.
 2. Count and finalize each track. For example, if three limits pass quorum with 20, 35 and 30 units of approval weight, the second limit wins. Each additional value requires its own ballot contract and tally. For enrolled voting, enroll on each relevant track. For optimistic voting, monitor each assertion separately.
