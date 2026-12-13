@@ -10,17 +10,19 @@
     "node": ">=24.2.0"
   },
   "scripts": {
-    "dev": "vite",
+    "dev": "forge build && vite",
     "build": "forge build && npm run build:ui",
     "build:ui": "vite build",
     "preview": "vite preview",
-    "storage:serve": "node storage/server.ts",
-    "relayer:serve": "node relayer/server.ts",
-    "test:relayer": "forge build && node --test test/relayer/*.test.ts",
     "deploy:local": "node scripts/deploy-local.ts",
-    "test": "forge test && npm run typecheck && npm run test:storage && npm run test:dashboard && npm run test:integration && npm run test:relayer",
+    "test": "forge test && npm run typecheck && npm run test:storage && npm run test:dashboard && npm run test:integration && npm run test:relayer && npm run test:ui",
+    "test:ui": "forge build && vitest run",
     "typecheck": "tsc --noEmit",
     "test:integration": "forge build && node --test test/integration/*.test.ts",
+    "storage:serve": "node storage/server.ts",
+    "relayer:serve": "node relayer/server.ts",
+    "tally:check": "node scripts/check-optimistic-tally.ts",
+    "test:relayer": "forge build && node --test test/relayer/*.test.ts",
     "test:prover": "forge build && node --test --test-concurrency=1 prover/tests/*.test.ts",
     "test:storage": "node --test test/storage/*.test.ts",
     "test:dashboard": "node --test test/dashboard/*.test.ts test/actions/*.test.ts",
@@ -28,17 +30,24 @@
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.15",
     "@types/node": "24.19.5",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "jsdom": "26.1.0",
     "typescript": "7.0.2",
-    "vite": "8.4.2"
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
   },
   "dependencies": {
     "lucide-react": "1.89.0",
     "multiformats": "14.0.8",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "redux": "5.0.1",
+    "redux-thunk": "3.1.0",
     "viem": "2.58.10"
   }
 }

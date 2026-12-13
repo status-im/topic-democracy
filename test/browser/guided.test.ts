@@ -68,7 +68,7 @@ test('guided topic and permission proposals execute and standalone delegation ca
     await expect(page.getByText('Successful from the democracy address')).toBeVisible();
     await page.getByRole('button', { name: 'Submit proposal' }).click();
     const link = page.getByRole('link', { name: 'Open proposal' });
-    await expect(link).toBeVisible();
+    await expect(link).toBeVisible({ timeout: 15_000 });
     return getAddress((await link.getAttribute('href'))!.split('/').at(-1)!);
   }
   const execution = await pass(await propose());

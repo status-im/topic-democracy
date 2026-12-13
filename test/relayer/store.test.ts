@@ -46,7 +46,8 @@ test('durable signed batches retain their original transaction and calldata orde
     assert.throws(() => restarted.bind(1, sponsor), /different chain or sponsor/);
     assert.throws(() => restarted.bind(chain, yes.voter), /different chain or sponsor/);
     assert.deepEqual(restarted.pending(chain), { hash, raw, track, ids: [ids[1], ids[0]] });
-    restarted.expire(chain, track);
+    restarted.expire(chain, track, block);
+    assert.equal(restarted.hasAnchors(chain), false);
     // Retrying an accepted ballot is safe even after an operator lowers either limit.
     assert.deepEqual(restarted.enqueue(chain, track, [yes], 1, 1).ids, [ids[0]]);
     const batch = 2n ** 200n;
@@ -83,11 +84,53 @@ test('overlapping submissions share records, and either capacity limit rolls the
     assert.equal(first.pending(chain), undefined);
     assert.equal(first.status(bid)?.state, 'queued');
     first.enqueue(chain, otherTrack, [external], 3, 1);
-    second.expire(chain, track);
+    second.expire(chain, track, block);
     assert.equal(first.status(cid)?.state, 'expired');
     assert.equal(first.status(ballotId(chain, otherTrack, external))?.state, 'queued');
     assert.equal(first.status(toHex(42, { size: 32 })), undefined);
   } finally { first.close(); second.close(); }
+});
+
+test('reopening a shared block restores each expired queue slot and signed reservation exactly once', async t => {
+  const store = new RelayStore(':memory:');
+  t.after(() => store.close());
+  const [a, b, c, d] = await Promise.all([sign(2, 2), sign(3, 1), sign(4, 2), sign(5, 1, otherTrack)]);
+  const { ids: [submitted, expired] } = store.enqueue(chain, track, [a, b], 2, 2);
+  store.markSubmitted(chain, track, [submitted], hash, raw);
+  store.confirm(hash, 0n, block);
+  store.expire(chain, track, block);
+  assert.deepEqual(store.anchors(chain), [block]);
+  assert.equal(store.status(expired)?.state, 'expired');
+  const [later] = store.enqueue(chain, otherTrack, [d], 1).ids;
+  const otherBlock = { number: block.number + 1n, hash: keccak256('0x11') };
+  store.expire(chain, otherTrack, otherBlock);
+  store.reopenAnchor(chain, block.hash, [track, otherTrack]);
+  store.reopenAnchor(chain, block.hash, [track, otherTrack]);
+  assert.deepEqual(store.pending(chain)?.ids, [submitted]);
+  assert.deepEqual(store.next(chain, track, 2).map(row => row.id), [expired]);
+  assert.equal(store.status(later)?.state, 'expired');
+  assert.deepEqual(store.enqueue(chain, track, [b], 2, 2).ids, [expired]);
+  assert.throws(() => store.enqueue(chain, track, [c], 2, 3), QueueFullError);
+  store.confirm(hash, 0n, otherBlock);
+  assert.deepEqual(store.enqueue(chain, track, [c], 2, 3).ids, [ballotId(chain, track, c)]);
+  store.finalizeThrough(chain, otherBlock.number, store.observationRevision());
+  assert.deepEqual(store.anchors(chain), []);
+  store.reopenAnchor(chain, otherBlock.hash, [track, otherTrack]);
+  assert.equal(store.status(later)?.state, 'expired');
+  assert.equal(store.status(submitted)?.state, 'confirmed');
+});
+
+test('an orphaned expiry cannot revive withdrawn sponsorship or leak queue slots', async t => {
+  const store = new RelayStore(':memory:');
+  t.after(() => store.close());
+  const [id] = store.enqueue(chain, track, [await sign(2, 1)], 1).ids;
+  store.expire(chain, track, block);
+  store.failQueuedOutside(chain, [otherTrack]);
+  store.reopenAnchor(chain, block.hash, [otherTrack]);
+  assert.equal(store.status(id)?.state, 'failed');
+  assert.match(store.status(id)!.error!, /no longer sponsored/);
+  assert.equal(store.next(chain, track, 1).length, 0);
+  store.enqueue(chain, otherTrack, [await sign(3, 2, otherTrack)], 1);
 });
 
 test('stale signed transactions cannot reserve another nonce after the outbox empties', async t => {

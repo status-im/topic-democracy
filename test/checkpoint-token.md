@@ -23,4 +23,4 @@ The case numbers below follow the order of the 31 tests in commit `61136a9`. Eac
 | Status 1–2, mint increases supply and caller balance | `StatusTest.testOpenMintIncreasesSupplyAndCreditsCaller` |
 | Status 3, burn account supply | `testOwnerCanBurnMintedSupply` |
 
-Additional migration tests check the representable snapshot limits, controller authorization, asset recovery and failed transfers, and the CREATE2 address derived from the migrated proxy bytecode.
+Additional tests cover snapshot limits, delayed clone writes, same-block delegation changes, cancellation and acceptance of ownership, controller authorization, asset recovery and the CREATE2 address derived from the migrated proxy bytecode. A rejected transfer preserves the allowance. Both deposit methods revert without credit on a failed transfer.

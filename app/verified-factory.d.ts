@@ -14,3 +14,7 @@ declare module 'virtual:batch-private-factory-bytecode' {
   const bytecode: `0x${string}`;
   export default bytecode;
 }
+declare module 'virtual:optimistic-factory-bytecode' {
+  const bytecode: `0x${string}`;
+  export default bytecode;
+}

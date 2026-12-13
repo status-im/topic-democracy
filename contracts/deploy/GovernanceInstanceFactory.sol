@@ -17,6 +17,10 @@ abstract contract GovernanceInstanceFactory is Controlled {
         _select(implementation);
     }
 
+    function supportsInterface(bytes4 interfaceId) public pure virtual returns (bool) {
+        return interfaceId == this.supportsInterface.selector;
+    }
+
     function setImplementation(IInstance implementation) external onlyController {
         _select(implementation);
     }
@@ -27,8 +31,17 @@ abstract contract GovernanceInstanceFactory is Controlled {
         emit ImplementationSelected(implementation);
     }
 
+    function _validateSelector(bytes4 selector) internal pure virtual;
+
+    // A fallback alone can accept the initializer without producing a governance instance.
+    function _checkTarget(address instance, IInstance implementation) private view {
+        require(address(IInstance(instance).base()) == address(implementation), "Invalid clone target");
+    }
+
     function _createInstance(bytes memory initialization) internal returns (address instance) {
-        instance = address(new GovernanceProxy(base, initialization));
+        IInstance implementation = base;
+        instance = address(new GovernanceProxy(implementation, initialization));
+        _checkTarget(instance, implementation);
         emit InstanceCreated(IInstance(instance));
     }
 
@@ -36,7 +49,10 @@ abstract contract GovernanceInstanceFactory is Controlled {
         external
         returns (address instance)
     {
+        require(address(implementation) == address(base), "Unregistered implementation");
+        _validateSelector(bytes4(initialization));
         instance = address(new GovernanceProxy{salt: bytes32(salt)}(implementation, initialization));
+        _checkTarget(instance, implementation);
         emit DeterministicInstanceCreated(IInstance(instance), implementation);
     }
 

@@ -21,9 +21,8 @@ abstract contract Owned {
 
     address payable public newOwner;
 
-    /// @notice `owner` can step down and assign some other address to this role
-    /// @param _newOwner The address of the new owner. 0x0 can be used to create
-    ///  an unowned neutral vault, however that cannot be undone
+    /// @notice Nominate a successor. Ownership changes only when the nominee accepts.
+    /// @param _newOwner Pass zero to cancel a pending transfer and retain ownership.
     function changeOwner(address payable _newOwner) public onlyOwner {
         newOwner = _newOwner;
     }
@@ -32,6 +31,7 @@ abstract contract Owned {
     function acceptOwnership() public {
         if (msg.sender == newOwner) {
             owner = newOwner;
+            delete newOwner;
         }
     }
 }

@@ -28,7 +28,7 @@ export class RelayStore {
   constructor(path: string) {
     this.db = new DatabaseSync(path);
     try {
-      this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; BEGIN IMMEDIATE');
+      this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; BEGIN IMMEDIATE');
       // Preserve pending raw transactions and queue order when upgrading a public-ballot database.
       const legacy = this.db.prepare("SELECT name FROM pragma_table_info('ballots') WHERE name='voter'").get();
       if (legacy) this.db.exec('ALTER TABLE ballots RENAME TO legacy_ballots');
@@ -58,6 +58,14 @@ export class RelayStore {
           chain_id INTEGER NOT NULL, track TEXT NOT NULL, admitted INTEGER NOT NULL, outstanding INTEGER NOT NULL,
           PRIMARY KEY (chain_id, track)
         );
+        CREATE TABLE IF NOT EXISTS observed_tracks (
+          chain_id INTEGER NOT NULL, track TEXT NOT NULL, height INTEGER NOT NULL,
+          PRIMARY KEY (chain_id, track)
+        );
+        CREATE TABLE IF NOT EXISTS missing_tracks (
+          chain_id INTEGER NOT NULL, track TEXT NOT NULL, height INTEGER NOT NULL, block_hash TEXT NOT NULL,
+          PRIMARY KEY (chain_id, track)
+        );
         CREATE TRIGGER IF NOT EXISTS count_admission AFTER INSERT ON ballots BEGIN
           INSERT INTO track_usage VALUES (new.chain_id, new.track, coalesce(json_array_length(new.payload, '$.envelopes'),1), coalesce(json_array_length(new.payload, '$.envelopes'),1))
             ON CONFLICT(chain_id,track) DO UPDATE SET admitted=admitted+excluded.admitted, outstanding=outstanding+excluded.outstanding;
@@ -81,11 +89,19 @@ export class RelayStore {
         );
         CREATE INDEX IF NOT EXISTS observed_heights ON observed_blocks(chain_id, height);
         CREATE INDEX IF NOT EXISTS observed_revisions ON observed_blocks(chain_id, revision);
+        CREATE TABLE IF NOT EXISTS ballot_expiries (
+          id TEXT PRIMARY KEY, revision INTEGER NOT NULL REFERENCES observed_blocks(revision) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS expiry_blocks ON ballot_expiries(revision);
         INSERT INTO observed_blocks (chain_id,height,block_hash)
           SELECT DISTINCT chain_id,height,block_hash FROM inclusions i WHERE height IS NOT NULL AND
           NOT EXISTS (SELECT 1 FROM observed_blocks b WHERE b.chain_id=i.chain_id AND b.block_hash=i.block_hash);
         CREATE TRIGGER IF NOT EXISTS count_reopened AFTER UPDATE OF state ON ballots
         WHEN old.state IN ('confirmed','failed') AND new.state = 'submitted' BEGIN
+          UPDATE track_usage SET outstanding=outstanding+coalesce(json_array_length(new.payload, '$.envelopes'),1) WHERE chain_id=new.chain_id AND track=new.track;
+        END;
+        CREATE TRIGGER IF NOT EXISTS count_requeued AFTER UPDATE OF state ON ballots
+        WHEN old.state = 'expired' AND new.state = 'queued' BEGIN
           UPDATE track_usage SET outstanding=outstanding+coalesce(json_array_length(new.payload, '$.envelopes'),1) WHERE chain_id=new.chain_id AND track=new.track;
         END;
         COMMIT;
@@ -149,6 +165,8 @@ export class RelayStore {
       let added = 0;
       for (const row of rows) added += Number(insert.run(row.id, chainId, address, format, JSON.stringify(row.payload)).changes);
       if (added) {
+        // A new admission checked that the contract exists. Invalidate any older absence observation.
+        this.clearMissingTrack(chainId, address);
         const row = this.db.prepare('SELECT SUM(outstanding) AS count FROM track_usage').get()!;
         if (Number(row.count) > limit) throw new QueueFullError();
         const trackRow = this.db.prepare('SELECT admitted FROM track_usage WHERE chain_id = ? AND track = ?').get(chainId, address)!;
@@ -278,8 +296,14 @@ export class RelayStore {
     });
   }
 
-  reopenAnchor(chainId: number, blockHash: Hex) {
+  reopenAnchor(chainId: number, blockHash: Hex, tracks: readonly Address[]) {
     this.write(() => {
+      // Expired ballots have no sponsor transaction. Restore only the rows that
+      // expired on this fork, before deleting the shared block observation.
+      const restored = this.db.prepare(`UPDATE ballots SET state='queued' WHERE state='expired' AND id IN (
+        SELECT e.id FROM ballot_expiries e JOIN observed_blocks b ON b.revision=e.revision
+        WHERE b.chain_id=? AND b.block_hash=?)`).run(chainId, blockHash);
+      if (restored.changes) this.failQueuedOutside(chainId, tracks);
       this.db.prepare(`UPDATE ballots SET state='submitted',batch=NULL,private_indices=NULL,error=NULL WHERE state IN ('confirmed','failed') AND
         tx_hash IN (SELECT hash FROM inclusions WHERE chain_id=? AND block_hash=?)`).run(chainId, blockHash);
       const changed = this.db.prepare('UPDATE inclusions SET height=NULL,block_hash=NULL WHERE chain_id=? AND block_hash=?')
@@ -314,9 +338,56 @@ export class RelayStore {
     this.db.prepare("UPDATE ballots SET state='failed', error=? WHERE id=? AND format='private' AND state='queued'").run(message, id);
   }
 
-  expire(chainId: number, track: Address) {
-    this.db.prepare("UPDATE ballots SET state = 'expired' WHERE chain_id = ? AND track = ? AND state = 'queued'")
-      .run(chainId, getAddress(track));
+  expire(chainId: number, track: Address, block: { number: bigint; hash: Hex }) {
+    const address = getAddress(track);
+    this.write(() => {
+      if (!this.db.prepare("SELECT 1 FROM ballots WHERE chain_id=? AND track=? AND state='queued' LIMIT 1").get(chainId, address)) return;
+      this.db.prepare(`INSERT INTO observed_blocks (chain_id,height,block_hash) VALUES (?,?,?)
+        ON CONFLICT(chain_id,block_hash) DO NOTHING`).run(chainId, block.number, block.hash);
+      this.db.prepare(`INSERT INTO ballot_expiries (id, revision)
+        SELECT id, revision FROM ballots JOIN observed_blocks USING (chain_id)
+        WHERE chain_id=? AND track=? AND state='queued' AND block_hash=?`).run(chainId, address, block.hash);
+      this.db.prepare("UPDATE ballots SET state='expired' WHERE chain_id=? AND track=? AND state='queued'")
+        .run(chainId, address);
+    });
+  }
+
+  trackHeight(chainId: number, track: Address) {
+    const row = this.db.prepare('SELECT height FROM observed_tracks WHERE chain_id=? AND track=?').get(chainId, getAddress(track));
+    return row && BigInt(row.height as number);
+  }
+
+  noteTrackHeight(chainId: number, track: Address, height: bigint) {
+    this.db.prepare(`INSERT INTO observed_tracks VALUES (?, ?, ?) ON CONFLICT(chain_id,track)
+      DO UPDATE SET height=excluded.height WHERE height < excluded.height`).run(chainId, getAddress(track), height);
+  }
+
+  missingTrack(chainId: number, track: Address) {
+    const row = this.db.prepare('SELECT height, block_hash FROM missing_tracks WHERE chain_id=? AND track=?')
+      .get(chainId, getAddress(track));
+    return row && { number: BigInt(row.height as number), hash: row.block_hash as Hex };
+  }
+
+  noteMissingTrack(chainId: number, track: Address, block: { number: bigint; hash: Hex }) {
+    this.db.prepare(`INSERT INTO missing_tracks VALUES (?, ?, ?, ?) ON CONFLICT(chain_id,track)
+      DO UPDATE SET height=excluded.height, block_hash=excluded.block_hash`)
+      .run(chainId, getAddress(track), block.number, block.hash);
+  }
+
+  clearMissingTrack(chainId: number, track: Address) {
+    this.db.prepare('DELETE FROM missing_tracks WHERE chain_id=? AND track=?').run(chainId, getAddress(track));
+  }
+
+  failMissingTrack(chainId: number, track: Address, observed: Hex) {
+    return this.write(() => {
+      // A concurrent admission or publisher may have found the track again.
+      const missing = this.missingTrack(chainId, track);
+      if (missing?.hash !== observed || missing.number < (this.trackHeight(chainId, track) ?? 0n)) return false;
+      this.db.prepare(`UPDATE ballots SET state='failed', error='The sponsored track is absent from the canonical chain.'
+        WHERE chain_id=? AND track=? AND state='queued'`).run(chainId, getAddress(track));
+      this.clearMissingTrack(chainId, track);
+      return true;
+    });
   }
 
   failQueuedOutside(chainId: number, tracks: readonly Address[]) {

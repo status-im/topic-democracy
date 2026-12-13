@@ -18,8 +18,8 @@ type KeyRequest = { format: 'private-proposal-keys'; version: 1; chainId: number
   proposer: Address; destination: Address; calldata: Hex; start: string; scope: Hex };
 export type PrivateCreation = { policy: Policy; request: KeyRequest };
 
-export async function privatePolicy(client: PublicClient, factory: Address) {
-  const height = await client.getBlockNumber({ cacheTime: 0 });
+export async function privatePolicy(client: PublicClient, factory: Address, blockNumber?: bigint) {
+  const height = blockNumber ?? await client.getBlockNumber({ cacheTime: 0 });
   let base: Address;
   try { base = await client.readContract({ address: factory, abi: baseAbi, blockNumber: height, functionName: 'base' }); }
   catch (e) {

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test, { type TestContext } from 'node:test';
-import { expect } from '@playwright/test';
-import { createPublicClient, getAddress, http, keccak256, parseAbi, parseEventLogs, zeroHash, type Abi, type Address, type Hex } from 'viem';
+import { expect, type Route } from '@playwright/test';
+import { createPublicClient, getAddress, http, keccak256, parseAbi, parseEventLogs, toFunctionSelector, zeroHash, type Abi, type Address, type Hex } from 'viem';
 import { proveERC20Weight } from '../../app/actions-ui/erc20Proof.ts';
 import type { SubmitProof } from '../../app/actions-ui/proofSnapshot.ts';
 import { dashboardFixture } from './fixture.ts';
@@ -55,13 +55,54 @@ async function launch(t: TestContext, whole: boolean) {
     await press('Review sub-democracy');
     await expect(page.locator('.review').getByText(wrapped, { exact: true })).toBeVisible(wait);
     await expect(processing.locator('option[value=whole]')).toHaveCount(0);
-    await accounting.selectOption('stored');
+    // A delayed check on the previous form must not supply the adapter for a new asset.
+    let pending: Route | undefined;
+    await page.route(rpcUrl, route => {
+      const request = route.request().postDataJSON();
+      if (request.method === 'eth_call' && request.params[0].data === toFunctionSelector('supplyFromAccountBalance()')) pending = route;
+      else return route.continue();
+    });
+    await press('Find or deploy ERC-20 adapter');
+    await expect.poll(() => !!pending, wait).toBe(true);
+    await asset.selectOption('native');
+    await asset.selectOption('erc20');
     await page.getByLabel('ERC-20 token address').fill(token);
     await page.getByLabel('Balances mapping slot').fill('1');
     await page.getByLabel('Total supply slot').fill('0');
     await page.getByLabel('Sample holder address').fill(holder);
+    const response = page.waitForResponse(r => r.request() === pending!.request());
+    await pending!.continue();
+    await (await response).finished();
+    await page.unroute(rpcUrl);
+    await press('Review sub-democracy');
+    await expect(page.getByRole('alert').filter({ hasText: 'before reviewing the democracy' })).toBeVisible(wait);
+    // Retry the same deployed adapter without changing the inputs, even on a stationary chain.
+    const failed = new Set<string>();
+    let unavailable = toFunctionSelector('asset()');
+    await page.route(rpcUrl, route => {
+      const request = route.request().postDataJSON();
+      if (request.method === 'eth_call' && request.params[0].data.startsWith(unavailable)) {
+        failed.add(unavailable);
+        return route.fulfill({ status: 503, body: 'Temporary RPC outage' });
+      }
+      return route.continue();
+    });
+    const retry = page.getByRole('alert').filter({ hasText: /could not check the ERC-20 electorate/i });
+    await press('Find or deploy ERC-20 adapter');
+    await expect(retry).toBeVisible(wait);
+    await expect(processing.locator('option[value=whole]')).toHaveCount(0);
+    const nonce = await client.getTransactionCount({ address: deployer });
+    unavailable = toFunctionSelector('totalSupplyAt(uint256)');
+    await press('Find or deploy ERC-20 adapter');
+    await expect(retry).toBeVisible(wait);
+    await expect(processing.locator('option[value=whole]')).toHaveCount(0);
+    await expect.poll(() => failed.size, wait).toBe(2);
+    await expect(retry).toBeVisible(wait);
+    await page.unroute(rpcUrl);
     await press('Find or deploy ERC-20 adapter');
     await processing.selectOption('whole');
+    await expect(retry).toHaveCount(0);
+    assert.equal(await client.getTransactionCount({ address: deployer }), nonce);
     const button = page.getByRole('button', { name: 'Deploy complete-electorate factory' });
     await expect(button).toBeDisabled();
     await page.getByRole('checkbox', { name: /sum of all holder balances/ }).check();
@@ -88,7 +129,13 @@ async function launch(t: TestContext, whole: boolean) {
   assert.equal(await client.readContract({ ...read, functionName: 'verifier' }), verifier);
   assert.equal(await client.readContract({ ...read, functionName: 'imageId' }), imageId);
   assert.equal(await client.readContract({ ...read, functionName: 'enrollmentRequired' }), !whole);
-  if (!whole) {
+  if (whole) {
+    // Checking the same inputs again must preserve the factory the wallet already paid for.
+    await press('Find or deploy ERC-20 adapter');
+    await expect(page.getByRole('button', { name: 'Find or deploy ERC-20 adapter' })).toBeEnabled(wait);
+    await expect(processing).toHaveValue('whole');
+    await expect(ready).toHaveValue(deployedAddress);
+  } else {
     await asset.selectOption('parent');
     await expect(ready).toHaveValue('');
     await asset.selectOption('native');

@@ -228,7 +228,7 @@ test('reopening a private group restores its envelope quota and clears its previ
     store.markSubmitted(chain, track, ids, hash, '0x');
     store.confirm(hash, 5n, block, [[5n, 0n, 6n]]);
     assert.deepEqual(store.status(ids[0])?.indices, ['5', '0', '6']);
-    store.reopenAnchor(chain, block.hash);
+    store.reopenAnchor(chain, block.hash, [track]);
     const orphaned = store.status(ids[0]);
     assert.equal(orphaned?.state, 'submitted');
     assert.equal(orphaned?.index, undefined);
@@ -241,6 +241,21 @@ test('reopening a private group restores its envelope quota and clears its previ
   } finally {
     store.close();
   }
+});
+
+test('an orphaned expiry restores the full quota of a queued encrypted batch', t => {
+  const store = new RelayStore(':memory:');
+  t.after(() => store.close());
+  const chain = 31337, track = zeroAddress, block = { number: 40n, hash: zeroHash };
+  const envelopes = [1, 2, 3].map(n => toHex(n, { size: 166 }));
+  const { ids: [id] } = store.enqueueEncryptedBatch(chain, track, envelopes, '0x', 3, 10);
+  store.expire(chain, track, block);
+  assert.equal(store.status(id)?.state, 'expired');
+  store.reopenAnchor(chain, block.hash, [track]);
+  assert.deepEqual(store.nextEncrypted(chain, track, 1), [{ id, envelopes, seal: '0x' }]);
+  assert.throws(() => store.enqueueEncrypted(chain, track, toHex(4, { size: 166 }), '0x', 3, 10), /queue is full/);
+  store.expire(chain, track, { number: 41n, hash: toHex(2, { size: 32 }) });
+  assert.equal(store.status(id)?.state, 'expired');
 });
 
 test('upgrading a sponsor database preserves its pending public publication and receipt', async (t) => {

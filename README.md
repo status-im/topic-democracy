@@ -8,6 +8,8 @@ Under **Ballot processing**, choose the complete token electorate for a reviewed
 
 To keep individual choices encrypted, select **Encrypted ballots · private tally proof** on a private-proof-enabled network. Voters prove encrypted commands on their devices. Anyone can publish a sponsored envelope. The originating wallet can publish a private direct override, and the coordinator can prove the complete delegated result after close. The coordinator holds the decryption key and can see individual choices. [Private election setup, relay API and privacy guarantees](doc/private-ballot-submission.md#run-a-private-election)
 
+Receipt-enabled networks can also select **Packed ballots · optimistic bonded tally**. Anyone can post the five totals with collateral. A funded observer can challenge them during review and a validity proof or complete recount decides the dispute. Run `npm run tally:check -- RPC TRACK` to compare an assertion with the public ballots and closing weights. [Optimistic election setup and deadlines](doc/optimistic-ballot-submission.md#run-an-optimistic-election)
+
 ### Run the dashboard locally
 
 Install the prerequisites under [Contract development](#contract-development) and run `npm ci`. Start a local IPFS node using `docker compose -f storage/compose.yaml up -d`, or run a local Kubo daemon with its RPC on port 5001 and gateway on port 8080. The Compose volume keeps pinned manifests across restarts.
@@ -94,12 +96,18 @@ Sign the EIP-712 message `Ballot(uint8 choice)` with choice 1 for Reject or 2 fo
 
 **Packed inbox.** Sign once and send the ballot file to any relayer. Anyone can publish one or more records before the deadline. The dashboard can look up the signed record in a confirmed batch. A later direct vote supersedes signed choices for that voter. Otherwise two opposing valid choices count as Conflict, including delegated weight. Publication and proving cost gas or compute for the relayer. [Complete tally workflow](doc/gasless-delegated-tally.md#running-a-packed-election)
 
-**Legacy claims.** The default proposal factory accepts a sorted-pair Merkle root. Each leaf is `keccak256(0x00 || voteDigest || voter || signature)`. A sponsor reveals each counted signed ballot and submits delegated claims between the voting close and the fixed tabulation deadline. Both factories apply the topic's quorum rules independently to approval and veto.
+**Legacy claims.** The default proposal factory accepts a sorted-pair Merkle root. Each Merkle leaf is `keccak256(0x00 || voteDigest || voter || signature)`, with the 32-byte digest from `getVoteHash(choice)`, the 20-byte voter address, and a canonical 65-byte signature. `getVotePrefixedHash(choice)` returns the same EIP-712 digest. Use `voteLeaf` for each ballot and `ballotTree` to produce the root and inclusion proofs. Keep the `0x` prefix and all leading zeros. The helpers reject inputs of the wrong width before hashing. Each internal node hashes its two children in ascending byte order.
+
+A direct vote takes precedence. If both signed choices from one voter are proven by `signedRevealBlockEnd`, their own and delegated weight goes into the neutral `Conflict` tally.
+
+Counting starts in the block after voting ends. The topic's tabulation delay sets the length of the counting period, with a minimum of one block. If a voter or relayer submitted a signed ballot root, anyone can reveal ballots through `signedRevealBlockEnd`. The proposal then allows one more period of the same length to count direct votes and update delegated balances. For signed proposals, the simplest way to count delegated balances is to wait until the first block after `signedRevealBlockEnd`. If you count them earlier, compare `tabulated(holder)` with `delegateOf(holder)` after the final reveal for each holder who has not voted. Call `tabulateDelegated` again for each changed delegate before the deadline. Finalization uses the recorded weights and does not repeat those lookups.
+
+Without a signed root, counting ends after the first period. In both cases, `tabulationBlockEnd` is the last block in which votes can be counted. The deadline is fixed when voting closes. Anyone can finalize in the next block. A proposal with no counted votes is rejected, so an unused veto can expire. Both factories apply the topic’s quorum rules independently to approval and veto.
 
 #### Delegations
 
 Every address have a delegate, which by default is address `0x0000000000000000000000000000000000000000` (default delegate). Circular delegations are possible.
-For root delegation, the default delegate (`0x0000000000000000000000000000000000000000`) always delegates to `0x0000000000000000000000000000000000000000`, but for sub delegations it may delegate to another address (defined by the sub delegation), which becomes the default delegatee of that sub democracy.  
+A root with no parent starts with the zero address as its default delegate. An approved root proposal can change the default for approval votes or veto votes. A child delegation can set its own default or inherit its parent's default.
 When an address defines the delegate to itself, it means an delegation endpoint (equivalent to "not having a delegate"), but in practice is a ciruclar delegation to itself.
 At tabulation, cached and uncached lookups use the delegation as of the final voting block. They select the first delegate with a recorded vote. If a chain repeats without reaching one, the lookup reverts with `No delegate voted` and the balance stays uncounted.
 
@@ -149,7 +157,7 @@ npm run build
 npm test
 ```
 
-`npm test` runs Forge, TypeScript, storage, directory, portable ballot and viem integration checks. Set `KUBO_BINARY` to the path of the Kubo executable for the real pin and garbage-collection test. Run `npx playwright install chromium`, then `npm run test:browser` for Chromium coverage with isolated Anvil, Kubo, and publisher instances. The browser runner also accepts `ipfs` on PATH. [Governance coverage](test/checkpoint-governance.md) · [Token and delegation coverage](test/checkpoint-token.md)
+`npm test` runs Forge, TypeScript, storage, directory, React, portable ballot and viem integration checks. Set `KUBO_BINARY` to the path of the Kubo executable for the real pin and garbage-collection test. Run `npx playwright install chromium`, then `npm run test:browser` for Chromium coverage with isolated Anvil, Kubo, and publisher instances. The browser runner also accepts `ipfs` on PATH. [Governance coverage](test/checkpoint-governance.md) · [Token and delegation coverage](test/checkpoint-token.md)
 
 ### Local deployment
 
@@ -180,6 +188,34 @@ Reproduce with `forge test --match-path 'test/foundry/{Delegation,ProposalLifecy
 
 Start `anvil --hardfork cancun --chain-id 31337` in one terminal. Run `npm run deploy:local` in another. Set `ANVIL_RPC_URL` to use a different local port. The script deploys the token and governance factories, hands the token to the test mint controller, and writes the verified contract addresses to `deployments/31337.json`. The local root topic uses simple majority, zero stake, and start, voting and tabulation delays of 3, 7 and 12 blocks. [Deployment script](script/DeployLocal.s.sol)
 
-Finalized proposals keep their results on chain. Democracy consumes an action once, and a failed target call or stake refund reverts the transaction so execution can be retried. A finalized proposal's controller can recover its ETH separately with `withdrawEther(recipient)`.
+The deployer checks the manifest destination before broadcasting. If publication fails after Forge has written receipts, the error gives their location. Check `broadcast/DeployLocal.s.sol/31337/run-latest.json` in that run before retrying. A new invocation deploys new instances.
+
+### Delegation app
+
+1. Start Anvil and run the local deployment above.
+2. Run `npm run dev`. Open `/delegation.html` on the local URL printed by Vite and connect an EIP-1193 wallet configured for that Anvil node on chain 31337. Use a funded local test account.
+3. Create a delegation or open `/delegation.html#/<delegation-address>`. Review the chain before confirming a change. Set the delegate to your account to end the chain or to zero to restore inheritance.
+
+For a static preview, run `npm run build` after deploying, then `npm run preview`. Rebuild after replacing the deployment manifest. ENS lookup requires a resolver on the connected network. A standard local Anvil node uses hexadecimal addresses.
+
+The form creates standalone delegations. Democracy creates its own approval and veto delegations for each topic. The example editors and chat poll helper are tested separately. `TopicPoll` accepts a connected client with `joinChat(topic)` and `sendGroupMessage(topic, text)`.
+
+Each poll creation message carries its own random 32-byte `nonce`. Recompute the ID with `getPollId(timestamp, getDataHash(data), nonce)` using the fields from that message. Omitting the nonce reproduces IDs from older messages. Votes reference the resulting `pollId`.
+
+### Factories and snapshots
+
+Typed governance factories create clones of their active implementation. Changing the implementation affects future instances only.
+
+Democracy requires a factory that advertises the seven-argument `ProposalCreator` interface through ERC-165 and an implementation that accepts the voting source and quorum. `ProposalFactory.createProposal` supplies the caller as controller. A generic `InstanceFactory` forwards the arguments unchanged, even when configured with the same proposal implementation. For deterministic creation with `newInstance`, encode the eight-argument initializer with an explicit controller.
+
+A token clone inherits the closing state of the selected block. Wait until the next block before transferring, minting or burning in the clone.
+
+### Action execution
+
+Approve the Democracy contract to collect the proposal deposit. It sends the deposit directly to its `stakeEscrow()`, separately from treasury funds and spending allowances. Settlement refunds an approved, unvetoed proposal in its original token. A rejected or vetoed proposal forfeits its deposit to the treasury at settlement. If the topic's permission was revoked, an approved proposal still receives its refund and the action is skipped. Cancelling an unfinished packed tally after its grace period returns the deposit to the original proposer.
+
+Finalized proposals keep their results on chain. If the target reverts or the stake refund fails, the transaction rolls back. Anyone can retry `executeProposal` after the cause is resolved. A successful retry executes the action and refunds the stake once. A finalized proposal's controller can recover its ETH separately with `withdrawEther(recipient)`.
+
+For direct calls with the ERC-20 selectors `transfer`, `transferFrom` and `approve`, Democracy requires a returned value to be ABI-encoded `true`. The proposal's original stake token must always return this value. Other contracts with these selectors can omit the return value. A returned `false` rolls back the action and refund. Democracy passes through the return data of other calls without interpreting it as a boolean.
 
 Commit `61136a9` contains the Embark app and Solidity 0.7.3 checkpoint. The new dashboard requires the discovery events and read methods on the factory-backed contracts. Existing immutable deployments continue using their original interface.

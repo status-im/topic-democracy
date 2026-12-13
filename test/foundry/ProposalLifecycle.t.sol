@@ -4,6 +4,32 @@ pragma solidity 0.9.0;
 import {GovernanceFixture, IProposal, Proposal} from "./GovernanceFixture.sol";
 
 contract ProposalLifecycleTest is GovernanceFixture {
+    function testSupplyQuorumsCanRejectWithoutASnapshotOnlyWithZeroApprovalWeight() public {
+        _mint(voter, 8);
+        _checkMissingSupply(IProposal.QuorumType.Absolute);
+        _checkMissingSupply(IProposal.QuorumType.Qualified);
+    }
+
+    function _checkMissingSupply(IProposal.QuorumType quorum) private {
+        Proposal empty = _newProposal(quorum, vm.getBlockNumber(), 5);
+        Proposal active = _newProposal(quorum, vm.getBlockNumber(), 5);
+        _vote(active, voter, YES);
+        _tabulation(active);
+        active.tabulateDirect(voter);
+        uint256 close = empty.voteBlockEnd();
+        vm.mockCallRevert(
+            address(token), abi.encodeCall(token.totalSupplyAt, (close)), abi.encodeWithSignature("MissingWeight()")
+        );
+        vm.expectRevert("Tabulation not ended");
+        empty.finalize();
+        vm.roll(close + 257);
+        empty.finalize();
+        assertTrue(empty.isFinalized());
+        assertFalse(empty.isApproved());
+        vm.expectRevert(bytes4(keccak256("MissingWeight()")));
+        active.finalize();
+    }
+
     function testFactorySetsControllerAndInclusivePeriodBoundaries() public {
         uint256 start = vm.getBlockNumber() + 3;
         Proposal p = _newProposal(SIMPLE, start, 2);
@@ -92,6 +118,24 @@ contract ProposalLifecycleTest is GovernanceFixture {
         _finalize(p);
         assertFalse(p.isApproved());
         assertEq(uint8(p.result()), uint8(NO));
+    }
+
+    function testZeroDelayWithSignedRootsReservesOneCorrectionBlock() public {
+        Proposal p = _newProposal(SIMPLE, vm.getBlockNumber(), 0);
+        uint256 revealEnd = p.voteBlockEnd() + 1;
+        assertEq(p.signedRevealBlockEnd(), revealEnd);
+        p.voteSigned(keccak256("batch one"));
+        p.voteSigned(keccak256("batch two"));
+        assertEq(p.signedRevealBlockEnd(), revealEnd);
+        assertEq(p.tabulationBlockEnd(), revealEnd + 1);
+        vm.roll(revealEnd + 1);
+        vm.expectRevert("Signed reveals ended");
+        p.tabulateSigned(YES, 0, new bytes32[](0), "");
+        vm.expectRevert("Tabulation not ended");
+        p.finalize();
+        vm.roll(revealEnd + 2);
+        p.finalize();
+        assertFalse(p.isApproved());
     }
 
     function testFuzzQuorumsUseTheVotingEndSnapshot(uint64 approvals, uint64 rejects, uint64 abstentions) public {

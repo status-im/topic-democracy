@@ -9,6 +9,10 @@ import {IDelegation} from "./IDelegation.sol";
 contract DelegationFactory is GovernanceInstanceFactory {
     constructor(Delegation implementation) GovernanceInstanceFactory(implementation) {}
 
+    function _validateSelector(bytes4 selector) internal pure override {
+        require(selector == Delegation.initialize.selector, "Invalid delegation initializer");
+    }
+
     function createDelegation(IDelegation parent) external returns (Delegation) {
         return createDelegation(parent, address(0), address(0));
     }

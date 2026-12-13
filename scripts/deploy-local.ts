@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { access, constants, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -15,7 +16,49 @@ const names = ['MiniMeTokenFactory', 'MiniMeToken', 'TestStatusNetwork', 'Delega
   'PackedProposalFactory', 'EnrolledProposalFactory'] as const;
 const spawned = parseAbiItem('event DemocracySpawned(address indexed democracy,address indexed parent,bytes32 indexed parentTopic,bytes32 manifestHash)');
 
-export async function deployLocal(rpcUrl: string, manifestPath: string) {
+// The draft must share the destination filesystem for atomic publication.
+// Keep receipts separate, even when concurrent Anvil nodes use the same chain ID.
+export async function publishDeployment<T>(manifestPath: string, deploy: (runDir: string) => Promise<T>) {
+  const dir = dirname(manifestPath);
+  await mkdir(dir, { recursive: true });
+  const target = await lstat(manifestPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (target) {
+    if (!target.isFile()) throw new Error(`Expected a manifest file at ${manifestPath}`);
+    await access(manifestPath, constants.W_OK);
+  }
+
+  const draftDir = await mkdtemp(join(dir, '.deployment-'));
+  const draft = join(draftDir, 'manifest.json');
+  try {
+    await writeFile(draft, '', { flag: 'wx' });
+    const runDir = await mkdtemp(join(tmpdir(), 'topic-democracy-deploy-'));
+    let keepReceipts = false;
+    try {
+      const manifest = await deploy(runDir);
+      await writeFile(draft, JSON.stringify(manifest, null, 2) + '\n');
+      await rename(draft, manifestPath);
+      return manifest;
+    } catch (cause) {
+      const broadcast = join(runDir, 'broadcast');
+      keepReceipts = existsSync(broadcast);
+      if (keepReceipts) {
+        throw new Error(`Deployment failed. Check the receipts in ${broadcast} before retrying.`, { cause });
+      }
+      throw cause;
+    } finally {
+      if (!keepReceipts) {
+        await rm(runDir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    await rm(draftDir, { recursive: true, force: true });
+  }
+}
+
+export async function deployLocal(rpcUrl: string, manifestPath: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const url = new URL(rpcUrl);
   if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.protocol !== 'http:') {
     throw new Error('Use a local Anvil HTTP endpoint');
@@ -53,26 +96,40 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
   if (tallyImageId !== undefined && (!isHex(tallyImageId, { strict: true }) || tallyImageId.length !== 66)) {
     throw Error('Invalid tally program ID');
   }
-  if ((privateTallyImageId || (tallyImageId && tallyImageId !== zeroHash)) && !env.TOPIC_TALLY_VERIFIER && env.TOPIC_VERIFIER_ARTIFACT) {
-    const artifact = verifierDeployment(await readFile(env.TOPIC_VERIFIER_ARTIFACT, 'utf8'));
-    const hash = await wallet.deployContract({ account: sender, ...artifact });
-    const receipt = await client.waitForTransactionReceipt({ hash });
-    if (receipt.status !== 'success' || !receipt.contractAddress) throw Error('Could not deploy the local tally verifier');
-    env.TOPIC_TALLY_VERIFIER = receipt.contractAddress;
-  }
 
-  if (privateTallyImageId && (!env.TOPIC_TALLY_VERIFIER || !isAddress(env.TOPIC_TALLY_VERIFIER) ||
-      !(await client.getCode({ address: env.TOPIC_TALLY_VERIFIER }))?.slice(2))) throw Error('Private ballots require a deployed tally verifier.');
-  // Public packed factories require a verifier and public image together. Keep private-only configuration separate.
-  const manifestVerifier = env.TOPIC_TALLY_VERIFIER;
-  if (privateTallyImageId && (!tallyImageId || tallyImageId === zeroHash)) delete env.TOPIC_TALLY_VERIFIER;
+  return publishDeployment(manifestPath, async runDir => {
+    const broadcast = join(runDir, 'broadcast');
+    if ((privateTallyImageId || (tallyImageId && tallyImageId !== zeroHash)) && !env.TOPIC_TALLY_VERIFIER && env.TOPIC_VERIFIER_ARTIFACT) {
+      const artifact = verifierDeployment(await readFile(env.TOPIC_VERIFIER_ARTIFACT, 'utf8'));
+      // The optional verifier is broadcast by the wallet before Forge starts.
+      await mkdir(broadcast, { recursive: true });
+      signal?.throwIfAborted();
+      const hash = await wallet.deployContract({ account: sender, ...artifact });
+      const record = join(broadcast, 'verifier.json');
+      await writeFile(record, JSON.stringify({ chainId, hash }) + '\n');
+      const receipt = await client.waitForTransactionReceipt({ hash, timeout: 90_000 });
+      if (receipt.status !== 'success' || !receipt.contractAddress) throw Error('Could not deploy the local tally verifier');
+      env.TOPIC_TALLY_VERIFIER = receipt.contractAddress;
+      await writeFile(record, JSON.stringify({ chainId, hash, address: receipt.contractAddress }) + '\n');
+    }
+    if (privateTallyImageId && (!env.TOPIC_TALLY_VERIFIER || !isAddress(env.TOPIC_TALLY_VERIFIER) ||
+        !(await client.getCode({ address: env.TOPIC_TALLY_VERIFIER }))?.slice(2))) throw Error('Private ballots require a deployed tally verifier.');
+    // Public packed factories require a verifier and public image together. Keep private-only configuration separate.
+    const manifestVerifier = env.TOPIC_TALLY_VERIFIER;
+    if (privateTallyImageId && (!tallyImageId || tallyImageId === zeroHash)) delete env.TOPIC_TALLY_VERIFIER;
 
-  // Use this run's receipts even if another local node has the same chain ID.
-  const broadcast = await mkdtemp(join(tmpdir(), 'topic-democracy-broadcast-'));
-  try {
+    signal?.throwIfAborted();
     await run('forge', ['script', 'script/DeployLocal.s.sol:DeployLocal', '--rpc-url', rpcUrl,
       '--sender', sender, '--unlocked', '--broadcast', '--slow', '--non-interactive'],
-    { env: { ...env, FOUNDRY_BROADCAST: broadcast, FOUNDRY_CACHE_PATH: join(broadcast, 'cache') }, windowsHide: true });
+    {
+      env: {
+        ...env,
+        FOUNDRY_BROADCAST: broadcast,
+        FOUNDRY_CACHE_PATH: join(runDir, 'cache'),
+        FOUNDRY_OUT: join(runDir, 'out')
+      },
+      signal, timeout: 90_000, killSignal: 'SIGKILL', windowsHide: true
+    });
     const path = join(broadcast, 'DeployLocal.s.sol', String(chainId), 'run-latest.json');
     const { transactions } = JSON.parse(await readFile(path, 'utf8')) as {
       transactions: { transactionType: string; contractName: string; contractAddress: string; hash: Hash }[]
@@ -98,7 +155,7 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
     if (!democracy || (await client.getCode({ address: democracy }))?.length !== 92) {
       throw new Error('Local democracy clone missing');
     }
-    const manifest = { chainId, deploymentBlock: Number(blockNumber), rpcUrl, ...(viewWeightImageId ? { viewWeightImageId } : {}),
+    return { chainId, deploymentBlock: Number(blockNumber), rpcUrl, ...(viewWeightImageId ? { viewWeightImageId } : {}),
       ...(privateTallyImageId ? { privateAdmissionImageId: privateAdmissionImageId as Hex, privateTallyImageId: privateTallyImageId as Hex } : {}),
       ...(privateBatchImageId ? { privateBatchImageId: privateBatchImageId as Hex } : {}),
       ...(privateRelayerUrl ? { privateRelayerUrl } : {}),
@@ -106,18 +163,7 @@ export async function deployLocal(rpcUrl: string, manifestPath: string) {
       ...(tallyImageId && tallyImageId !== zeroHash ? { tallyImageId } : {}),
       addresses: { ...addresses, Democracy: getAddress(democracy), ...(manifestVerifier && manifestVerifier !== zeroAddress
         ? { TallyVerifier: getAddress(manifestVerifier) } : {}) } };
-    await mkdir(dirname(manifestPath), { recursive: true });
-    const draft = `${manifestPath}.${process.pid}.tmp`;
-    try {
-      await writeFile(draft, JSON.stringify(manifest, null, 2) + '\n');
-      await rename(draft, manifestPath);
-    } finally {
-      await rm(draft, { force: true });
-    }
-    return manifest;
-  } finally {
-    await rm(broadcast, { recursive: true, force: true });
-  }
+  });
 }
 
 if (import.meta.main) {

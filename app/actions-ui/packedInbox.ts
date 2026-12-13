@@ -19,7 +19,7 @@ export function packBallots(votes: readonly Pick<SignedBallot, 'choice' | 'signa
   return concatHex(votes.flatMap(vote => [toHex(vote.choice, { size: 1 }), vote.signature]));
 }
 
-type LocatedBatch = { batch: bigint; records: Hex; record: number };
+type LocatedBatch = { batch: bigint; records: Hex; record: number; blockNumber: bigint };
 const incomplete = 'The RPC returned incomplete or inconsistent inbox history. Retry with an RPC that serves this track’s logs.';
 
 async function searchInbox(client: PublicClient, proposal: Address, position?: bigint, needle?: string) {
@@ -69,7 +69,12 @@ async function searchInbox(client: PublicClient, proposal: Address, position?: b
       }
       if (record >= 0 || position !== undefined) {
         if ((indexed ?? await readHash(batch)) !== bodyHash) throw Error(incomplete);
-        return finish(record < 0 ? undefined : { batch, records, record });
+        if (record < 0) return finish();
+        // The same batch can be republished at a different height after a reorganization.
+        const blockNumber = log.blockNumber;
+        const inclusion = blockNumber === anchor.number ? anchor : await client.getBlock({ blockNumber });
+        if (inclusion.hash !== log.blockHash) throw Error(incomplete);
+        return finish({ batch, records, record, blockNumber });
       }
     }
     fromBlock = toBlock + 1n;

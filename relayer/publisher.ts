@@ -1,7 +1,8 @@
 import {
-  BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, TransactionNotFoundError,
+  BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, EstimateGasExecutionError,
+  InsufficientFundsError, IntrinsicGasTooHighError, IntrinsicGasTooLowError, RpcRequestError, TransactionNotFoundError,
   TransactionReceiptNotFoundError, createPublicClient, decodeFunctionData, encodeFunctionData, getAddress, http,
-  isAddressEqual, sha256, zeroAddress, zeroHash, keccak256, parseAbi, parseEventLogs, parseTransaction, size,
+  isAddressEqual, isHex, keccak256, parseAbi, parseEventLogs, parseTransaction, sha256, size, toHex, zeroAddress, zeroHash,
 } from 'viem';
 import type { Address, Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -31,6 +32,18 @@ export class RelayTrackError extends Error {
 
 const formatAbi = parseAbi(['function RECORD_SIZE() view returns (uint256)']);
 
+function canSplitEstimate(error: unknown) {
+  if (!(error instanceof EstimateGasExecutionError)) return false;
+  const rpc = error.walk(cause => cause instanceof RpcRequestError);
+  if (!(rpc instanceof RpcRequestError) || rpc.status) return false;
+  if (error.cause instanceof InsufficientFundsError || error.cause instanceof IntrinsicGasTooHighError ||
+      error.cause instanceof IntrinsicGasTooLowError) return true;
+  // Anvil can return a bare revert when the sender's balance limits the gas search.
+  // Preserve explicit contract errors and never split on a transport failure.
+  return (!rpc.data || rpc.data === '0x') &&
+    /^(execution reverted|gas required exceeds allowance\b.*|out of gas\b.*)$/i.test(rpc.details);
+}
+
 export async function createPublisher(settings: PublisherSettings, store: RelayStore) {
   const { chainId, maxGas, maxFeePerGas, batchSize, confirmations } = settings;
   if (maxGas <= 0n || maxFeePerGas <= 0n || !Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > batchLimit ||
@@ -50,10 +63,41 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
   store.bind(chainId, account.address);
   store.failQueuedOutside(chainId, tracks);
 
+  type Head = { number: bigint; hash: Hex };
+  async function trackState(track: Address, block: Head): Promise<'present' | 'uncertain' | 'absent'> {
+    // A lagging replica can return several valid blocks from before the track existed.
+    const seen = store.trackHeight(chainId, track);
+    if (seen !== undefined && block.number < seen) return 'uncertain';
+    const missing = store.missingTrack(chainId, track);
+    if (missing?.hash === block.hash) return 'uncertain';
+    // viem's getCode maps an empty result to undefined. Only an explicit 0x proves absence.
+    const code = await client.request({ method: 'eth_getCode', params: [track, toHex(block.number)] });
+    if (!isHex(code)) throw Error('RPC returned invalid track code.');
+    if (code !== '0x') {
+      // A legacy queue may first see the contract at the closing block. That
+      // block cannot be an admission height if a reorg reopens the last vote.
+      if (seen === undefined || missing) {
+        const end = await client.readContract({ address: track, abi: packedAbi, functionName: 'voteBlockEnd', blockNumber: block.number });
+        if (block.number < end) store.noteTrackHeight(chainId, track, block.number);
+      }
+      if (missing) store.clearMissingTrack(chainId, track);
+      return 'present';
+    }
+    // Never release a ballot on a single empty response. Observe absence at two
+    // distinct heights in the same chain, at least the configured depth apart.
+    const continued = missing && (seen === undefined || missing.number >= seen) && block.number > missing.number &&
+      (await client.getBlock({ blockNumber: missing.number })).hash === missing.hash;
+    if ((await client.getBlock({ blockNumber: block.number })).hash !== block.hash) return 'uncertain';
+    if (!continued) {
+      store.noteMissingTrack(chainId, track, block);
+    } else if (block.number >= missing.number + finality && store.failMissingTrack(chainId, track, missing.hash)) {
+      return 'absent';
+    }
+    return 'uncertain';
+  }
+
   async function checkWindow(track: Address, head: bigint, encrypted = false) {
     const query = { address: track, abi: packedAbi, blockNumber: head };
-    const code = await client.getCode({ address: track, blockNumber: head });
-    if (!code || code === '0x') throw new RelayTrackError('not_packed', 'Track has no deployed code.');
     let start, end, format;
     try {
       [start, end, format] = await Promise.all([
@@ -76,7 +120,10 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
   async function checkTrack(track: Address, privateBallot?: { envelope: Hex; seal: Hex } | { envelopes: Hex[]; seal: Hex }) {
     if (!tracks.includes(getAddress(track))) throw new RelayTrackError('not_allowed', 'Track is not sponsored by this relayer.');
     await checkChain();
-    await checkWindow(track, await client.getBlockNumber(), !!privateBallot);
+    const head = await client.getBlockNumber();
+    const code = await client.getCode({ address: track, blockNumber: head });
+    if (!code || code === '0x') throw new RelayTrackError('not_packed', 'Track has no deployed code.');
+    await checkWindow(track, head, !!privateBallot);
     if (privateBallot) {
       try {
         const query = { address: track, abi: privateInboxAbi, account: account.address, blockTag: 'pending' } as const;
@@ -92,6 +139,7 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
         throw e;
       }
     }
+    store.noteTrackHeight(chainId, track, head);
   }
 
   async function broadcast(raw: Hex) {
@@ -151,7 +199,8 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
       value: 0n, gas: 21_000n, maxFeePerGas: fee, maxPriorityFeePerGas: tip });
     if (store.reserveNonceRepair(hash, replacement)) await broadcast(replacement);
   }
-  async function reconcile(pending: Pending, head: bigint) {
+  async function reconcile(pending: Pending, observed: Head) {
+    const head = observed.number;
     const { hash, track, raw } = pending;
     const receipt = await receiptFor(hash);
     if (receipt) {
@@ -211,23 +260,23 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
 
     // A transport failure (including a lost send response) never authorizes signing another transaction.
     if (pending.repair) { await retire(pending, head, 'Orphaned publication retired to unblock the next sponsor nonce.'); return; }
-    const known = await transactionFor(hash);
-    if (known?.blockNumber != null) return; // The node has the mined transaction but its receipt is still unavailable.
-    if (!known && !tracks.includes(getAddress(track))) {
+    // A pending or mined transaction without its receipt still owns the nonce.
+    if (await transactionFor(hash)) return;
+    if (!tracks.includes(getAddress(track))) {
       await retire(pending, head, 'Track sponsorship was withdrawn before the RPC observed the transaction.');
       return;
     }
-    if (!known && !await client.getCode({ address: track, blockNumber: head })) {
-      await retire(pending, head, 'The sponsored track is absent from the canonical chain.');
+    const state = await trackState(track, observed);
+    if (state !== 'present') {
+      if (state === 'absent') await retire(pending, head, 'The sponsored track is absent from the canonical chain.');
       return;
     }
     const end = await client.readContract({ address: track, abi: packedAbi, functionName: 'voteBlockEnd', blockNumber: head });
     if (head >= end) {
       // Keep the signed nonce reserved while the transaction can still be mined.
-      if (!known && head >= end + finality) await retire(pending, head, 'Ballots did not reach the inbox before voting closed.');
+      if (head >= end + finality) await retire(pending, head, 'Ballots did not reach the inbox before voting closed.');
       return;
     }
-    if (known) return;
     const minedNonce = await client.getTransactionCount({ address: account.address, blockNumber: head > finality ? head - finality : 0n });
     if (minedNonce > parseTransaction(raw).nonce!) {
       // Recheck the receipt because it may have arrived concurrently with the first lookup.
@@ -254,7 +303,7 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
         const anchors = store.anchors(chainId, extendsChecked ? checked!.revision : 0);
         for (const anchor of anchors) {
           const canonical = anchor.number <= block.number && (await client.getBlock({ blockNumber: anchor.number })).hash === anchor.hash;
-          if (!canonical) store.reopenAnchor(chainId, anchor.hash);
+          if (!canonical) store.reopenAnchor(chainId, anchor.hash, tracks);
         }
         const finalized = await client.getBlock({ blockTag: 'finalized' }).catch(() => undefined);
         // The reads above must describe the same canonical head before its prefix can be trusted.
@@ -269,15 +318,16 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
     const revision = store.revision(chainId);
     const pending = store.pending(chainId);
     if (pending) {
-      try { await reconcile(pending, block.number); }
+      try { await reconcile(pending, block); }
       finally {
-        // A stalled nonce must not consume admission capacity for ballots that already missed their window.
+        // Release expired or orphaned queued ballots even while a sponsor nonce is stalled.
         if (store.pending(chainId)) {
           for (const track of tracks) {
             if (!store.next(chainId, track, 1).length && !store.nextEncrypted(chainId, track, 1).length) continue;
+            if (await trackState(track, block).catch(() => 'uncertain') !== 'present') continue;
             const end = await client.readContract({ address: track, abi: packedAbi, functionName: 'voteBlockEnd',
               blockNumber: block.number }).catch(() => undefined);
-            if (end !== undefined && block.number >= end + finality) store.expire(chainId, track);
+            if (end !== undefined && block.number >= end + finality) store.expire(chainId, track, block);
           }
         }
       }
@@ -302,12 +352,16 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
         continue;
       }
       try {
+        if (await trackState(track, block) !== 'present') continue;
         await checkWindow(track, block.number, queue.length > 0);
         const base = block.baseFeePerGas;
         if (base == null) throw Error('The sponsor requires an EIP-1559 chain.');
         if (base > maxFeePerGas) continue;
         const tip = await client.estimateMaxPriorityFeePerGas();
         const maxPriorityFeePerGas = tip < maxFeePerGas - base ? tip : maxFeePerGas - base;
+        // The safety margin must fit the sponsor's remaining balance as well as its configured limit.
+        const affordable = await client.getBalance({ address: account.address, blockTag: 'pending' }) / maxFeePerGas;
+        const limit = affordable < maxGas ? affordable : maxGas;
         for (;;) {
           let data: Hex;
           if (group) {
@@ -324,8 +378,9 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
           try {
             estimate = await client.estimateGas({ account: account.address, to: track, data, blockTag: 'pending', maxFeePerGas, maxPriorityFeePerGas });
           } catch (error) {
-            if (!queue.length) throw error;
+            if (!queue.length && !canSplitEstimate(error)) throw error;
             if (count > 1) { count = Math.ceil(count / 2); continue; }
+            if (!queue.length) throw error;
             // A reorg can replace a track's pinned key after HTTP admission. Release only a
             // definitively rejected record and retry transient RPC and fee errors normally.
             try { await checkTrack(track, group ?? encrypted[0]); }
@@ -338,20 +393,20 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
             }
             throw error;
           }
-          if (estimate <= maxGas) {
+          if (estimate <= limit) {
             const gas = estimate + (estimate + 4n) / 5n;
             const nonce = await client.getTransactionCount({ address: account.address, blockNumber: block.number });
             // Never queue a publication behind an unmined transaction belonging to the dedicated signer.
             if (await client.getTransactionCount({ address: account.address, blockTag: 'pending' }) !== nonce) return;
             const raw = await account.signTransaction({ chainId, type: 'eip1559', to: track, nonce, data,
-              gas: gas < maxGas ? gas : maxGas, maxFeePerGas, maxPriorityFeePerGas });
+              gas: gas < limit ? gas : limit, maxFeePerGas, maxPriorityFeePerGas });
             store.markSubmitted(chainId, track, ids.slice(0, count), keccak256(raw), raw, revision);
             cursor = (index + 1) % tracks.length;
             await broadcast(raw);
             return;
           }
           if (count === 1) {
-            if (!queue.length) throw Error('A single ballot exceeds the configured transaction gas limit.');
+            if (!queue.length || estimate <= maxGas) throw Error('A single ballot exceeds the sponsor balance or transaction gas limit.');
             store.failQueuedPrivate(ids[0], 'Private publication exceeds the configured transaction gas limit.');
             return;
           }
@@ -362,7 +417,7 @@ export async function createPublisher(settings: PublisherSettings, store: RelayS
         if (store.pending(chainId)) throw error;
         if (error instanceof RelayTrackError && error.code === 'closed') {
           const end = await client.readContract({ address: track, abi: packedAbi, functionName: 'voteBlockEnd', blockNumber: block.number });
-          if (block.number >= end + finality) store.expire(chainId, track);
+          if (block.number >= end + finality) store.expire(chainId, track, block);
         } else if (!(error instanceof RelayTrackError && error.code === 'not_open')) lastError = error;
       }
     }

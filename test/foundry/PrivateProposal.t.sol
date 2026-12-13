@@ -427,7 +427,7 @@ contract PrivateProposalTest is DemocracyFixture {
         vm.expectRevert(PrivateProposal.KeyPairUnavailable.selector);
         vm.prank(voter);
         democracy.newProposal(bytes32(0), address(token), action, request.start + 1);
-        assertEq(token.balanceOf(address(democracy)), 0);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), 0);
         (bytes32 readyApproval, bytes32 readyVeto) = registry.provisionedKeyPairs(scope);
         assertEq(readyApproval, KEY);
         assertEq(readyVeto, keccak256("veto key"));
@@ -442,7 +442,7 @@ contract PrivateProposalTest is DemocracyFixture {
         vm.expectRevert(PrivateProposal.KeyPairUnavailable.selector);
         vm.prank(voter);
         democracy.newProposal(bytes32(0), address(token), action, request.start);
-        assertEq(token.balanceOf(address(democracy)), STAKE);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), STAKE);
     }
 
     function testKeyPairCannotMoveBetweenProposersOrSelectedImplementations() public {
@@ -464,7 +464,7 @@ contract PrivateProposalTest is DemocracyFixture {
         democracy.newProposal(bytes32(0), address(token), action, request.start);
         (bytes32 reserved,) = registry.provisionedKeyPairs(original);
         assertEq(reserved, KEY);
-        assertEq(token.balanceOf(address(democracy)), 0);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), 0);
     }
 
     function testPrivateCreationGuardsReviewedKeysAndRejectsPublicRotation() public {
@@ -484,7 +484,7 @@ contract PrivateProposalTest is DemocracyFixture {
         vm.expectRevert(DemocracyCore.PrivateKeysChanged.selector);
         vm.prank(voter);
         democracy.newPrivateProposalWithBond(bytes32(0), address(token), action, request.start, manifestHash, bond, expected);
-        assertEq(token.balanceOf(address(democracy)), 0);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), 0);
         (bytes32 reserved,) = registry.provisionedKeyPairs(scope);
         assertEq(reserved, KEY);
 
@@ -493,7 +493,7 @@ contract PrivateProposalTest is DemocracyFixture {
         democracy.newPrivateProposalWithBond(bytes32(0), address(token), action, request.start, manifestHash, bond, expected);
         (reserved,) = registry.provisionedKeyPairs(scope);
         assertEq(reserved, bytes32(0));
-        assertEq(token.balanceOf(address(democracy)), STAKE);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), STAKE);
     }
 
     function testLostVetoKeyAllowsCancellationAndRefundOnlyAfterPairRecovery() public {
@@ -501,7 +501,7 @@ contract PrivateProposalTest is DemocracyFixture {
         _close(a);
         _prove(a, [uint256(100), 0, 0, 0, 100]);
         _finalize(a);
-        assertEq(token.balanceOf(address(democracy)), STAKE);
+        assertEq(token.balanceOf(address(democracy.stakeEscrow())), STAKE);
         uint256 recovery = democracy.unfinishedCancellationBlock(a);
         assertEq(recovery, v.tabulationBlockEnd() + 7201);
         vm.roll(recovery - 1);
