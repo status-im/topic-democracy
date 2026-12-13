@@ -2,11 +2,40 @@
 pragma solidity 0.9.0;
 
 import {Test} from "forge-std/Test.sol";
-import {IDelegation} from "../../contracts/democracy/delegation/IDelegation.sol";
+import {IDelegation, IDefaultChain, IDelegationLevels} from "../../contracts/democracy/delegation/IDelegation.sol";
 import {Delegation} from "../../contracts/democracy/delegation/Delegation.sol";
 import {DelegationFactory} from "../../contracts/democracy/delegation/DelegationFactory.sol";
 import {GovernanceProxy} from "../../contracts/deploy/GovernanceInstance.sol";
+import {ERC1167} from "../../contracts/deploy/ERC1167.sol";
 import {GovernanceInstanceFactory} from "../../contracts/deploy/GovernanceInstanceFactory.sol";
+
+contract ExpensiveLegacyTopic {
+    IDelegation private immutable parent;
+
+    constructor(IDelegation ancestor) {
+        parent = ancestor;
+    }
+
+    function _spendProbeBudget() private view {
+        uint256 start = gasleft();
+        while (start - gasleft() < 31_000) {}
+    }
+
+    function parentDelegation() external view returns (IDelegation) {
+        _spendProbeBudget();
+        return parent;
+    }
+
+    function delegations(address, uint256 index) external view returns (uint96, address) {
+        if (index == 0) return (1, address(0));
+        _spendProbeBudget();
+        revert();
+    }
+
+    function delegatedToAt(address who, uint256 atBlock) external view returns (address) {
+        return parent.delegatedToAt(who, atBlock);
+    }
+}
 
 contract DelegationTest is Test {
     Delegation private implementation;
@@ -75,9 +104,109 @@ contract DelegationTest is Test {
     function testDefaultDelegateCanAlsoDelegate() public {
         Delegation child = childOf(root, alice);
         Delegation grandchild = childOf(child, bob);
-        setAndCheckDelegate(grandchild, alice, bob);
+        setAndCheckDelegate(child, alice, carol);
         assertEq(child.delegatedTo(address(0)), alice);
-        assertEq(grandchild.delegatedTo(address(0)), bob);
+        assertEq(grandchild.delegatedTo(address(0)), alice);
+        assertEq(grandchild.delegatedTo(alice), carol);
+        setAndCheckDelegate(grandchild, alice, alice);
+        assertEq(grandchild.delegatedToAfterReset(alice), carol);
+        vm.prank(alice);
+        child.delegate(address(0));
+        assertEq(grandchild.delegatedToAfterReset(alice), bob);
+        vm.prank(alice);
+        grandchild.delegate(address(0));
+        assertEq(grandchild.delegatedTo(alice), bob);
+    }
+
+    function testEmptyAndRepeatedDefaultsDoNotHideLaterDelegates() public {
+        Delegation first = childOf(root, alice);
+        Delegation second = childOf(childOf(first, address(0)), bob);
+        Delegation leaf = childOf(childOf(childOf(second, bob), alice), carol);
+        assertEq(leaf.delegatedTo(dana), address(0));
+        assertEq(leaf.delegatedTo(address(0)), alice);
+        assertEq(leaf.delegatedTo(alice), bob);
+        assertEq(leaf.delegatedTo(bob), carol);
+        assertEq(leaf.delegatedTo(carol), address(0));
+        assertEq(second.delegatedTo(bob), address(0));
+        assertEq(first.delegatedTo(alice), address(0));
+    }
+
+    function testDefaultTailSurvivesHashCollisionsAcrossSlotZero() public {
+        // Two native topics give nine usable slots. All three names hash to the last one.
+        address first = address(1011);
+        address second = address(1015);
+        address outsider = address(1030);
+        Delegation child = childOf(childOf(IDelegation(address(0)), first), second);
+        assertEq(child.defaultTailAt(first, 100), second);
+        assertEq(child.defaultTailAt(outsider, 100), outsider);
+    }
+
+    function testExpensiveParentProbeStopsDiscoveryButPreservesForwardedReads() public {
+        Delegation parent = childOf(childOf(root, alice), bob);
+        ExpensiveLegacyTopic legacy = new ExpensiveLegacyTopic(parent);
+        assertEq(address(legacy.parentDelegation()), address(parent));
+        (bool ok,) = address(legacy).staticcall{gas: 30_000}(abi.encodeCall(legacy.parentDelegation, ()));
+        assertFalse(ok);
+
+        Delegation child = childOf(IDelegation(address(legacy)), carol);
+        assertEq(child.parentLevels(), 0);
+        // The second checkpoint probe also runs out of gas. Treating it as the end
+        // of the array would use the local zero and skip the forwarded default.
+        assertEq(child.delegatedTo(address(0)), alice);
+        assertEq(child.delegatedTo(alice), bob);
+        assertFalse(child.isDefaultAt(bob, 100));
+    }
+
+    function testParentWithOnlyIDelegationExposesOneDefault() public {
+        Delegation parent = childOf(root, alice);
+        setAndCheckDelegate(parent, carol, dana);
+        vm.mockCallRevert(address(parent), abi.encodeWithSelector(Delegation.supportsInterface.selector), "");
+        vm.mockCallRevert(address(parent), abi.encodeWithSelector(IDefaultChain.delegationStepAt.selector), "");
+        vm.mockCallRevert(address(parent), abi.encodeWithSelector(IDefaultChain.isDefaultAt.selector), "");
+        Delegation child = childOf(parent, bob);
+        assertEq(child.delegatedTo(carol), dana);
+        assertEq(child.delegatedTo(dana), address(0));
+        assertEq(child.delegatedTo(address(0)), alice);
+        assertEq(child.delegatedTo(alice), bob);
+        assertEq(child.delegatedTo(bob), address(0));
+    }
+
+    function testPermissiveFallbackCannotAdvertiseChainSupport() public {
+        Delegation parent = childOf(IDelegation(address(0)), alice);
+        vm.mockCall(address(parent), abi.encodeWithSelector(Delegation.supportsInterface.selector), abi.encode(true));
+        // Returning the same word for every selector must not invent a parent at address(1).
+        vm.mockCall(address(parent), abi.encodeWithSignature("parentDelegation()"), abi.encode(true));
+        vm.mockCall(address(parent), abi.encodeWithSelector(0xffffffff), abi.encode(true));
+        vm.mockCallRevert(address(parent), abi.encodeWithSelector(IDefaultChain.delegationStepAt.selector), "");
+        vm.mockCallRevert(address(parent), abi.encodeWithSelector(IDelegationLevels.localChoicesAt.selector), "");
+        Delegation child = childOf(parent, bob);
+        assertEq(child.parentLevels(), 0);
+        assertEq(child.delegatedTo(address(0)), alice);
+        assertEq(child.delegatedTo(alice), bob);
+    }
+
+    function testResetPreviewForZeroMatchesClearingTheLocalDefault() public {
+        Delegation first = childOf(IDelegation(address(0)), alice);
+        Delegation second = childOf(first, bob);
+        assertTrue(first.supportsInterface(Delegation.delegatedToAfterReset.selector));
+        address preview = second.delegatedToAfterReset(address(0));
+        second.setDefaultDelegate(address(0));
+        assertEq(preview, second.delegatedTo(address(0)));
+        assertEq(preview, alice);
+        preview = first.delegatedToAfterReset(address(0));
+        first.setDefaultDelegate(address(0));
+        assertEq(preview, first.delegatedTo(address(0)));
+        assertEq(preview, address(0));
+    }
+
+    function testHistoricalReadFailureCannotSilentlyDropAncestorDefaults() public {
+        Delegation parent = childOf(root, alice);
+        Delegation child = childOf(parent, bob);
+        vm.mockCallRevert(
+            address(parent), abi.encodeCall(IDelegationLevels.localChoicesAt, (alice, 100)), "unavailable"
+        );
+        vm.expectRevert(bytes("unavailable"));
+        child.delegatedToAt(alice, 100);
     }
 
     function testSnapshotsUseParentOrZeroBeforeFirstLocalCheckpoint() public {
@@ -124,6 +253,18 @@ contract DelegationTest is Test {
         vm.expectRevert("Checkpoint block overflow");
         root.delegate(bob);
         assertEq(root.delegatedTo(alice), address(0));
+    }
+
+    function testChildCannotPinCapabilitiesBeforeDeterministicParentDeployment() public {
+        Delegation first = childOf(root, alice);
+        bytes memory init = abi.encodeCall(Delegation.initialize, (first, payable(address(this)), bob));
+        address predicted = factory.predictInstanceAddress(implementation, init, 42);
+        vm.expectRevert(abi.encodeWithSelector(ERC1167.MissingCode.selector, predicted));
+        childOf(IDelegation(predicted), carol);
+        assertEq(factory.newInstance(implementation, init, 42), predicted);
+        Delegation leaf = childOf(IDelegation(predicted), carol);
+        assertEq(leaf.delegatedTo(alice), bob);
+        assertEq(leaf.delegatedTo(bob), carol);
     }
 
     function testDeterministicProxyUsesCurrentCreationCodeAndForwardsCalls() public {

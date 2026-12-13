@@ -257,7 +257,9 @@ contract ProposalBallotsTest is GovernanceFixture {
         _tabulation(p);
         parent.setDefaultDelegate(delegate);
 
-        assertEq(delegation.delegatedToAt(address(0), end - 1), delegate);
+        assertEq(delegation.delegatedToAt(address(0), end - 1), defaultVoter);
+        assertEq(delegation.delegatedToAt(defaultVoter, end - 1), delegate);
+        assertEq(delegation.delegatedToAt(defaultVoter, end), address(0));
         assertEq(delegation.delegatedToAt(address(0), end), defaultVoter);
         assertEq(delegation.delegatedTo(address(0)), delegate);
         p.precomputeDelegation(voter, true);
@@ -267,6 +269,25 @@ contract ProposalBallotsTest is GovernanceFixture {
         assertEq(p.tabulated(holder), chosen);
         assertEq(p.results(uint8(YES)), 5);
         assertEq(p.results(uint8(NO)), 2);
+    }
+
+    function testRevealedParentVoteReclaimsCachedChildWeight() public {
+        address signer = vm.addr(1);
+        Delegation(address(delegation)).setDefaultDelegate(signer);
+        delegation = delegationFactory.createDelegation(delegation, address(this), delegate);
+        _mint(voter, 100);
+        Proposal p = _openProposal();
+        _vote(p, delegate, NO);
+        bytes memory sig = _commit(p, 1, YES);
+        _tabulation(p);
+        p.precomputeDelegation(voter, true);
+        p.tabulateDelegated(voter, true);
+        assertEq(p.results(uint8(NO)), 100);
+        _reveal(p, YES, 0, sig);
+        assertEq(p.cachedDelegateOf(voter), signer);
+        p.tabulateDelegated(voter, true);
+        assertEq(p.results(uint8(NO)), 0);
+        assertEq(p.results(uint8(YES)), 100);
     }
 
     function testDelegatedBalancesCanBeCorrectedAfterTheLastSignedReveal() public {

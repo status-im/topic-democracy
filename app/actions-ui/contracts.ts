@@ -45,13 +45,14 @@ export const tokenAbi = parseAbi([
 
 export const track = parseAbi([
   'function voteDirect(uint8)', 'function voteSigned(bytes32)',
-  'function tabulateDirect(address)', 'function tabulateDelegated(address,bool)',
+  'function tabulateDirect(address)', 'function tabulateDelegated(address,bool)', 'function precomputeDelegation(address,bool)',
   'function tabulateSigned(uint8,uint256,bytes32[],bytes)',
   'function signatures(uint256) view returns (bytes32)', 'function finalize()',
   'function blockStart() view returns (uint256)', 'function voteBlockEnd() view returns (uint256)',
   'function signedRevealBlockEnd() view returns (uint256)',
   'function tabulationBlockEnd() view returns (uint256)', 'function result() view returns (uint8)',
-  'function delegateOf(address) view returns (address)', 'function voteMap(address) view returns (uint8)',
+  'function voteMap(address) view returns (uint8)', 'function cachedDelegateOf(address) view returns (address)',
+  'function delegateOf(address) view returns (address)',
   'function token() view returns (address)', 'function delegation() view returns (address)',
   'function quorum() view returns (uint8)', 'function results(uint8) view returns (uint256)',
   'event VoteSignatures(uint256 position,bytes32 merkleTree)'

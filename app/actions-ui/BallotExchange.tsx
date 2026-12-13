@@ -7,7 +7,7 @@ import { track } from './contracts.ts';
 import { uint, useAction } from './common.tsx';
 import { leafFor, makeFile, mergeBallots, readBallotFile, treeFor } from './ballotFiles.ts';
 import type { SignedBallot } from './ballotFiles.ts';
-import { findBallotReceipt, packedAbi, packBallots } from './packedInbox.ts';
+import { findBallotReceipt, packedAbi, packBallots, type PackedRules } from './packedInbox.ts';
 import { PackedTally } from './PackedTally.tsx';
 import { readRelayStatus, submitToRelay } from './ballotRelay.ts';
 
@@ -27,7 +27,7 @@ function RelayStatus({ url, proposal, id }: { url: string; proposal: Address; id
 
 export function BallotExchange({ proposal, voting, tabulating, verified, mode, canCount }: {
   proposal: Address; voting: boolean; tabulating: boolean; verified: boolean;
-  mode?: { enrollmentRequired: boolean; proofEnabled: boolean }; canCount: boolean
+  mode?: PackedRules; canCount: boolean
 }) {
   const { account, chainId, client, sign, transact, relayerUrl } = useGovernance();
   const [votes, setVotes] = useState<SignedBallot[]>([]);
@@ -128,7 +128,6 @@ export function BallotExchange({ proposal, voting, tabulating, verified, mode, c
         <button type="button" disabled={locked || !tabulating || position === ''} onClick={() => void task.run(reveal)}>Reveal selected ballot</button>}
     </fieldset>}
     {task.notice}
-    {mode && <PackedTally proposal={proposal} voting={voting} verified={verified} canCount={canCount}
-      enrollment={mode.enrollmentRequired} proofEnabled={mode.proofEnabled} />}
+    {mode && <PackedTally {...mode} proposal={proposal} voting={voting} verified={verified} canCount={canCount} />}
   </details>;
 }

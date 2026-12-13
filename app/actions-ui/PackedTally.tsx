@@ -3,20 +3,24 @@ import { isHex, sha256, size, zeroHash } from 'viem';
 import type { Address } from 'viem';
 import { useGovernance } from '../governance.tsx';
 import { address, uint, useAction } from './common.tsx';
-import { packedAbi, publishedBatch } from './packedInbox.ts';
+import { packedAbi, publishedBatch, type PackedRules } from './packedInbox.ts';
 
-export function PackedTally({ proposal, voting, verified, enrollment, proofEnabled, canCount }: {
-  proposal: Address; voting: boolean; verified: boolean; enrollment: boolean; proofEnabled: boolean; canCount: boolean
+export function PackedTally({ proposal, voting, verified, enrollment, proofEnabled, canCount, stepsPerHolder }: PackedRules & {
+  proposal: Address; voting: boolean; verified: boolean; canCount: boolean
 }) {
   const { account, client, currentBlock, transact } = useGovernance();
   const [holder, setHolder] = useState('');
+  const [steps, setSteps] = useState('');
+  const smallerSteps = [8n, 1n].filter(n => n < (stepsPerHolder ?? 0n));
+  const limit = smallerSteps.find(n => String(n) === steps);
   const [batch, setBatch] = useState('0');
   const task = useAction();
   const contract = { address: proposal, abi: packedAbi };
   const source = () => address(holder.trim() || account || '', 'holder', true);
   async function counted() {
     const who = source();
-    await transact({ ...contract, functionName: 'countHolders', args: [[who]] });
+    if (limit === undefined) await transact({ ...contract, functionName: 'countHolders', args: [[who]] });
+    else await transact({ ...contract, functionName: 'countHoldersWithLimit', args: [[who], limit] });
     const done = await client.readContract({ ...contract, functionName: 'counted', args: [who] });
     return done ? 'Closing weight counted.' : 'Delegation progress saved. Continue counting this holder.';
   }
@@ -59,6 +63,10 @@ export function PackedTally({ proposal, voting, verified, enrollment, proofEnabl
     {enrollment && <button type="button" disabled={!voting} onClick={() => void task.run(async () => {
       await transact({ ...contract, functionName: 'enroll', args: [[source()]], blockTag: 'pending' }); return 'Holder enrolled for this track.';
     })}>Enroll holder</button>}
+    {canCount && smallerSteps.length > 0 && <label>Delegation steps per transaction<select value={String(limit ?? stepsPerHolder)} onChange={e => setSteps(e.target.value)}>
+      <option value={String(stepsPerHolder)}>{String(stepsPerHolder)} (default)</option>
+      {smallerSteps.map(n => <option key={n} value={String(n)}>{String(n)}</option>)}
+    </select></label>}
     <button type="button" disabled={!canCount} onClick={() => void task.run(() => afterClose(counted))}>Count closing weight</button>
     <label>Batch to process<input inputMode="numeric" value={batch} onChange={e => setBatch(e.target.value)} /></label>
     <button type="button" disabled={!canCount} onClick={() => void task.run(() => afterClose(process))}>Process next 64 records</button>

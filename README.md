@@ -62,7 +62,7 @@ A default delegate address is defined, but anyone can change their delegate at a
 Default delegate can be defined as a kickstart curator, for taking actions to unclog approval of needed proposals.
 Once most users are engaged with governance, the default delegate would become irrelevant for approval.
 Once proven that Default Delegate is unnecessary, a removal can be proposed, or the change of it can be requested.
-A sub-democracy can set its own default delegate. A nonzero local default takes priority over the parent default. Clearing the local default restores the parent default. An individual voter’s explicit delegation still applies before the default is consulted.
+A sub-democracy can add a default after the defaults it inherits. For example, if Alice has no personal choice, the voting order is **Alice → CEO → Swarm → Curator**. The first account that votes represents Alice. Clearing the local Curator leaves CEO and Swarm in place. [Default priority and personal choices](doc/eip-2502.md#default-delegate)
 
 #### Veto safety
 Each action has an approval proposal and a veto proposal. Both must be finalized before the action can execute.
@@ -104,10 +104,11 @@ Without a signed root, counting ends after the first period. In both cases, `tab
 
 #### Delegations
 
-Every address have a delegate, which by default is address `0x0000000000000000000000000000000000000000` (default delegate). Circular delegations are possible.
-A root with no parent starts with the zero address as its default delegate. An approved root proposal can change the default for approval votes or veto votes. A child delegation can set its own default or inherit its parent's default.
-When an address defines the delegate to itself, it means an delegation endpoint (equivalent to "not having a delegate"), but in practice is a ciruclar delegation to itself.
+Your nearest personal choice takes precedence, including a choice inherited from a parent. Set your delegate to yourself to end the chain, or to zero to clear your choice on the selected contract. Every topic that reuses that contract shares the change. Address zero starts the default chain, which visits distinct defaults from the root down to the selected topic. Each default delegate can also make a personal choice. Approval and veto have separate delegation networks.
+
 At tabulation, cached and uncached lookups use the delegation as of the final voting block. They select the first delegate with a recorded vote. If a chain repeats without reaching one, the lookup reverts with `No delegate voted` and the balance stays uncounted.
+
+If a single claim exceeds the gas limit, open **Precompute a long delegation chain** during tabulation. For a chain `holder → A → B → C` where only C voted, precompute B, then A, then select **Tabulate delegated weight** for the holder. Each `precomputeDelegation(start, false)` can reuse a later segment. The dashboard calls `tabulateDelegated(holder, true)` to use valid segments. The first signed reveal for each new voter invalidates all segments on that track, so precompute after reveals close when possible.
 
 ### Proposal Types
 

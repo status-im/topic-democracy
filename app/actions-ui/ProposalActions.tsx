@@ -4,6 +4,7 @@ import { useGovernance } from '../governance.tsx';
 import type { DemocracyItem, ProposalItem } from '../model.ts';
 import { address, useAction, WalletPrompt } from './common.tsx';
 import { governance, track, unsupportedRead } from './contracts.ts';
+import { readEffectiveVoter } from './effectiveVoter.ts';
 import { BallotExchange } from './BallotExchange.tsx';
 import { acceptsVoteAt, canFinalizeAt, completeRecount, needsSupply, TrackSummary, useTrackState } from './TrackSummary.tsx';
 import type { TrackState } from './TrackSummary.tsx';
@@ -83,7 +84,10 @@ function UnfinishedRecovery({ democracy, proposal, verified }: ActionProps) {
 function TrackActions({ democracy, proposal, verified, selected, window, otherResult }: ActionProps & { selected: Address; window?: TrackState; otherResult?: number }) {
   const { account, addresses, client, currentBlock, transact } = useGovernance();
   const [holder, setHolder] = useState('');
-  const packed = window?.enrollment === undefined ? undefined : { enrollmentRequired: window.enrollment, proofEnabled: !!window.proofEnabled };
+  const [segmentStart, setSegmentStart] = useState('');
+  const packed = window?.enrollment === undefined ? undefined : {
+    enrollment: window.enrollment, proofEnabled: !!window.proofEnabled, stepsPerHolder: window.stepsPerHolder
+  };
   const task = useAction();
   const nextBlock = currentBlock + 1n;
   const voting = !!window && acceptsVoteAt(window, nextBlock);
@@ -98,13 +102,20 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
     return message;
   }
   const source = () => address(holder.trim() || account || '', 'token holder', true);
+  function precompute() {
+    const start = address(segmentStart.trim(), 'starting', true);
+    return send('precomputeDelegation', [start, false], `Delegation precomputed for ${start}.`);
+  }
   const nativeETH = !!window && window.token.toLowerCase() === addresses.NativeETHWeight?.toLowerCase();
   async function resolve() {
     const who = source();
-    const voted = await client.readContract({ address: selected, abi: track, functionName: 'voteMap', args: [who] });
-    if (voted !== 0) return `Voting address ${who} recorded its own ballot.`;
-    const voter = await client.readContract({ address: selected, abi: track, functionName: 'delegateOf', args: [who] });
-    return `Effective voter at snapshot block ${window?.end} is ${voter}.`;
+    const { number: blockNumber, hash } = await client.getBlock({ blockTag: 'latest' });
+    if (!window || blockNumber < window.end) throw Error('Wait until voting closes.');
+    const voter = await readEffectiveVoter(client, selected, who, blockNumber, !!packed);
+    if ((await client.getBlock({ blockNumber })).hash !== hash) throw Error('Chain reorganized during the voter lookup. Try again.');
+    if (!voter) return 'No delegate has voted.';
+    if (voter === who) return `Voting address ${who} recorded its own ballot.`;
+    return `Effective voter at snapshot block ${window.end} is ${voter}.`;
   }
   async function settle() {
     if (!verified || proposal.settled !== undefined) throw Error('Verified pending proposal required.');
@@ -141,10 +152,18 @@ function TrackActions({ democracy, proposal, verified, selected, window, otherRe
         {supplyRequired && <button type="button" disabled={locked || currentBlock <= window.end || window.result !== 0} onClick={() => void task.run(() => proveERC20Weight(client, transact, window.token, window.end))}>Prove ERC-20 supply</button>}
       </>}
       {window && (!window.progress || window.progress.replayed === window.progress.batches) &&
-        <button type="button" disabled={task.busy || currentBlock < window.end} onClick={() => void task.run(resolve)}>Find effective voter</button>}
+        <button type="button" disabled={task.busy || currentBlock < window.end || window.observedAt < window.end} onClick={() => void task.run(resolve)}>Find effective voter</button>}
       {!packed && <>
-      <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDirect', [source()], 'Direct vote tabulated.'))}>Tabulate direct vote</button>
-      <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDelegated', [source(), false], 'Delegated weight tabulated.'))}>Tabulate delegated weight</button></>}
+        <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDirect', [source()], 'Direct vote tabulated.'))}>Tabulate direct vote</button>
+        <button type="button" disabled={locked || !tabulating} onClick={() => void task.run(() => send('tabulateDelegated', [source(), true], 'Delegated weight tabulated.'))}>Tabulate delegated weight</button>
+        {tabulating && <details>
+          <summary>Precompute a long delegation chain</summary>
+          <p>Start a few steps before the delegate who voted. Work back toward the holder one segment at a time, then select “Tabulate delegated weight” above.</p>
+          {revealing && window.last > window.revealEnd && <p>Each new voter revealed on this track clears its cache. To avoid repeating work, wait until block {String(window.revealEnd)} is mined.</p>}
+          <label>Starting address<input value={segmentStart} onChange={e => setSegmentStart(e.target.value)} placeholder="0x…" /></label>
+          <button type="button" disabled={locked} onClick={() => void task.run(precompute)}>Precompute delegation</button>
+        </details>}
+      </>}
     </fieldset>
     <div className="button-row">
       <button type="button" disabled={locked || !window || !canFinalizeAt(window, nextBlock)} onClick={() => void task.run(() => send('finalize', [], 'Track finalized.'))}>Finalize track</button>

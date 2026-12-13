@@ -1,6 +1,10 @@
-import { isAddressEqual, parseEventLogs, zeroAddress } from 'viem'
+import { isAddressEqual, parseEventLogs, toFunctionSelector, zeroAddress } from 'viem'
+import { getBlock } from 'viem/actions'
+import { unsupportedRead } from '../actions-ui/contracts.ts'
 import delegation from '../../out/Delegation.sol/Delegation.json' with { type: 'json' }
 import factory from '../../out/DelegationFactory.sol/DelegationFactory.json' with { type: 'json' }
+
+const resetPreviewId = toFunctionSelector(delegation.abi.find(fn => fn.name === 'delegatedToAfterReset'))
 
 export default class DelegationModel {
   constructor(address, connection) {
@@ -51,47 +55,66 @@ export default class DelegationModel {
     })
   }
 
-  read(functionName, ...args) {
+  read(functionName, args, blockNumber) {
     return this.connection.client.readContract({
       address: this.address,
       abi: delegation.abi,
       functionName,
       args,
+      blockNumber,
     })
   }
 
-  async getParent() {
-    if (this.parent === undefined) {
-      const address = await this.read('parentDelegation')
-      this.parent = address === zeroAddress ? null : new DelegationModel(address, this.connection)
-    }
-    return this.parent
+  async getParent(blockNumber) {
+    const address = await this.read('parentDelegation', [], blockNumber)
+    return address === zeroAddress ? null : new DelegationModel(address, this.connection)
   }
 
-  delegatedTo(who) {
-    return this.read('delegatedTo', who)
+  delegatedTo(who, blockNumber) {
+    return this.read('delegatedTo', [who], blockNumber)
   }
 
   delegatedToAt(who, block) {
-    return this.read('delegatedToAt', who, BigInt(block))
+    return this.read('delegatedToAt', [who, BigInt(block)])
+  }
+
+  async firstHopAfterReset(who, blockNumber) {
+    const supports = id => this.read('supportsInterface', [id], blockNumber)
+    if (await supports('0x01ffc9a7').catch(unsupportedRead)) {
+      // A permissive fallback could also return true as address(1) for any getter.
+      if (await supports('0xffffffff')) return null
+      // Only the explicit preview can account for successors added by the child.
+      if (!await supports(resetPreviewId)) return null
+      return this.read('delegatedToAfterReset', [who], blockNumber)
+    }
+    // Earlier deployments without ERC-165 inherited the parent's link unchanged.
+    const parent = await this.getParent(blockNumber).catch(unsupportedRead)
+    if (parent === undefined) return null
+    return parent ? parent.delegatedTo(who, blockNumber) : zeroAddress
   }
 
   async delegationOf(who, firstHop) {
     const chain = [who]
     const seen = new Set([who.toLowerCase()])
+    if (firstHop !== zeroAddress && seen.has(firstHop?.toLowerCase())) return chain
+    const { client } = this.connection
+    const { number: blockNumber, hash } = await getBlock(client, { blockTag: 'latest' })
+    if (blockNumber === null || !hash) throw new Error('Cannot verify the block for this delegation.')
     let next = firstHop
     if (next === undefined) {
-      next = await this.delegatedTo(who)
+      next = await this.delegatedTo(who, blockNumber)
     } else if (next === zeroAddress) {
-      // A reset inherits this account's choice. Subsequent hops still use the child.
-      const parent = await this.getParent()
-      next = parent ? await parent.delegatedTo(who) : zeroAddress
+      next = await this.firstHopAfterReset(who, blockNumber)
     }
-    while (!seen.has(next.toLowerCase())) {
+    while (next !== null && !seen.has(next.toLowerCase())) {
       seen.add(next.toLowerCase())
       chain.push(next)
-      next = await this.delegatedTo(next)
+      next = await this.delegatedTo(next, blockNumber)
     }
-    return chain
+    // A reorganization can replace the block without changing its height.
+    if ((await getBlock(client, { blockNumber })).hash !== hash) {
+      throw new Error('The chain reorganized while loading delegates. Try again.')
+    }
+    return next === null ? null : chain
   }
 }
