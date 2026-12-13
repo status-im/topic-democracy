@@ -1,0 +1,86 @@
+.delegation-editor {
+  display: grid;
+  gap: 18px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  font-size: .9rem;
+}
+.delegation-editor > button { justify-self: start }
+.delegation-editor .panel { min-width: 0; padding: 20px; margin: 0; background: var(--paper); border: 1px solid var(--line); border-radius: 9px }
+.delegation-editor :is(h2,h3,p) { margin: 0 }
+.delegation-editor h2 { font-size: 1.14rem }
+.delegation-editor h3 { font-size: .93rem }
+.delegation-editor :is(p,small) { color: var(--muted); font-weight: 400 }
+.delegation-editor label { display: grid; gap: 6px; margin: 0; min-width: 0; font-weight: 600 }
+.delegation-editor :is(input:not([type=radio]),select) { display: block; width: 100%; min-width: 0; min-height: 38px; margin: 0; padding: 7px 10px; background: var(--paper); color: var(--ink); border: 1px solid var(--field-border); border-radius: 6px; font-weight: 400 }
+.delegation-columns { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); align-items: start; gap: 18px }
+.delegation-columns > fieldset { display: grid; gap: 12px }
+.delegation-columns > fieldset > small { margin: -7px 0 9px }
+.delegation-scopes { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); padding: 3px; border: 1px solid var(--line); background: var(--bg); border-radius: 7px; margin-bottom: 6px }
+.delegation-scopes button { min-width: 0; min-height: 34px; font-size: .84rem; padding: 5px; font-weight: 500; background: transparent; border: none }
+.delegation-scopes button[aria-pressed=true] { background: var(--blue); color: white }
+.delegation-option { padding: 15px; border: 1px solid var(--line); border-radius: 8px }
+.delegation-option[data-active=true] { border-color: var(--blue); background: var(--blue-bg) }
+.delegation-option > label:first-child { display: flex; align-items: flex-start; gap: 10px; cursor: pointer }
+.delegation-option input[type=radio] { width: 16px; height: 16px; min-height: 0; margin: 3px 0 0; accent-color: var(--blue); flex-shrink: 0 }
+.delegation-option small { display: block; margin-top: 5px; font-size: .83rem }
+.delegation-option label.delegation-address { margin: 14px 0 0 26px; font-size: .84rem }
+.delegation-tools { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap }
+.delegation-tools button { color: var(--blue); border: none; padding-inline: 5px; font-size: .85rem }
+.delegation-review { display: grid; gap: 12px }
+.delegation-review dl { display: grid; gap: 0; margin: 0; grid-template-columns: minmax(0,auto) minmax(0,1fr); align-items: stretch }
+.delegation-review :is(dt,dd) { display: flex; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); min-width: 0; font-size: .84rem }
+.delegation-review dt { padding-right: 14px; color: var(--muted) }
+.delegation-review dt label { font-weight: 400 }
+.delegation-review dd { justify-content: flex-end; text-align: right; font-weight: 600 }
+.delegation-review dd select { width: auto; max-width: 100%; font-size: .83rem }
+.delegation-review dd code { min-width: 0; font-size: .79rem }
+.delegation-review .delegation-hint { display: flex; align-items: center; gap: 9px; padding: 12px; background: var(--blue-bg); color: var(--ink); border-radius: 7px; font-size: .84rem }
+.delegation-hint svg { color: var(--blue); flex-shrink: 0 }
+.delegation-review button { width: 100% }
+.delegation-current { padding-top: 5px }
+.delegation-editor .delegation-confirmed { padding: 14px; border-radius: 7px; background: #dff8ef; color: #066347 }
+.delegation-confirmed strong { display: flex; align-items: center; gap: 9px }
+.delegation-confirmed details { margin: 6px 0 0 27px }
+.delegation-trace > p { margin: 6px 0 16px }
+.delegation-trace fieldset { display: grid; grid-template-columns: 1fr 1.25fr 1fr auto; gap: 14px; align-items: end; min-width: 0; margin: 0; padding: 0; border: none }
+.delegation-trace fieldset input { scroll-margin-block: 90px }
+.delegation-trace button { min-height: 38px }
+.delegation-editor [role=alert] { color: var(--red); margin-top: 8px }
+.delegation-result { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line) }
+.delegation-result ol { display: flex; flex-wrap: wrap; list-style: none; margin: 15px 0; padding: 0; gap: 12px }
+.delegation-result li { display: flex; gap: 12px; align-items: center; min-width: 0 }
+.delegation-result li > div { border: 1px solid var(--line); border-radius: 7px; padding: 12px 16px }
+.delegation-result li small { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; color: inherit }
+.delegation-result li code { color: inherit; font-size: .85rem }
+.delegation-result li > svg { flex-shrink: 0; color: var(--blue) }
+.delegation-result[data-end=self] li:last-child > div { background: #dff8ef; color: #066347 }
+.delegation-result[data-end=cycle] li:last-child > div { background: #fff0f0; color: #a62030 }
+.delegation-result:is([data-end=limit],[data-end=unset]) li:last-child > div { background: #fff6d9; color: #824500 }
+.delegation-result p { background: var(--blue-bg); color: var(--ink); border-radius: 6px; padding: 11px 12px }
+@media(max-width: 960px) {
+  .delegation-trace fieldset { grid-template-columns: repeat(2,minmax(0,1fr)) }
+}
+@media(max-width: 800px) {
+  .delegation-columns { grid-template-columns: minmax(0,1fr) }
+  .delegation-editor .panel { padding: 15px }
+  .delegation-tools button { flex: 1 1 190px; border: 1px solid var(--line) }
+  .delegation-option { padding: 12px }
+  .delegation-option label.delegation-address { margin-left: 0 }
+  .delegation-editor :is(input:not([type=radio]),select,button) { min-height: 44px }
+  .delegation-result ol, .delegation-result li { flex-direction: column }
+  .delegation-result li > div { width: 100% }
+  .delegation-result li > svg { transform: rotate(90deg) }
+}
+@media(max-width: 560px) {
+  .delegation-trace fieldset { grid-template-columns: minmax(0,1fr) }
+  .delegation-scopes button { font-size: .76rem }
+  .delegation-review :is(dt,dd) { font-size: .8rem }
+  .delegation-review dd code { font-size: .74rem }
+  .delegation-review dl { grid-template-columns: 37% minmax(0,1fr) }
+}
+.delegation-option .delegation-valid { color: var(--green) }
+.delegation-editor .delegation-invalid { color: var(--red) }
+@media(min-width: 961px) {
+  .delegation-trace fieldset:has(> label:nth-of-type(4)) { grid-template-columns: 1fr 1.2fr 1.2fr 1fr auto }
+}

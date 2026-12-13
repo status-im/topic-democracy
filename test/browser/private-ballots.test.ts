@@ -97,6 +97,11 @@ test('a private track uses the local voter prover, publishes ciphertext, verifie
   await coordinatorPage.getByLabel('Import public key request').setInputFiles({ name: 'request.json', mimeType: 'application/json', buffer: publicRequest });
   const publicKey = () => toHex(Buffer.from(generateKeyPairSync('x25519').publicKey.export({ format: 'jwk' }).x!, 'base64url'));
   const key = publicKey(), vetoKey = publicKey();
+  await coordinatorPage.getByRole('button', { name: 'Mudar para português' }).click();
+  await coordinatorPage.getByLabel('Chave pública X25519 de aprovação').fill('0x01');
+  await coordinatorPage.getByRole('button', { name: 'Reservar chaves das votações' }).click();
+  await expect(coordinatorPage.getByText('Informe a chave pública de aprovação com o prefixo 0x seguido de 64 dígitos hexadecimais.')).toBeVisible(wait);
+  await coordinatorPage.getByRole('button', { name: 'Switch to English' }).click();
   await coordinatorPage.getByLabel('Approval X25519 public key').fill(key);
   await coordinatorPage.getByLabel('Veto X25519 public key').fill(key);
   await coordinatorPage.getByRole('button', { name: 'Reserve track keys' }).click();
@@ -111,6 +116,56 @@ test('a private track uses the local voter prover, publishes ciphertext, verifie
   const track = getAddress((await open.getAttribute('href'))!.split('/').at(-1)!);
   await open.click();
   await expect(page.getByRole('heading', { name: 'Encrypted ballots' })).toBeVisible(wait);
+  // A disconnected account must not leave its private selection or prover pairing behind.
+  const privateChoice = page.getByLabel('Private choice');
+  const pairing = page.getByLabel('One-use local prover connection');
+  await privateChoice.selectOption('1');
+  await pairing.fill('local-test-pairing');
+  await page.locator('.top-controls .connected').click();
+  await page.getByRole('button', { name: 'Disconnect wallet' }).click();
+  await expect(pairing).toHaveValue('');
+  await expect(privateChoice).toHaveValue('2');
+  await privateChoice.selectOption('1');
+  await pairing.fill('reader-pairing');
+  const imported = { version: 1, chainId: 31337, proposal: track, envelope: toHex(7, { size: 166 }), seal: toHex(3, { size: 260 }) };
+  await page.getByLabel('Import encrypted ballot or inclusion receipt').setInputFiles({
+    name: 'reader.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(imported)),
+  });
+  await expect(page.getByText('Encrypted ballot loaded.')).toBeVisible(wait);
+  await page.getByRole('button', { name: 'Connect wallet', exact: true }).first().click();
+  await expect(page.locator('.top-controls .connected')).toBeVisible(wait);
+  await expect(privateChoice).toHaveValue('1');
+  await expect(pairing).toHaveValue('reader-pairing');
+  await expect(page.getByLabel('Ciphertext hash', { exact: true })).toHaveValue(sha256(imported.envelope));
+  // A change of owner, unlike the first connection, must clear all three inputs.
+  async function selectAccount(index: number, expected: Address) {
+    await page.evaluate(detail => window.dispatchEvent(new CustomEvent('fixture:select-account', { detail })), index);
+    await expect(page.locator('.top-controls .connected')).toHaveAttribute('title', getAddress(expected), wait);
+  }
+  await selectAccount(1, recipient);
+  await expect(pairing).toHaveValue('');
+  await expect(privateChoice).toHaveValue('2');
+  await expect(page.getByLabel('Ciphertext hash', { exact: true })).toHaveValue('');
+  await selectAccount(0, wallet);
+  // Discarding an unfinished proof must release the track controls for the next wallet.
+  let proving = false, finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  await page.route(url + '/admission', async route => {
+    proving = true;
+    await gate;
+    await route.fulfill({ status: 503, body: '' });
+  }, { times: 1 });
+  await pairing.fill(url + '/admission#' + '0'.repeat(64));
+  await page.getByRole('combobox', { name: /^Authorization/ }).selectOption('1');
+  await press('Generate encrypted ballot locally');
+  try {
+    await expect.poll(() => proving, wait).toBe(true);
+    await expect(page.getByLabel('Ballot track')).toBeDisabled();
+    await selectAccount(1, recipient);
+    await expect(page.getByLabel('Ballot track')).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Select Veto' })).toBeEnabled();
+  } finally { finish(); }
+  await selectAccount(0, wallet);
   assert.equal(await page.getByRole('button', { name: 'Vote approve' }).count(), 0);
   assert.equal(await page.getByText('Portable signed ballots', { exact: true }).count(), 0);
   const read = { address: track, abi: privateAbi };
@@ -179,6 +234,23 @@ test('a private track uses the local voter prover, publishes ciphertext, verifie
     return { envelope, seal: proof };
   }
   const signed = await localCommand(0);
+  const exported = page.waitForEvent('download');
+  await press('Export encrypted ballot');
+  const portable = JSON.parse(await readFile((await (await exported).path())!, 'utf8'));
+  assert.deepEqual(Object.keys(portable).sort(), ['caller', 'chainId', 'envelope', 'kind', 'seal', 'track', 'version']);
+  // A newly selected choice or authorization must not publish the old command.
+  const publishSigned = page.getByRole('button', { name: 'Publish encrypted ballot', exact: true });
+  const sendSigned = page.getByRole('button', { name: 'Send ciphertext to relayer' });
+  await privateChoice.selectOption('2');
+  await expect(publishSigned).toBeDisabled();
+  await expect(sendSigned).toBeDisabled();
+  await privateChoice.selectOption('1');
+  await expect(publishSigned).toBeEnabled();
+  const auth = page.getByRole('combobox', { name: /^Authorization/ });
+  await auth.selectOption('1');
+  await expect(publishSigned).toBeDisabled();
+  await auth.selectOption('0');
+  await expect(sendSigned).toBeEnabled();
   let sponsorship = false;
   await page.route(sponsor, route => {
     const payload = route.request().postDataJSON();
@@ -194,8 +266,16 @@ test('a private track uses the local voter prover, publishes ciphertext, verifie
   await page.route(sponsor + '/' + relayId, route => route.fulfill({ json: { id: relayId, track, state: 'confirmed', index: '0' } }));
   await press('Refresh private relay status');
   await expect(page.getByText(/Relayer reports confirmation at position 0/)).toBeVisible(wait);
+  await press('PT — Mudar para português');
+  await press('Atualizar estado do envio patrocinado');
+  await expect(page.getByText(/O serviço de patrocínio informa a confirmação na posição 0/)).toBeVisible(wait);
+  await press('EN — Switch to English');
   await press('Check ciphertext inclusion');
   await expect(page.getByText(/Ciphertext confirmed at position 0/)).toBeVisible(wait);
+  const position = page.getByLabel('Inbox position (optional)');
+  await position.fill('1');
+  await expect(page.getByText(/Ciphertext confirmed at position 0/)).toHaveCount(0);
+  await position.fill('0');
   const downloaded = page.waitForEvent('download'); await press('Save inclusion receipt');
   const receipt = JSON.parse(await readFile((await (await downloaded).path())!, 'utf8'));
   assert.deepEqual(receipt, { format: 'private-inclusion', version: 1, chainId: 31337, track, envelopeHash: sha256(signed.envelope), index: '0' });
@@ -210,6 +290,7 @@ test('a private track uses the local voter prover, publishes ciphertext, verifie
   await expect(page.getByText('Encrypted ballot already included at position 0.')).toBeVisible(wait);
   assert.equal(await client.readContract({ ...read, functionName: 'inboxCount' }), 1n);
   await page.getByLabel('Ciphertext hash', { exact: true }).fill(zeroHash);
+  await expect(page.getByText('Encrypted ballot already included at position 0.')).toHaveCount(0);
   await press('Check ciphertext inclusion');
   await expect(page.getByText(/Inclusion could not be verified from this RPC/)).toBeVisible(wait);
   const direct = await localCommand(1);

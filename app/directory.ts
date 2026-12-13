@@ -1,6 +1,6 @@
-import { decodeFunctionData, encodePacked, keccak256, parseAbi, parseAbiItem, zeroAddress, zeroHash } from 'viem';
+import { decodeFunctionData, encodePacked, getAddress, keccak256, parseAbi, parseAbiItem, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex, PublicClient } from 'viem';
-import { factory } from './actions-ui/contracts.ts';
+import { factory, track } from './actions-ui/contracts.ts';
 import { createManifestStore } from '../storage/manifest.ts';
 import type { JsonValue, Manifest } from '../storage/manifest.ts';
 import type { Deployment } from './config.ts';
@@ -105,8 +105,10 @@ export class GovernanceIndex {
       logs.push(...await logsFrom(client, democracies.slice(i, i + 32).map(d => d.address), from, head));
     }
     for (const log of logs) {
-      if (log.eventName === 'TopicCreated') keys.push({ democracy: log.address, id: log.args.topic, digest: log.args.manifestHash });
-      if (log.eventName === 'ProposalCreated') proposals.push({ democracy: log.address, topic: log.args.topic, approval: log.args.approval, veto: log.args.veto, digest: log.args.manifestHash, title: 'Proposal ' + shorten(log.args.approval), verified: false });
+      // Match the checksummed addresses decoded from DemocracySpawned, even for lowercase RPC logs.
+      const democracy = getAddress(log.address);
+      if (log.eventName === 'TopicCreated') keys.push({ democracy, id: log.args.topic, digest: log.args.manifestHash });
+      if (log.eventName === 'ProposalCreated') proposals.push({ democracy, topic: log.args.topic, approval: log.args.approval, veto: log.args.veto, digest: log.args.manifestHash, title: 'Proposal ' + shorten(log.args.approval), verified: false });
       if (log.eventName === 'ProposalSettled') {
         const item = proposals.find(p => same(p.democracy, log.address) && same(p.approval, log.args.approval));
         if (item) item.settled = log.args.outcome;
@@ -117,9 +119,27 @@ export class GovernanceIndex {
       return { ...key, title: key.id === zeroHash ? 'Root topic' : 'Topic ' + shorten(key.id), parent: info.parent, approveDelegation: info.approveDelegation, vetoDelegation: info.vetoDelegation,
         stake: info.stakeValue, quorum: info.quorum, startDelay: info.startBlockDelay, votingDelay: info.votingBlockDelay, tabulationDelay: info.tabulationBlockDelay, proposalFactory: info.proposalFactory };
     });
-    await batched(proposals.filter(p => p.settled === undefined && !p.action), async p => {
-      const [destination, data] = await client.readContract({ address: p.democracy, abi: views, functionName: 'proposalAction', args: [p.approval], blockNumber: head });
-      p.action = { destination, data };
+    await batched(proposals.filter(p => p.settled === undefined && (!p.action || !p.schedule)), async p => {
+      if (!p.action) {
+        const [destination, data] = await client.readContract({ address: p.democracy, abi: views, functionName: 'proposalAction', args: [p.approval], blockNumber: head });
+        p.action = { destination, data };
+      }
+      if (p.schedule) return;
+      // Track dates are fixed on creation. Keep them with the canonical
+      // proposal, so browsing does not poll every ballot on every block.
+      const period = async (address: Address) => {
+        const query = { address, abi: track, blockNumber: head };
+        // A rejected date must not free the batch slot while other calls are pending.
+        const [start, end, last] = await Promise.allSettled([
+          client.readContract({ ...query, functionName: 'blockStart' }),
+          client.readContract({ ...query, functionName: 'voteBlockEnd' }),
+          client.readContract({ ...query, functionName: 'tabulationBlockEnd' }),
+        ]);
+        if (start.status === 'rejected' || end.status === 'rejected' || last.status === 'rejected') return;
+        return { start: start.value, end: end.value, last: last.value };
+      };
+      const [approval, veto] = await Promise.all([period(p.approval), period(p.veto)]);
+      if (approval && veto) p.schedule = { approval, veto };
     });
     if ((await client.getBlock({ blockNumber: head })).hash !== block.hash) throw new Error('Chain reorganized during sync. Refresh to retry.');
     this.checkpoint = { number: head, hash: block.hash }; this.democracies = democracies; this.keys = keys; this.proposals = proposals;

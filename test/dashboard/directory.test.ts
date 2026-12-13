@@ -6,15 +6,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
+import { setImmediate as tick } from 'node:timers/promises';
 import {
-  createPublicClient, createTestClient, custom, getContract, http, parseAbi, parseEventLogs,
+  createPublicClient, createTestClient, custom, getContract, http, parseAbi, parseEventLogs, toFunctionSelector,
   publicActions, sha256, toHex, walletActions, zeroAddress, zeroHash,
 } from 'viem';
-import type { Address, EIP1193RequestFn, Hex } from 'viem';
+import type { Address, EIP1193RequestFn, Hex, PublicClient } from 'viem';
 import { foundry } from 'viem/chains';
 import { GovernanceIndex } from '../../app/directory.ts';
 import { deployLocal } from '../../scripts/deploy-local.ts';
-import { encodeManifest, manifestStore } from '../../storage/manifest.ts';
+import { createManifestStore, encodeManifest, manifestStore } from '../../storage/manifest.ts';
 import type { Manifest } from '../../storage/manifest.ts';
 
 const factoryAbi = parseAbi([
@@ -25,6 +26,43 @@ const democracyAbi = parseAbi([
   'function newProposalWithManifest(bytes32,address,bytes,uint256,bytes32)',
   'function addTopicWithManifest(bytes32,address,bytes32,uint256,uint8,uint256[3],address[],bytes4[],bytes32)',
 ]);
+
+test('a failed date does not release the proposal batch while sibling reads are pending', async t => {
+  const root = toHex(1, { size: 20 });
+  const addresses = { Democracy: root, DemocracyFactory: zeroAddress, ProposalFactory: zeroAddress,
+    DelegationFactory: zeroAddress, MiniMeToken: zeroAddress };
+  const proposals = Array.from({ length: 120 }, (_, i) => ({
+    address: root, eventName: 'ProposalCreated', args: { topic: zeroHash, manifestHash: zeroHash,
+      approval: toHex(2 * i + 2, { size: 20 }), veto: toHex(2 * i + 3, { size: 20 }) },
+  }));
+  let pending = 0, peak = 0, reads = 0;
+  const client = {
+    async getBlock() { return { number: 1n, hash: zeroHash }; },
+    async getLogs({ event }: { event?: unknown }) {
+      return event ? [{ args: { democracy: root, parent: zeroAddress, parentTopic: zeroHash, manifestHash: zeroHash } }] : proposals;
+    },
+    async getTransaction() { return undefined; },
+    async readContract({ functionName }: { functionName: string }) {
+      if (functionName === 'topicInfo') return {};
+      if (functionName === 'proposalAction') return [root, '0x'];
+      reads++;
+      peak = Math.max(peak, ++pending);
+      try {
+        if (functionName === 'blockStart') throw new Error('Temporarily unavailable');
+        await tick();
+        return 2n;
+      } finally { pending--; }
+    },
+  } as unknown as PublicClient;
+  const index = new GovernanceIndex(client, { chainId: foundry.id, deploymentBlock: 1, addresses,
+    rpcUrl: '', gateways: [] }, createManifestStore({ gateways: [] }));
+  const { directory } = await index.scan();
+  t.diagnostic(`${reads} date reads, ${peak} concurrent at peak, ${pending} pending after scan`);
+  assert.equal(reads, 120 * 6);
+  assert.ok(peak <= 12 * 6);
+  assert.equal(pending, 0);
+  assert.ok(directory.proposals.every(p => p.action && !p.schedule));
+});
 
 test('directory follows canonical logs and verifies metadata independently of wallet availability', { timeout: 120_000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'topic-democracy-index-'));
@@ -46,9 +84,14 @@ test('directory follows canonical logs and verifies metadata independently of wa
   const [account] = await chain.getAddresses();
   const rpc = http(rpcUrl)({}).request;
   const ranges: { from: bigint; to: bigint; succeeded: boolean }[] = [];
+  let interruptDates = false;
   const publicOnly = custom({ request: (async (args: Parameters<EIP1193RequestFn>[0]) => {
     assert.ok(['eth_getBlockByNumber','eth_getLogs','eth_call','eth_getTransactionByHash','eth_getTransactionReceipt'].includes(args.method),
       'Unexpected read-only RPC method ' + args.method);
+    if (interruptDates && args.method === 'eth_call') {
+      const [call] = args.params as [{ data: Hex }];
+      if (call.data.startsWith(toFunctionSelector('blockStart()'))) throw new Error('Temporarily unavailable');
+    }
     if (args.method === 'eth_getLogs') {
       const [filter] = args.params as [{ fromBlock: Hex; toBlock: Hex }];
       const from = BigInt(filter.fromBlock), to = BigInt(filter.toBlock);
@@ -183,7 +226,13 @@ test('directory follows canonical logs and verifies metadata independently of wa
     const hash = await democracy.write.newProposalWithManifest([zeroHash, account, '0x1234', start, digest], { account });
     assert.equal((await chain.waitForTransactionReceipt({ hash })).status, 'success');
   }
+  interruptDates = true;
+  const partial = await index.scan();
+  assert.ok(partial.directory.proposals.every(p => p.action && !p.schedule));
+  interruptDates = false;
+  await chain.mine({ blocks: 1 });
   const latest = await index.scan();
+  assert.ok(latest.directory.proposals.every(p => p.schedule && p.schedule.approval.start < p.schedule.veto.end));
   assert.equal(latest.directory.proposals.length, 7);
   assert.ok(latest.directory.proposals.every(p => !p.verified && p.action?.destination === account));
   const hydrated = await index.hydrate(latest.directory);

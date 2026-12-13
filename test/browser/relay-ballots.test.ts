@@ -14,7 +14,7 @@ import { createPublisher } from '../../relayer/publisher.ts';
 import { relayServer } from '../../relayer/server.ts';
 import { RelayStore } from '../../relayer/store.ts';
 import { ballot } from '../../utils/signedVote.ts';
-import { dashboardFixture } from './fixture.ts';
+import { dashboardFixture, holdWalletResponse } from './fixture.ts';
 
 test('a voter signs without paying gas and a collector with no wallet submits a batch and verifies its on-chain receipt', { timeout: 120_000 }, async t => {
   const { browser, url, rpcUrl, client, installWallet, deployment } = await dashboardFixture(t);
@@ -65,25 +65,47 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   await listening;
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
   const relayerUrl = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/ballots/';
-  async function openTrack(page: Page) {
+  async function openTrack(page: Page, connect = false) {
     page.setDefaultTimeout(wait.timeout);
     await page.route('**/31337.json', route => route.fulfill({ json: { ...deployment, relayerUrl } }));
     await page.goto(trackUrl);
+    if (connect) {
+      await page.getByRole('button', { name: 'Connect wallet', exact: true }).first().click();
+      await expect(page.getByRole('banner').getByTitle(getAddress(voter), { exact: true })).toBeVisible(wait);
+    }
+    await expect(page.getByText('Verified content', { exact: true })).toBeVisible(wait);
+    for (const [name, address] of [['Approval', proposal], ['Veto', veto]]) {
+      const panel = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) });
+      await expect(panel.getByText(address, { exact: true })).toBeVisible(wait);
+    }
     await page.getByText('Portable signed ballots', { exact: true }).click();
   }
   page = await wallet.newPage();
-  await openTrack(page);
-  await page.getByRole('button', { name: 'Connect wallet', exact: true }).first().click();
-  for (const [name, address] of [['Approval', proposal], ['Veto', veto]]) {
-    const panel = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) });
-    await expect(panel.getByText(address, { exact: true })).toBeVisible(wait);
-  }
+  await openTrack(page, true);
+  const signApproval = page.getByRole('button', { name: 'Sign and send to relayer', exact: true });
+  await expect(signApproval).toBeEnabled(wait);
   const nonce = await client.getTransactionCount({ address: voter });
-  const download = page.waitForEvent('download');
-  await press(page, 'Sign and send to relayer');
+  const signature = await holdWalletResponse(page, rpcUrl, 'eth_signTypedData_v4');
+  let downloads = 0;
+  page.on('download', () => { downloads++; });
+  await signApproval.click();
+  try {
+    await expect.poll(signature.pending, wait).toBe(true);
+    await page.locator('.top-controls .connected').click();
+    await press(page, 'Disconnect wallet');
+  } finally {
+    signature.release();
+  }
+  await expect(page.getByText('Processing…', { exact: true })).toHaveCount(0, wait);
+  assert.equal(downloads, 0);
+  assert.equal(store.next(chainId, proposal, 10).length, 0);
+  await expect(page.getByRole('alert')).toContainText('Wallet account or network changed');
+  await page.getByRole('button', { name: 'Connect wallet', exact: true }).first().click();
+  await expect(signApproval).toBeEnabled(wait);
+  const [download] = await Promise.all([page.waitForEvent('download'), signApproval.click()]);
   await status(page, /Relayer accepted 1 signed ballot/);
   assert.equal(await client.getTransactionCount({ address: voter }), nonce);
-  const path = await (await download).path();
+  const path = await download.path();
   const { votes: [signed] } = await readBallotFile(await readFile(path!, 'utf8'), chainId, proposal);
   assert.equal(signed.voter, getAddress(voter));
   const id = leafFor(chainId, proposal, signed);
@@ -105,6 +127,10 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   assert.equal(store.next(chainId, proposal, 10).length, 2);
   await press(guest, 'Refresh relay status');
   await status(guest, /Queued at relayer/);
+  await press(guest, 'PT — Mudar para português');
+  await press(guest, 'Atualizar estado do patrocínio');
+  await status(guest, /Na fila do serviço de patrocínio/);
+  await press(guest, 'EN — Switch to English');
   await publisher.tick();
   await press(guest, 'Refresh relay status');
   await status(guest, /Relayer signed the publication transaction/);
@@ -115,6 +141,17 @@ test('a voter signs without paying gas and a collector with no wallet submits a 
   await status(guest, /Relayer reports confirmation in batch 0, record 0/);
   await press(guest, 'Check ballot inclusion');
   await status(guest, /Ballot confirmed in batch 0, record 0/);
+  await guest.getByRole('combobox', { name: /^Signed ballot/ }).selectOption('1');
+  await expect(guest.getByText(/Ballot confirmed in batch 0/)).toHaveCount(0);
+  await press(guest, 'Check ballot inclusion');
+  await status(guest, /Ballot confirmed in batch 0/);
+  await guest.getByLabel('Inbox batch position (optional)').fill('1');
+  await expect(guest.getByText(/Ballot confirmed in batch 0/)).toHaveCount(0);
+  await guest.getByLabel('Inbox batch position (optional)').fill('0');
+  await press(guest, 'Check ballot inclusion');
+  await status(guest, /Ballot confirmed in batch 0/);
+  await press(guest, 'Clear batch');
+  await expect(guest.getByText(/Ballot confirmed in batch 0/)).toHaveCount(0);
 
   // This veto can only be included in one block. Send the ballot while that block is still pending.
   const vetoQuery = { address: veto, abi: packedAbi };

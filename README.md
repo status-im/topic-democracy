@@ -10,6 +10,16 @@ To keep individual choices encrypted, select **Encrypted ballots · private tall
 
 Receipt-enabled networks can also select **Packed ballots · optimistic bonded tally**. Anyone can post the five totals with collateral. A funded observer can challenge them during review and a validity proof or complete recount decides the dispute. Run `npm run tally:check -- RPC TRACK` to compare an assertion with the public ballots and closing weights. [Optimistic election setup and deadlines](doc/optimistic-ballot-submission.md#run-an-optimistic-election)
 
+### Using the dashboard
+
+The dashboard follows the browser language for Portuguese and English. Use **PT** or **EN** to change the interface language. Community content stays in the language its author used.
+
+Browse proposals without connecting a wallet. Filter by voting stage or search by name, community, topic or address. On a proposal, compare the approval and veto schedules and select the track before voting. **Delegations** shows the connected account’s choices. Open a topic to inspect another address at a specific block.
+
+Selecting the connected address lets you disconnect locally. This clears the dashboard session and private ballot form. It does not revoke wallet permissions or cancel transactions already sent to the network.
+
+[Desktop overview](doc/dashboard/overview.png) · [Mobile overview](doc/dashboard/mobile.png) · [Approval and veto](doc/dashboard/vote.png)
+
 ### Run the dashboard locally
 
 Install the prerequisites under [Contract development](#contract-development) and run `npm ci`. Start a local IPFS node using `docker compose -f storage/compose.yaml up -d`, or run a local Kubo daemon with its RPC on port 5001 and gateway on port 8080. The Compose volume keeps pinned manifests across restarts.
