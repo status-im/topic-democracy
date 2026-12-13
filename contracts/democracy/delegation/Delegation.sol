@@ -9,6 +9,7 @@ import {IDelegation, IDefaultChain, IDelegationLevels} from "./IDelegation.sol";
 /// @notice Personal choices inherit from the nearest topic. Defaults run from the root to this topic.
 contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChain, IDelegationLevels {
     bytes4 private constant LEGACY_DELEGATIONS_SELECTOR = 0x223fae09; // delegations(address,uint256)
+    uint256 private constant CHECKPOINT_GAS = 30_000;
 
     struct DelegateSet {
         uint96 fromBlock;
@@ -59,13 +60,18 @@ contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChai
         if (defaultDelegate != address(0)) _setDelegate(address(0), defaultDelegate);
     }
 
+    /// @dev Reset preview is an independent one-function extension, so its ERC-165 ID is its
+    /// selector. The current IDefaultChain ID includes defaultTailAt. The earlier two-function
+    /// ID alone cannot tell a child whether two disconnected default paths share a tail.
     function supportsInterface(bytes4 id) external pure returns (bool) {
         return id == this.supportsInterface.selector || id == type(IDelegation).interfaceId
             || id == type(IDefaultChain).interfaceId || id == type(IDelegationLevels).interfaceId
             || id == this.delegatedToAfterReset.selector;
     }
 
-    /// @dev Only copy one word from a capability or topology probe. Missing methods are optional here.
+    /// @dev Optional probes copy one word and forward at most 30,000 gas. Running out of gas
+    /// looks like a missing method. A failed ERC-165 check skips that capability and a failed
+    /// parentDelegation() probe stops ancestor discovery, even if delegatedToAt still works.
     function _probe(IDelegation target, bytes memory data) private view returns (uint256 value) {
         assembly ("memory-safe") {
             let ok := staticcall(30000, target, add(data, 32), mload(data), 0, 32)
@@ -328,10 +334,20 @@ contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChai
         returns (bool supported, bool present, uint96 fromBlock, address to)
     {
         bytes memory data = abi.encodeWithSelector(LEGACY_DELEGATIONS_SELECTOR, address(0), index);
-        (bool ok, bytes memory result) = address(bridge).staticcall{gas: 30_000}(data);
+        uint256 beforeCall = gasleft();
+        (bool ok, bytes memory result) = address(bridge).staticcall{gas: CHECKPOINT_GAS}(data);
         if (ok && result.length == 64) {
             (fromBlock, to) = abi.decode(result, (uint96, address));
             return (true, true, fromBlock, to);
+        }
+        // The generated array getter can revert without data past the end. Only accept
+        // that after reading checkpoint zero. Keep the fallback if the call could have
+        // exhausted either the explicit gas budget or the smaller EIP-150 allowance.
+        if (!ok && result.length == 0 && index != 0) {
+            uint256 remaining = gasleft();
+            if (beforeCall - remaining < CHECKPOINT_GAS && remaining > beforeCall / 64) {
+                return (true, false, 0, address(0));
+            }
         }
         if (!ok && result.length == 36) {
             bytes4 selector;
@@ -340,7 +356,7 @@ contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChai
                 selector := mload(add(result, 32))
                 panicCode := mload(add(result, 36))
             }
-            // A generated public-array getter uses Panic(0x32) for an absent checkpoint.
+            // An explicit array access can also signal an absent checkpoint with Panic(0x32).
             if (selector == 0x4e487b71 && panicCode == 0x32) return (true, false, 0, address(0));
         }
         return (false, false, 0, address(0));
@@ -365,7 +381,8 @@ contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChai
     }
 
     /// @dev A parent can retain several disconnected sequences. Use each sequence's last
-    /// default as its key. Index zero denotes an empty chain.
+    /// default as its key. Index zero denotes an empty chain. _compose keeps fewer than half
+    /// the remaining slots occupied, so a linear probe always finds a key or an empty slot.
     function _node(DefaultChains memory chains, address name) private view returns (uint256 index) {
         if (address(chains.prefix) != address(0)) name = chains.prefix.defaultTailAt(name, chains.atBlock);
         if (name == address(0)) return 0;
@@ -417,7 +434,9 @@ contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChai
         view
         returns (address next, bool atTail, address terminal)
     {
-        // At most one native default and one legacy head per recorded bridge, plus the query.
+        // entries[0] stays empty. Each other entry and each bridge contributes at most one
+        // key, plus the query and the prefix tail. For n = entries.length + bridgeCount,
+        // that is at most n + 1 keys in 2n + 3 usable slots (slot zero is reserved).
         uint256 size = 2 * (path.entries.length + path.bridgeCount) + 4;
         DefaultChains memory chains = DefaultChains(new address[](size), new uint256[](size), path.prefix, atBlock);
         ComposeState memory state =

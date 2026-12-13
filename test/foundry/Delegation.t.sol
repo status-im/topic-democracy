@@ -9,6 +9,34 @@ import {GovernanceProxy} from "../../contracts/deploy/GovernanceInstance.sol";
 import {ERC1167} from "../../contracts/deploy/ERC1167.sol";
 import {GovernanceInstanceFactory} from "../../contracts/deploy/GovernanceInstanceFactory.sol";
 
+contract ExpensiveLegacyTopic {
+    IDelegation private immutable parent;
+
+    constructor(IDelegation ancestor) {
+        parent = ancestor;
+    }
+
+    function _spendProbeBudget() private view {
+        uint256 start = gasleft();
+        while (start - gasleft() < 31_000) {}
+    }
+
+    function parentDelegation() external view returns (IDelegation) {
+        _spendProbeBudget();
+        return parent;
+    }
+
+    function delegations(address, uint256 index) external view returns (uint96, address) {
+        if (index == 0) return (1, address(0));
+        _spendProbeBudget();
+        revert();
+    }
+
+    function delegatedToAt(address who, uint256 atBlock) external view returns (address) {
+        return parent.delegatedToAt(who, atBlock);
+    }
+}
+
 contract DelegationTest is Test {
     Delegation private implementation;
     DelegationFactory private factory;
@@ -101,6 +129,32 @@ contract DelegationTest is Test {
         assertEq(leaf.delegatedTo(carol), address(0));
         assertEq(second.delegatedTo(bob), address(0));
         assertEq(first.delegatedTo(alice), address(0));
+    }
+
+    function testDefaultTailSurvivesHashCollisionsAcrossSlotZero() public {
+        // Two native topics give nine usable slots. All three names hash to the last one.
+        address first = address(1011);
+        address second = address(1015);
+        address outsider = address(1030);
+        Delegation child = childOf(childOf(IDelegation(address(0)), first), second);
+        assertEq(child.defaultTailAt(first, 100), second);
+        assertEq(child.defaultTailAt(outsider, 100), outsider);
+    }
+
+    function testExpensiveParentProbeStopsDiscoveryButPreservesForwardedReads() public {
+        Delegation parent = childOf(childOf(root, alice), bob);
+        ExpensiveLegacyTopic legacy = new ExpensiveLegacyTopic(parent);
+        assertEq(address(legacy.parentDelegation()), address(parent));
+        (bool ok,) = address(legacy).staticcall{gas: 30_000}(abi.encodeCall(legacy.parentDelegation, ()));
+        assertFalse(ok);
+
+        Delegation child = childOf(IDelegation(address(legacy)), carol);
+        assertEq(child.parentLevels(), 0);
+        // The second checkpoint probe also runs out of gas. Treating it as the end
+        // of the array would use the local zero and skip the forwarded default.
+        assertEq(child.delegatedTo(address(0)), alice);
+        assertEq(child.delegatedTo(alice), bob);
+        assertFalse(child.isDefaultAt(bob, 100));
     }
 
     function testParentWithOnlyIDelegationExposesOneDefault() public {
