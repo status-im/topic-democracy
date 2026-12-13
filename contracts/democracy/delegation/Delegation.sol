@@ -8,6 +8,8 @@ import {IDelegation, IDefaultChain, IDelegationLevels} from "./IDelegation.sol";
 
 /// @notice Personal choices inherit from the nearest topic. Defaults run from the root to this topic.
 contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChain, IDelegationLevels {
+    bytes4 private constant LEGACY_DELEGATIONS_SELECTOR = 0x223fae09; // delegations(address,uint256)
+
     struct DelegateSet {
         uint96 fromBlock;
         address to;
@@ -24,6 +26,11 @@ contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChai
         address[] entries;
         IDefaultChain prefix;
         IDelegation[] bridges;
+        address[] bridgeDefaults;
+        bool[] bridgeDefaultRead;
+        bool[] bridgeDefaultKnown;
+        uint256[] bridgeLevels;
+        uint256 bridgeCount;
     }
 
     // A legacy override changes the starting point but still forwards the earlier links.
@@ -33,6 +40,14 @@ contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChai
         uint256[] tails;
         IDefaultChain prefix;
         uint256 atBlock;
+    }
+
+    struct ComposeState {
+        DefaultChains chains;
+        uint256 query;
+        uint256 tail;
+        uint256 atBlock;
+        address knownHead;
     }
 
     function initialize(IDelegation parent, address payable initialController, address defaultDelegate)
@@ -162,6 +177,11 @@ contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChai
         uint256 level = parentLevels;
         path.entries = new address[](level + 2);
         path.entries[level + 1] = _localChoiceAt(delegations[address(0)], atBlock);
+        path.bridges = new IDelegation[](0);
+        path.bridgeDefaults = new address[](0);
+        path.bridgeDefaultRead = new bool[](0);
+        path.bridgeDefaultKnown = new bool[](0);
+        path.bridgeLevels = new uint256[](0);
         IDelegation parent = parentDelegation;
         IDefaultChain source = IDefaultChain(address(0));
         if (hasDefaultSource) source = inheritedDefaults;
@@ -172,19 +192,20 @@ contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChai
             }
             if (level == 0 || address(source) != address(0)) {
                 if (!defaultsOnly) {
-                    choice = parent.delegatedToAt(who, atBlock);
-                    if (choice != address(0) || who == address(0)) return (choice, path);
+                    if (who != address(0)) {
+                        choice = parent.delegatedToAt(who, atBlock);
+                        if (choice != address(0)) return (choice, path);
+                    }
                     // The forwarded read already exhausted personal choices above this point.
                     defaultsOnly = true;
                     who = address(0);
                 }
                 if (address(source) == address(0)) {
-                    path.entries[0] = parent.delegatedToAt(address(0), atBlock);
+                    path = _collectLegacy(path, parent, source, 0);
                     break;
                 }
-                // Defer legacy head reads. Most holders never appear in the default chain.
-                if (path.bridges.length == 0) path.bridges = new IDelegation[](level + 1);
-                path.bridges[level] = parent;
+                // Keep every legacy level between this bridge and its native source.
+                path = _collectLegacy(path, parent, source, level);
                 if (level == 0) {
                     path.prefix = source;
                     break;
@@ -198,13 +219,140 @@ contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChai
         }
     }
 
+    function _collectLegacy(
+        DefaultPath memory path,
+        IDelegation topic,
+        IDefaultChain source,
+        uint256 level
+    )
+        private
+        view
+        returns (DefaultPath memory)
+    {
+        while (address(topic) != address(0) && address(topic) != address(source)) {
+            path = _appendBridge(path, topic, level);
+            uint256 word = _probe(topic, abi.encodeWithSelector(this.parentDelegation.selector));
+            if (word == 0 || word > type(uint160).max || word == _probe(topic, hex"ffffffff")) break;
+            topic = IDelegation(address(uint160(word)));
+        }
+        return path;
+    }
+
+    function _appendBridge(DefaultPath memory path, IDelegation bridge, uint256 level)
+        private
+        pure
+        returns (DefaultPath memory)
+    {
+        uint256 count = path.bridgeCount;
+        if (count == path.bridges.length) {
+            uint256 capacity = count == 0 ? 1 : count * 2;
+            IDelegation[] memory bridges = new IDelegation[](capacity);
+            address[] memory defaults = new address[](capacity);
+            bool[] memory defaultRead = new bool[](capacity);
+            bool[] memory defaultKnown = new bool[](capacity);
+            uint256[] memory levels = new uint256[](capacity);
+            for (uint256 i; i < count; ++i) {
+                bridges[i] = path.bridges[i];
+                defaults[i] = path.bridgeDefaults[i];
+                defaultRead[i] = path.bridgeDefaultRead[i];
+                defaultKnown[i] = path.bridgeDefaultKnown[i];
+                levels[i] = path.bridgeLevels[i];
+            }
+            path.bridges = bridges;
+            path.bridgeDefaults = defaults;
+            path.bridgeDefaultRead = defaultRead;
+            path.bridgeDefaultKnown = defaultKnown;
+            path.bridgeLevels = levels;
+        }
+        path.bridges[count] = bridge;
+        path.bridgeLevels[count] = level;
+        path.bridgeCount = count + 1;
+        return path;
+    }
+
+    function _bridgeDefaultAt(DefaultPath memory path, uint256 index, uint256 atBlock)
+        private
+        view
+        returns (address defaultDelegate, bool known)
+    {
+        if (!path.bridgeDefaultRead[index]) {
+            (address value, bool available) = _legacyDefaultAt(path.bridges[index], atBlock);
+            path.bridgeDefaultRead[index] = true;
+            if (available) {
+                path.bridgeDefaults[index] = value;
+                path.bridgeDefaultKnown[index] = true;
+            }
+        }
+        return (path.bridgeDefaults[index], path.bridgeDefaultKnown[index]);
+    }
+
+    /// @dev Historical Delegation contracts expose their local checkpoints through the public
+    /// `delegations(address,uint256)` getter. Read that state directly so an unset legacy default
+    /// does not recursively forward through every ancestor just to discover that it is unset.
+    function _legacyDefaultAt(IDelegation bridge, uint256 atBlock)
+        private
+        view
+        returns (address defaultDelegate, bool available)
+    {
+        (bool supported, bool present, uint96 fromBlock, address to) = _legacyCheckpointAt(bridge, 0);
+        if (!supported) return (bridge.delegatedToAt(address(0), atBlock), true);
+        if (!present || atBlock < fromBlock) return (address(0), true);
+
+        uint256 low;
+        uint256 high = 1;
+        while (true) {
+            (supported, present, fromBlock, to) = _legacyCheckpointAt(bridge, high);
+            if (!supported) return (bridge.delegatedToAt(address(0), atBlock), true);
+            if (!present || fromBlock > atBlock) break;
+            low = high;
+            if (high > type(uint256).max / 2) return (bridge.delegatedToAt(address(0), atBlock), true);
+            high *= 2;
+        }
+
+        while (low + 1 < high) {
+            uint256 mid = low + (high - low) / 2;
+            (supported, present, fromBlock,) = _legacyCheckpointAt(bridge, mid);
+            if (!supported) return (bridge.delegatedToAt(address(0), atBlock), true);
+            if (present && fromBlock <= atBlock) low = mid;
+            else high = mid;
+        }
+
+        (supported, present,, defaultDelegate) = _legacyCheckpointAt(bridge, low);
+        if (!supported) return (bridge.delegatedToAt(address(0), atBlock), true);
+        return (present ? defaultDelegate : address(0), true);
+    }
+
+    function _legacyCheckpointAt(IDelegation bridge, uint256 index)
+        private
+        view
+        returns (bool supported, bool present, uint96 fromBlock, address to)
+    {
+        bytes memory data = abi.encodeWithSelector(LEGACY_DELEGATIONS_SELECTOR, address(0), index);
+        (bool ok, bytes memory result) = address(bridge).staticcall{gas: 30_000}(data);
+        if (ok && result.length == 64) {
+            (fromBlock, to) = abi.decode(result, (uint96, address));
+            return (true, true, fromBlock, to);
+        }
+        if (!ok && result.length == 36) {
+            bytes4 selector;
+            uint256 panicCode;
+            assembly ("memory-safe") {
+                selector := mload(add(result, 32))
+                panicCode := mload(add(result, 36))
+            }
+            // A generated public-array getter uses Panic(0x32) for an absent checkpoint.
+            if (selector == 0x4e487b71 && panicCode == 0x32) return (true, false, 0, address(0));
+        }
+        return (false, false, 0, address(0));
+    }
+
     function isDefaultAt(address who, uint256 atBlock) external view override returns (bool) {
         if (who == address(0)) return false;
         (, DefaultPath memory path) = _collect(address(0), atBlock, true);
         if (_contains(path, path.entries.length, who, atBlock)) return true;
-        for (uint256 i; i < path.bridges.length; ++i) {
-            IDelegation bridge = path.bridges[i];
-            if (address(bridge) != address(0) && bridge.delegatedToAt(address(0), atBlock) == who) return true;
+        for (uint256 i; i < path.bridgeCount; ++i) {
+            (address defaultDelegate, bool known) = _bridgeDefaultAt(path, i, atBlock);
+            if (known && defaultDelegate == who) return true;
         }
         return false;
     }
@@ -240,17 +388,19 @@ contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChai
     /// @dev A legacy topic can replace A with X while still forwarding A → B. Adding A below
     /// X then connects X to the existing A → B chain. Adding B first must skip A to avoid a cycle.
     function _mixedStep(DefaultPath memory path, address who, uint256 atBlock) private view returns (address, bool) {
-        uint256 last = path.bridges.length - 1;
-        address head = path.bridges[last].delegatedToAt(address(0), atBlock);
-        if (head != who && !_contains(path, path.entries.length, who, atBlock)) return (address(0), false);
-        if (head == who) {
-            // The legacy parent already returned zero for this account. If nothing new follows
-            // it, no higher bridge can change its successor.
-            uint256 i = last + 1;
-            while (i < path.entries.length && (path.entries[i] == address(0) || path.entries[i] == who)) ++i;
-            if (i == path.entries.length) return (address(0), true);
+        (address head, bool known) = _bridgeDefaultAt(path, 0, atBlock);
+        if (!known) head = address(0);
+        if (head != who && !_contains(path, path.entries.length, who, atBlock)) {
+            bool found;
+            for (uint256 i = 1; i < path.bridgeCount; ++i) {
+                (address legacyDefault, bool bridgeKnown) = _bridgeDefaultAt(path, i, atBlock);
+                if (bridgeKnown && legacyDefault == who) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return (address(0), false);
         }
-
         (address next, bool atTail,) = _compose(path, who, atBlock, head);
         return (next, atTail);
     }
@@ -267,36 +417,57 @@ contract Delegation is GovernanceInstance, Controlled, IDelegation, IDefaultChai
         view
         returns (address next, bool atTail, address terminal)
     {
-        // At most one native default and one legacy head per level, plus the queried account.
-        uint256 size = 4 * path.entries.length + 4;
+        // At most one native default and one legacy head per recorded bridge, plus the query.
+        uint256 size = 2 * (path.entries.length + path.bridgeCount) + 4;
         DefaultChains memory chains = DefaultChains(new address[](size), new uint256[](size), path.prefix, atBlock);
-        uint256 tail = _node(chains, address(0));
-        uint256 query = who == address(0) ? 0 : _node(chains, who);
+        ComposeState memory state =
+            ComposeState(chains, who == address(0) ? 0 : _node(chains, who), _node(chains, address(0)), atBlock, knownHead);
         for (uint256 i; i < path.entries.length; ++i) {
             address candidate = path.entries[i];
             if (candidate != address(0)) {
-                uint256 end = _tail(chains, _node(chains, candidate));
-                if (end != tail) {
-                    if (tail == query) next = candidate;
-                    if (tail != 0) chains.tails[tail] = end;
-                    tail = end;
+                uint256 end = _tail(state.chains, _node(state.chains, candidate));
+                if (end != state.tail) {
+                    if (state.tail == state.query) next = candidate;
+                    if (state.tail != 0) state.chains.tails[state.tail] = end;
+                    state.tail = end;
                 }
             }
-            if (i < path.bridges.length && address(path.bridges[i]) != address(0)) {
-                address start = i + 1 == path.bridges.length && knownHead != address(0)
-                    ? knownHead
-                    : path.bridges[i].delegatedToAt(address(0), atBlock);
-                tail = _tail(chains, _node(chains, start));
+            address bridgeNext = _appendBridges(path, state, i);
+            if (bridgeNext != address(0)) next = bridgeNext;
+        }
+        atTail = state.tail == state.query;
+        terminal = state.chains.names[state.query == 0 ? state.tail : _tail(state.chains, state.query)];
+    }
+
+    function _appendBridges(DefaultPath memory path, ComposeState memory state, uint256 level)
+        private
+        view
+        returns (address next)
+    {
+        bool first = true;
+        for (uint256 i; i < path.bridgeCount; ++i) {
+            if (path.bridgeLevels[i] != level || address(path.bridges[i]) == address(0)) continue;
+            (address bridgeDefault, bool known) = _bridgeDefaultAt(path, i, state.atBlock);
+            if (!known || bridgeDefault == address(0)) continue;
+            address start = i == 0 && state.knownHead != address(0) ? state.knownHead : bridgeDefault;
+            uint256 end = _tail(state.chains, _node(state.chains, start));
+            if (first) {
+                // The nearest legacy parent can override the inherited chain start.
+                state.tail = end;
+                if (state.query == 0) next = start;
+                first = false;
+            } else if (end != state.tail) {
+                if (state.tail == state.query) next = start;
+                if (state.tail != 0) state.chains.tails[state.tail] = end;
+                state.tail = end;
             }
         }
-        atTail = tail == query;
-        terminal = chains.names[query == 0 ? tail : _tail(chains, query)];
     }
 
     function _inheritedAt(address who, uint256 atBlock) private view returns (address next, bool atTail) {
         (address choice, DefaultPath memory path) = _collect(who, atBlock, false);
         if (choice != address(0)) return (choice, false);
-        if (path.bridges.length != 0) return _mixedStep(path, who, atBlock);
+        if (path.bridgeCount != 0) return _mixedStep(path, who, atBlock);
         atTail = who == address(0);
         if (address(path.prefix) != address(0)) {
             (next,) = path.prefix.delegationStepAt(who, atBlock);

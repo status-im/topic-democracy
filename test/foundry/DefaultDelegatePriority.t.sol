@@ -21,6 +21,17 @@ contract LegacyTopic {
         if (who == address(0) && localDefault != address(0)) return localDefault;
         return parentDelegation.delegatedToAt(who, atBlock);
     }
+
+    function delegations(address who, uint256 index) external view returns (uint96 fromBlock, address to) {
+        if (who != address(0) || index != 0 || localDefault == address(0)) {
+            assembly ("memory-safe") {
+                mstore(0, shl(224, 0x4e487b71))
+                mstore(4, 0x32)
+                revert(0, 36)
+            }
+        }
+        return (0, localDefault);
+    }
 }
 
 contract DefaultDelegatePriorityTest is GovernanceFixture {
@@ -206,6 +217,24 @@ contract DefaultDelegatePriorityTest is GovernanceFixture {
         assertEq(delegation.delegatedTo(ceo), swarm);
         assertEq(delegation.delegatedTo(swarm), curator);
         _checkBoth(curator, YES);
+    }
+
+    function testConsecutiveLegacyParentsRemainVisibleInDefaultMetadata() public {
+        address first = makeAddr("First legacy default");
+        address second = makeAddr("Second legacy default");
+        IDelegation older = _legacyChild(root, first);
+        IDelegation newer = _legacyChild(older, second);
+        Delegation child = delegationFactory.createDelegation(newer, address(this), curator);
+        uint256 snapshot = vm.getBlockNumber();
+
+        assertTrue(child.isDefaultAt(ceo, snapshot), "missing native root default");
+        assertTrue(child.isDefaultAt(first, snapshot), "missing first legacy default");
+        assertTrue(child.isDefaultAt(second, snapshot), "missing second legacy default");
+        assertTrue(child.isDefaultAt(curator, snapshot), "missing new child default");
+        assertEq(child.delegatedTo(address(0)), second);
+        assertEq(child.delegatedTo(second), first);
+        assertEq(child.delegatedTo(first), curator);
+        assertEq(child.delegatedTo(curator), address(0));
     }
 
     function testLegacyOverrideStartsPartwayAlongTheInheritedChain() public {

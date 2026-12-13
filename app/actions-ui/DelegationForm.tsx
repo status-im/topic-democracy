@@ -29,9 +29,12 @@ export function DelegationForm({ topic }: TopicProps) {
     const selectedAddress = selected();
     let from = address(field(form, 'holder') || account || '', 'holder', true);
     const when = field(form, 'snapshot');
-    const latest = await client.getBlockNumber();
-    const block = when ? uint(when, 'snapshot block') : latest;
-    if (block > latest) throw Error('Choose a block that has already been mined.');
+    const latest = await client.getBlock({ blockTag: 'latest' });
+    if (latest.number === null || latest.hash === null) throw Error('Cannot verify the block for this delegation trace.');
+    const block = when ? uint(when, 'snapshot block') : latest.number;
+    if (block > latest.number) throw Error('Choose a block that has already been mined.');
+    const snapshot = block === latest.number ? latest : await client.getBlock({ blockNumber: block });
+    if (snapshot.hash === null) throw Error('Cannot verify the block for this delegation trace.');
     const hops: Address[] = [from];
     let end = 'Reached the display limit of 32 steps.';
     for (let i = 0; i < 32; i++) {
@@ -40,6 +43,9 @@ export function DelegationForm({ topic }: TopicProps) {
       if (to.toLowerCase() === from.toLowerCase()) { end = to === zeroAddress ? 'No default delegate.' : 'Self-delegation ends this chain.'; break; }
       if (hops.slice(0, -1).some(a => a.toLowerCase() === to.toLowerCase())) { end = 'This delegation chain contains a cycle.'; break; }
       from = to;
+    }
+    if ((await client.getBlock({ blockNumber: block })).hash !== snapshot.hash) {
+      throw Error('The chain reorganized while tracing delegation. Try again.');
     }
     setPath({ block, hops, end });
   }
@@ -59,10 +65,10 @@ export function DelegationForm({ topic }: TopicProps) {
     return 'Standalone delegation created.';
   }
   return <section className="action-panel">
-    <label>Delegation contract<select value={role} onChange={e => { setRole(e.target.value); setPath(undefined); }}>
+    <label>Delegation contract<select disabled={task.busy} value={role} onChange={e => { setRole(e.target.value); setPath(undefined); }}>
       <option value="approval">Topic approval</option><option value="veto">Topic veto</option><option value="custom">Custom address</option>
     </select></label>
-    {role === 'custom' ? <label>Contract address<input value={custom} onChange={e => { setCustom(e.target.value); setPath(undefined); }} spellCheck={false} /></label> :
+    {role === 'custom' ? <label>Contract address<input disabled={task.busy} value={custom} onChange={e => { setCustom(e.target.value); setPath(undefined); }} spellCheck={false} /></label> :
       <code>{role === 'approval' ? topic.approveDelegation : topic.vetoDelegation}</code>}
     <form onSubmit={e => { e.preventDefault(); const data = new FormData(e.currentTarget); void task.run(() => update(data)); }}>
       <fieldset disabled={task.busy}><legend>Your choice</legend>

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
 import { expect, type Page } from '@playwright/test'
-import { encodeFunctionData, getAddress, parseAbi, zeroHash, type Address } from 'viem'
+import { encodeFunctionData, getAddress, parseAbi, toHex, zeroHash, type Address } from 'viem'
 import { dashboardFixture, waitForContractRead } from './fixture.ts'
 import { cidForDigest } from '../../storage/manifest.ts'
 
@@ -108,6 +108,44 @@ test('mixed-trust sub-democracy, independent discovery, portable approval ballot
     await page.getByLabel('Snapshot block').fill(String(overriddenAt))
     await press(page, 'Trace delegation')
     await expect(page.getByText('Self-delegation ends this chain.')).toBeVisible(wait)
+    const tracedCall = encodeFunctionData({ abi: governance, functionName: 'delegatedToAt', args: [account, overriddenAt] })
+    let releaseTrace!: () => void
+    let traceStarted!: () => void
+    const traceGate = new Promise<void>(resolve => { releaseTrace = resolve })
+    const traceRead = new Promise<void>(resolve => { traceStarted = resolve })
+    let held = false
+    await page.route(rpcUrl, async route => {
+      const { method, params } = route.request().postDataJSON()
+      if (!held && method === 'eth_call' && params[0].to.toLowerCase() === branch.vetoDelegation.toLowerCase() &&
+          params[0].data === tracedCall) {
+        held = true
+        traceStarted()
+        await traceGate
+      }
+      await route.continue()
+    })
+    await press(page, 'Trace delegation')
+    await traceRead
+    await expect(page.getByLabel('Delegation contract')).toBeDisabled()
+    releaseTrace()
+    await expect(page.getByText('Self-delegation ends this chain.')).toBeVisible(wait)
+    await page.unroute(rpcUrl)
+    let sawTraceRead = false
+    await page.route(rpcUrl, async route => {
+      const { method, params } = route.request().postDataJSON()
+      const call = params[0]
+      if (method === 'eth_call' && call.to.toLowerCase() === branch.vetoDelegation.toLowerCase() &&
+          call.data === tracedCall) sawTraceRead = true
+      if (method === 'eth_getBlockByNumber' && call === toHex(overriddenAt) && sawTraceRead) {
+        const response = await route.fetch()
+        const body = await response.json()
+        body.result.hash = toHex(0xdeadn, { size: 32 })
+        await route.fulfill({ response, body: JSON.stringify(body) })
+      } else await route.continue()
+    })
+    await press(page, 'Trace delegation')
+    await expect(page.getByRole('alert').filter({ hasText: 'The chain reorganized while tracing delegation.' })).toBeVisible(wait)
+    await page.unroute(rpcUrl)
     await page.getByRole('link', { name: 'Grants council', exact: true }).click()
     await page.getByRole('link', { name: 'New proposal' }).first().click()
     await page.getByLabel('Proposal name').fill('Authorize grant')
