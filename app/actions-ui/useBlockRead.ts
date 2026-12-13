@@ -38,7 +38,7 @@ export function useBlockRead<T>(read?: Reader<T>, { maxInFlight = 1, isComplete 
         }
       } catch (error) {
         // An older failure must not hide known voting rules while a newer read is in flight.
-        if (active && request === started) {
+        if (active && request === started && !queued) {
           applied = request;
           setSnapshot({ read, chainRevision, error: explain(error) });
         }

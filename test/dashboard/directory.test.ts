@@ -201,7 +201,7 @@ test('directory follows canonical logs and verifies metadata independently of wa
   const destination = config.addresses.TestStatusNetwork;
   const data = toFunctionSelector('mint(uint256)');
   const values = [zeroHash, toHex(15, { size: 32 })];
-  const parameterAction = { topic: zeroHash, destination, data, values };
+  const parameterAction = { topic: zeroHash, destination, data, values, signature: 'mint(uint256)' };
   const digest = save({ ...blank, action: parameterAction });
   const created = await chain.writeContract({ address: child, abi: governance, functionName: 'newParameterProposal',
     args: [zeroHash, destination, data, values, await chain.getBlockNumber() + 8n, digest, config.addresses.MiniMeToken], account });
@@ -209,6 +209,14 @@ test('directory follows canonical logs and verifies metadata independently of wa
   const parameter = (await index.scan()).directory.proposals.at(-1)!;
   assert.deepEqual(parameter.parameter?.values, values);
   assert.equal((await index.enrich(parameter, 'proposal')).verified, true);
+  const legacyAction: NonNullable<Manifest['action']> = { ...parameterAction };
+  delete legacyAction.signature;
+  const legacyBytes = new TextEncoder().encode(JSON.stringify({ ...blank, action: legacyAction }));
+  const legacyDigest = sha256(legacyBytes);
+  blocks.set(legacyDigest, legacyBytes);
+  const legacy = await index.enrich({ ...parameter, digest: legacyDigest }, 'proposal');
+  assert.equal(legacy.verified, true);
+  assert.deepEqual(legacy.action, legacyAction);
   const reversed = [...values].reverse();
   const reordered = save({ ...blank, action: { ...parameterAction, values: reversed } });
   const fixed = save({ ...blank, action: { topic: zeroHash, destination, data } });

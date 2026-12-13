@@ -29,6 +29,10 @@ contract ParameterProposalTest is OptimisticFixture {
         representative = candidate;
     }
 
+    function noArgumentAction() external {
+        ++calls;
+    }
+
     function _values() private pure returns (bytes32[] memory values) {
         values = new bytes32[](3);
         values[1] = bytes32(uint256(11));
@@ -150,7 +154,8 @@ contract ParameterProposalTest is OptimisticFixture {
         assertNotEq(choices[2].getVoteHash(YES), lastDigest);
     }
 
-    function testAlreadyDeployedInstanceCannotBeAdoptedAsTheApprovalTrack() public {
+    function testOccupiedParameterTrackSaltUsesBoundedFallback() public {
+        bytes32 entropy = bytes32(uint256(12345));
         bytes32 hash = keccak256(
             abi.encode(
                 keccak256("TopicDemocracy.ParameterProposal.v1"),
@@ -173,11 +178,22 @@ contract ParameterProposalTest is OptimisticFixture {
                 payable(address(democracy))
             )
         );
-        address occupied = proposalFactory.newInstance(proposalFactory.base(), init, 0);
-        _open(0);
+        vm.prevrandao(entropy);
+        uint256 occupiedSalt = uint256(keccak256(abi.encode(uint256(0), hash, false, entropy)));
+        address occupied = proposalFactory.newInstance(proposalFactory.base(), init, occupiedSalt);
+        _openAt(0, address(this), this.setLimit.selector, _values());
         assertNotEq(address(approval), occupied);
-        assertEq(address(approval), proposalFactory.predictInstanceAddress(proposalFactory.base(), init, 1));
+        assertEq(address(approval), proposalFactory.predictInstanceAddress(
+            proposalFactory.base(), init, uint256(keccak256(abi.encode(uint256(1), hash, false, entropy)))
+        ));
         assertEq(approval.controller(), address(democracy));
+    }
+
+    function testSolidityIgnoresTrailingCalldataForNoArgumentFunction() public {
+        bytes memory calldataWithIgnoredWord = abi.encodePacked(this.noArgumentAction.selector, bytes32(uint256(77)));
+        (bool ok,) = address(this).call(calldataWithIgnoredWord);
+        assertTrue(ok);
+        assertEq(calls, 1);
     }
 
     function testElectionUsesTheLastAddressInAMaximumSizeList() public {

@@ -2,6 +2,7 @@ import { decodeFunctionData, encodeAbiParameters, encodePacked, keccak256, parse
 import type { Address, Hex, PublicClient } from 'viem';
 import { factory } from './actions-ui/contracts.ts';
 import { createManifestStore } from '../storage/manifest.ts';
+import { parseParameterSignature } from '../storage/parameterSignature.ts';
 import type { JsonValue, Manifest } from '../storage/manifest.ts';
 import type { Deployment } from './config.ts';
 import { same, shorten } from './model.ts';
@@ -37,6 +38,9 @@ function actionCommitments(item: ProposalItem, action: NonNullable<Manifest['act
   if (!parameter || !values || values.length !== parameter.tracks.length || values.length !== parameter.values.length ||
       values.some((value, i) => !same(value, parameter.values[i]))) {
     throw Error('Manifest parameter choices differ from the on-chain choices.');
+  }
+  if (action.signature && parseParameterSignature(action.signature).selector.toLowerCase() !== data.toLowerCase()) {
+    throw Error('Manifest function signature differs from the on-chain selector.');
   }
   const hash = keccak256(encodeAbiParameters(parseAbiParameters('bytes32, bytes32, address, bytes4, bytes32[]'),
     [parameterDomain, topic, destination, data, values]));

@@ -63,7 +63,7 @@ async function openElection(t: TestContext, asset: 'native' | 'token' | 'no-retu
     await page.getByLabel('Proposal name').fill('Choose the grant amount');
     await page.getByLabel('Action', { exact: true }).selectOption('parameter');
     await page.getByLabel('Destination contract').fill(addresses.TestStatusNetwork);
-    await page.getByLabel('Function selector').fill(toFunctionSelector('mint(uint256)'));
+    await page.getByLabel('Function signature claim').fill('mint(uint256)');
     await page.getByLabel('Allowed values').fill('17\n42');
   } else {
     await page.getByLabel('Proposal name').fill('Set a community allowance');

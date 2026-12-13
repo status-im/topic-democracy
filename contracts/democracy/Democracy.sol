@@ -25,6 +25,7 @@ abstract contract DemocracyCore {
 
     uint256 public constant TALLY_RETRY_BLOCKS = PACKED_TALLY_RETRY_BLOCKS;
     uint256 public constant MAX_PARAMETER_CHOICES = 8;
+    uint256 private constant MAX_PARAMETER_SALT_ATTEMPTS = 8;
     bytes32 private constant PARAMETER_DOMAIN = keccak256("TopicDemocracy.ParameterProposal.v1");
 
     event TopicCreated(bytes32 indexed topic, bytes32 indexed parent, bytes32 manifestHash);
@@ -304,12 +305,15 @@ abstract contract DemocracyCore {
         );
         ProposalFactory factory = topic.proposalFactory;
         IInstance implementation = factory.base();
-        // The factory also accepts public deployments, so skip any occupied address.
-        uint256 salt = nextParameterSalt++;
-        while (factory.predictInstanceAddress(implementation, init, salt).code.length != 0) {
-            salt = nextParameterSalt++;
+        // Block entropy hides predicted addresses. The bounded fallback survives a collision without gas growth.
+        uint256 sequence = nextParameterSalt;
+        for (uint256 attempt; attempt < MAX_PARAMETER_SALT_ATTEMPTS; ++attempt) {
+            uint256 salt = uint256(keccak256(abi.encode(sequence++, hash, veto, block.prevrandao)));
+            if (factory.predictInstanceAddress(implementation, init, salt).code.length != 0) continue;
+            nextParameterSalt = sequence;
+            return Proposal(factory.newInstance(implementation, init, salt));
         }
-        return Proposal(factory.newInstance(implementation, init, salt));
+        revert("Parameter track salts occupied");
     }
 
     /// @dev Only quorum-passing choices compete. A later, higher total breaks an earlier tie.

@@ -102,8 +102,9 @@ function ProposalDetail({ d, p }: {d: DemocracyItem; p: ProposalItem}) {
   const { action, parameter } = p;
   return <><Heading title={p.title}/><p className="lead">{p.manifest?.description}</p>
     <div className="section-title"><h2>Proposed action</h2><span className="pill">{p.settled === undefined ? 'Open' : outcomes[p.settled]}</span></div>
-    <section className="panel">{action ? <dl><dt>Destination</dt><dd><code>{action.destination}</code></dd>
+    <section className="panel">{action ? <><dl><dt>Destination</dt><dd><code>{action.destination}</code></dd>
       <dt>{parameter ? 'Function selector' : 'Calldata'}</dt><dd><code>{action.data}</code></dd>
+      {parameter && action.signature && <><dt>Signature claim</dt><dd><code>{action.signature}</code></dd></>}
       {parameter?.values.map((value, i) => <Fragment key={value}>
         <dt>Option {i + 1}</dt><dd><code>{value}</code>
           <div>As uint256 <code>{BigInt(value).toString()}</code></div>
@@ -111,7 +112,7 @@ function ProposalDetail({ d, p }: {d: DemocracyItem; p: ProposalItem}) {
         </dd>
       </Fragment>)}
       {parameter?.selected && <><dt>{p.settled === 0 ? 'Executed value' : 'Selected value'}</dt><dd><code>{parameter.selected}</code></dd></>}
-    </dl> : <p>Action details unavailable.</p>}
+    </dl>{parameter && action.signature && <p className="muted">This name is a manifest claim. The target contract ABI is not verified.</p>}</> : <p>Action details unavailable.</p>}
       {!p.verified && <p role="status">Signing is disabled until the manifest and all on-chain action hashes are verified.</p>}<ManifestInfo item={p}/></section>
     <Suspense fallback={<Blank>Loading voting controls…</Blank>}>
       {/* A replacement block can reuse the same action and track addresses with a different manifest. */}

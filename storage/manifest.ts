@@ -2,6 +2,7 @@ import { CID } from 'multiformats/cid'
 import * as raw from 'multiformats/codecs/raw'
 import * as multihash from 'multiformats/hashes/digest'
 import { bytesToHex, hexToBytes, sha256, type Hex } from 'viem'
+import { parseParameterSignature } from './parameterSignature.ts'
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
 export interface Manifest {
@@ -11,7 +12,7 @@ export interface Manifest {
   title: string
   description: string
   context?: Record<string, JsonValue>
-  action?: { topic: Hex; destination: Hex; data: Hex; values?: Hex[] }
+  action?: { topic: Hex; destination: Hex; data: Hex; values?: Hex[]; signature?: string }
 }
 
 export const MAX_MANIFEST_BYTES = 64 * 1024
@@ -43,7 +44,7 @@ function isJson(value: unknown, depth = 0): boolean {
   return isObject(value) && Object.values(value).every(item => isJson(item, depth + 1))
 }
 
-function validate(value: unknown): asserts value is Manifest {
+function validate(value: unknown, { allowLegacyParameter = false } = {}): asserts value is Manifest {
   if (!isObject(value) || value.version !== 1 || !['democracy','topic','proposal'].includes(String(value.kind)))
     throw new Error('Unsupported governance manifest kind or version.')
   if (typeof value.chainId !== 'number' || !Number.isSafeInteger(value.chainId) || value.chainId < 1)
@@ -60,12 +61,19 @@ function validate(value: unknown): asserts value is Manifest {
         typeof a.data !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(a.data))
       throw new Error('The proposal requires its exact topic, destination and calldata.')
     if (a.values !== undefined) {
+      let signatureSelector: Hex | undefined
+      if (a.signature === undefined) {
+        if (!allowLegacyParameter) throw new Error('A new parameter manifest requires a function signature.')
+      } else {
+        signatureSelector = parseParameterSignature(typeof a.signature === 'string' ? a.signature : '').selector
+      }
       if (a.data.length !== 10 || !Array.isArray(a.values) || a.values.length < 2 ||
           a.values.length > MAX_PARAMETER_CHOICES ||
           !a.values.every(v => typeof v === 'string' && bytes32.test(v)) ||
-          new Set(a.values.map(v => v.toLowerCase())).size !== a.values.length)
+          new Set(a.values.map(v => v.toLowerCase())).size !== a.values.length ||
+          signatureSelector !== undefined && signatureSelector.toLowerCase() !== a.data.toLowerCase())
         throw new Error('A parameter proposal requires a selector and 2 to 8 distinct 32-byte values.')
-    }
+    } else if (a.signature !== undefined) throw new Error('Only a parameter proposal can declare a function signature.')
   } else if (value.action !== undefined) throw new Error('Only proposals can declare executable actions.')
   const fields = ['version','kind','chainId','title','description','context','action']
   if (Object.keys(value).some(key => !fields.includes(key))) throw new Error('Unrecognized manifest field.')
@@ -83,7 +91,7 @@ export function encodeManifest(manifest: Manifest): Uint8Array<ArrayBuffer> {
 export function decodeManifest(data: Uint8Array): Manifest {
   if (data.length > MAX_MANIFEST_BYTES) throw new Error('Manifest exceeds 64 KiB.')
   const value: unknown = JSON.parse(decoder.decode(data))
-  validate(value)
+  validate(value, { allowLegacyParameter: true })
   return value
 }
 

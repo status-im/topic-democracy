@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { BaseError, concatHex, ContractFunctionRevertedError, ContractFunctionZeroDataError, encodeFunctionData, encodePacked, keccak256, parseEventLogs, sha256, zeroAddress, zeroHash } from 'viem';
 import type { Address, Hex, PublicClient } from 'viem';
 import { encodeManifest, digestForCid, MAX_PARAMETER_CHOICES } from '../../storage/manifest.ts';
+import { parseParameterSignature } from '../../storage/parameterSignature.ts';
 import type { Manifest } from '../../storage/manifest.ts';
 import { useGovernance } from '../governance.tsx';
 import { address, explain, field, hex, MetadataFields, PeriodFields, publishOrImport, readPolicy, uint, useAction, useVotingToken, WalletPrompt } from './common.tsx';
@@ -66,13 +67,14 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     setReview(undefined); setCreated(undefined);
     let destination = democracy.address;
     let data: Hex;
+    let signature: string | undefined;
     let values: Hex[] | undefined;
     let topicManifest: Manifest | undefined;
     const topicCid = field(form, 'topicCid');
     const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
     if (mode === 'parameter') {
       destination = address(field(form, 'destination'), 'destination');
-      data = hex(field(form, 'selector'), '4-byte function selector', 4);
+      ({ signature, selector: data } = parseParameterSignature(field(form, 'signature')));
       values = parameterValues(field(form, 'values'));
     } else if (mode === 'advanced') {
       destination = address(field(form, 'destination'), 'destination');
@@ -124,7 +126,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     const start = fixedStart ? uint(fixedStart, 'voting start', 1n) : undefined;
     if (start !== undefined) await checkedStart(start);
     setReview({ manifest: { version: 1, kind: 'proposal', chainId, title: field(form, 'title'), description: field(form, 'description'),
-      context: { democracy: democracy.address }, action: { topic: topic.id, destination, data, values } },
+      context: { democracy: democracy.address }, action: { topic: topic.id, destination, data, values, signature } },
       cid: field(form, 'cid'), topicManifest, topicCid, bond, guarded, start, needsAllowance: allowance < topic.stake, allowance, account });
   }
   async function approveStake(r: Review) {
@@ -187,9 +189,10 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
         {(mode === 'advanced' || mode === 'parameter') && <label>Destination contract<input name="destination" required spellCheck={false} /></label>}
         {mode === 'advanced' && <label>Calldata<textarea name="calldata" required placeholder="0x…" spellCheck={false} /></label>}
         {mode === 'parameter' && <>
-          <label>Function selector<input name="selector" required placeholder="0x12345678" spellCheck={false} /></label>
+          <label>Function signature claim<input name="signature" required placeholder="setLimit(uint256)" spellCheck={false} /></label>
+          <small>The signature must match the selector, but the target contract’s ABI is not verified. Confirm the function name and argument type against its source.</small>
           <label>Allowed values<textarea name="values" required rows={4} maxLength={1024} spellCheck={false} aria-describedby="value-format" /></label>
-          <small id="value-format">Enter 2 to {MAX_PARAMETER_CHOICES} distinct values for the function’s only argument, one per line. Use decimal uint256 numbers, addresses or 32-byte hex values.</small>
+          <small id="value-format">Use one static argument such as uint256, address, bool or bytes32. Enter 2 to {MAX_PARAMETER_CHOICES} distinct ABI words, one per line. Use decimal integers, addresses or 32-byte hex values.</small>
           <p>Vote on the parent proposal and approve any number of values. Among values that pass the topic quorum, the highest approval weight wins. A tie for first place, no passing value, parent rejection or a veto prevents execution.</p>
         </>}
         <label>Voting start block (optional)<input name="start" placeholder="Schedule automatically" inputMode="numeric" /></label>
@@ -197,7 +200,8 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
       </fieldset>
     </form>
     {review && action && <div className="review"><h3>Proposal review</h3>
-      <dl><dt>Destination</dt><dd>{action.destination}</dd><dt>Function selector</dt><dd>{action.data.length >= 10 ? action.data.slice(0, 10) : 'No selector'}</dd>
+      <dl><dt>Destination</dt><dd>{action.destination}</dd><dt>Function selector</dt><dd>{action.data.slice(0, 10)}</dd>
+        {action.signature && <><dt>Signature claim</dt><dd>{action.signature}</dd></>}
         <dt>Permission</dt><dd>Allowed by {topic.title}</dd><dt>Action simulation</dt><dd>Successful from the democracy address</dd>
         <dt>Stake</dt><dd>{String(topic.stake)} base units of {review.bond}</dd><dt>Voting starts</dt><dd>{review.start?.toString() ?? `Current block + ${topic.startDelay + 4n} at submission`}</dd></dl>
       {action.values ? <><h4>Exact calldata per choice</h4><ol>{action.values.map(value =>

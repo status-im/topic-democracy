@@ -82,6 +82,21 @@ it('rechecks the selected action when the topic changes to a fixed-only factory'
   expect(screen.queryByRole('option', { name: 'Choose a parameter' })).toBeNull();
 });
 
+it.each(['setLimit()', 'setLimit(uint256,bool)', 'setLimit(uint256[])'])(
+  'rejects parameter function signature %s before simulation', async signature => {
+    const { client } = await showForm(() => 8n);
+    client.simulateContract.mockClear();
+    fireEvent.change(screen.getByLabelText('Proposal name'), { target: { value: 'Invalid parameter action' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Action' }), { target: { value: 'parameter' } });
+    fireEvent.change(screen.getByLabelText('Destination contract'), { target: { value: address } });
+    fireEvent.change(screen.getByLabelText('Function signature claim'), { target: { value: signature } });
+    fireEvent.change(screen.getByLabelText('Allowed values'), { target: { value: '1\n2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review proposal' }));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/function signature/);
+    expect(client.simulateContract).not.toHaveBeenCalled();
+  }
+);
+
 function setup({ final = false, optionResult = () => final ? 2 : 0, firstWeight = () => 3n,
   deadline = () => 7300n, hash = toHex, values = parameter.values } = {}) {
   const client = {

@@ -35,7 +35,7 @@ export interface ProposalItem extends RecordMetadata {
   approval: Address;
   veto: Address;
   settled?: number;
-  action?: { destination: Address; data: Hex };
+  action?: { destination: Address; data: Hex; signature?: string };
   parameter?: { values: readonly Hex[]; tracks: readonly Address[]; selected?: Hex };
   verified: boolean;
 }

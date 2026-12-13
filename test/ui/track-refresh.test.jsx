@@ -7,7 +7,7 @@ import { useGovernance } from '../../app/governance.tsx';
 
 vi.mock('../../app/governance.tsx', () => ({ useGovernance: vi.fn() }));
 
-function vetoScenario(readResult) {
+function vetoScenario(readResult, end = 50n) {
   const [account, address, approval, veto, token] = [1, 2, 3, 4, 5].map(n => toHex(n, { size: 20 }));
   const transact = vi.fn();
   const client = {
@@ -18,7 +18,7 @@ function vetoScenario(readResult) {
         throw new ContractFunctionZeroDataError({ functionName });
       }
       const fields = {
-        blockStart: track === veto ? 50n : 1n, voteBlockEnd: 50n, signedRevealBlockEnd: 51n, tabulationBlockEnd: 51n,
+        blockStart: track === veto ? end : 1n, voteBlockEnd: end, signedRevealBlockEnd: end + 1n, tabulationBlockEnd: end + 1n,
         delegation: address, token, quorum: 2, decimals: 0, symbol: 'Token', result: 0, results: 0n,
         unfinishedCancellationBlock: 0n, totalSupplyAt: 100n, voteMap: 2
       };
@@ -76,4 +76,22 @@ it('keeps the known veto window when an older read fails before the latest one c
   await act(async () => latest.reject(Error('Current RPC error')));
   expect(screen.getByText('Current RPC error')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Retry track lookup' })).toBeTruthy();
+});
+
+it('keeps the known one-block veto window when a failed read has a newer block queued', async () => {
+  const older = Promise.withResolvers(), failed = Promise.withResolvers(), newest = Promise.withResolvers();
+  const { show, selectVeto, vote } = vetoScenario(block =>
+    block === 48n ? older.promise : block === 49n ? failed.promise : block === 50n ? newest.promise : 0, 51n);
+  const { rerender } = render(show(47n));
+  selectVeto();
+  await screen.findByRole('button', { name: 'Vote approve' });
+  await act(async () => rerender(show(48n)));
+  await act(async () => rerender(show(49n)));
+  await act(async () => rerender(show(50n)));
+  expect(vote()?.disabled).toBe(false);
+  await act(async () => failed.reject(Error('Outdated RPC error')));
+  expect(vote()?.disabled).toBe(false);
+  await act(async () => newest.resolve(0));
+  await act(async () => older.resolve(0));
+  expect(vote()?.disabled).toBe(false);
 });

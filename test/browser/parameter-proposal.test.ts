@@ -11,7 +11,8 @@ test('voters review the possible calls and settle only the winning parameter', {
   const [account] = await client.getAddresses();
   const democracy = addresses.Democracy;
   const destination = addresses.TestStatusNetwork;
-  const selector = toFunctionSelector('mint(uint256)');
+  const signature = 'mint(uint256)';
+  const selector = toFunctionSelector(signature);
   const abi = parseAbi(['function mint(uint256)', 'function balanceOf(address) view returns (uint256)']);
   const hash = await client.writeContract({ address: destination, abi, functionName: 'mint', args: [100n], account, gas: 300_000n });
   assert.equal((await client.waitForTransactionReceipt({ hash })).status, 'success');
@@ -30,7 +31,7 @@ test('voters review the possible calls and settle only the winning parameter', {
   await page.getByLabel('Proposal name').fill('Choose the community grant');
   await page.getByLabel('Action', { exact: true }).selectOption('parameter');
   await page.getByLabel('Destination contract').fill(account);
-  await page.getByLabel('Function selector').fill(selector);
+  await page.getByLabel('Function signature claim').fill(signature);
   await page.getByLabel('Allowed values').fill('17\n42');
   await button('Review proposal').click();
   await expect(page.getByRole('alert')).toContainText('must be a deployed contract', wait);
@@ -87,7 +88,7 @@ test('a replacement proposal resets the ballot batch and cannot reuse signatures
   const prepare = async (title: string, amounts: number[]) => {
     const values = amounts.map(n => toHex(n, { size: 32 }));
     const { digest } = await store.publish({ version: 1, kind: 'proposal', chainId: 31337, title, description: '',
-      context: { democracy }, action: { topic: zeroHash, destination, data, values } });
+      context: { democracy }, action: { topic: zeroHash, destination, data, values, signature: 'mint(uint256)' } });
     return async () => {
       const hash = await client.writeContract({ account, address: democracy, abi: governance, functionName: 'newParameterProposal',
         args: [zeroHash, destination, data, values, start, digest, bond], gas: 4_000_000n });
