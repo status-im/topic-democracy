@@ -44,9 +44,9 @@ test('a paired optimistic election executes after both reviews or refunds a canc
   await mineTo(approvalClose);
   await mined(veto.write.voteDirect([1], { account: voter }));
   const claim = { account: asserter, value: 101n };
-  await mined(approval.write.assertTally([[100n, 0n, 0n, 0n, 100n], 'approval', asserter], claim));
+  await mined(approval.write.assertTally([[100n, 0n, 0n, 0n, 0n, 100n], 'approval', asserter], claim));
   await mineTo(vetoClose);
-  await mined(veto.write.assertTally([[0n, 100n, 0n, 0n, 100n], 'veto', asserter], claim));
+  await mined(veto.write.assertTally([[0n, 100n, 0n, 0n, 0n, 100n], 'veto', asserter], claim));
   const lastReview = await veto.read.reviewEnd();
   assert.equal(lastReview, vetoClose + 1n + 5n);
   await mineTo(await approval.read.reviewEnd());

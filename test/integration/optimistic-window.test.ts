@@ -6,6 +6,7 @@ import { optimisticAbi } from '../../app/actions-ui/optimistic.ts';
 import { checkAssertionWindow, checkClaimWindow } from '../../app/actions-ui/proofSnapshot.ts';
 import { readFactory } from '../../app/actions-ui/spawnFactory.ts';
 import { exportElection } from '../../scripts/export-election.ts';
+import { legacyReader } from './legacyTrack.ts';
 import { startProofChain } from './proofChain.ts';
 
 const factoryAbi = parseAbi([
@@ -14,6 +15,24 @@ const factoryAbi = parseAbi([
 ]);
 const vote = parseAbi(['function voteDirect(uint8)']);
 const verifierAbi = parseAbi(['function IMAGE() view returns(bytes32)']);
+
+test('new proposals require a blank-aware implementation for both receipt electorates and claims', async t => {
+  const { client, deploy } = await startProofChain(t);
+  const reader = createPublicClient({ transport: custom({ request: client.request }), cacheTime: 0 });
+  const legacy = legacyReader(client);
+  const source = await deploy('MiniMeToken', [zeroAddress, zeroAddress, 0n, 'Votes', 0, 'V', true]);
+  const verifier = await deploy('JournalFixture', [], 'PackedProposal.t');
+  const image = await reader.readContract({ address: verifier, abi: verifierAbi, functionName: 'IMAGE' });
+  for (const factory of [
+    await deploy('VerifiedEnrolledProposalFactory', [source, verifier, image], 'PackedProposalFactory'),
+    await deploy('PackedProposalFactory', [source, verifier, image]),
+    await deploy('ProposalFactory', [await deploy('Proposal')])
+  ]) {
+    const at = await client.getBlockNumber();
+    await readFactory(reader, factory, at);
+    await assert.rejects(checkClaimWindow(legacy, source, factory, { tabulationDelay: '5', quorum: 1 }, at), /older .*tally format/);
+  }
+});
 
 test('the mined closing block includes the last vote even when the only posting slot is the next block', async t => {
   const { client, deploy, mineTo, mined } = await startProofChain(t);
@@ -29,10 +48,14 @@ test('the mined closing block includes the last vote even when the only posting 
     [source, false, verifier, image, zeroAddress, 8n, 4n, 3600n, 3600n, sender]) });
   const at = await client.getBlockNumber();
   const snapshot = await readFactory(reader, factory.address, at);
+  const legacy = legacyReader(client, snapshot.base);
+  await assert.rejects(readFactory(legacy, factory.address, at), /older optimistic tally format/);
+  await assert.rejects(checkClaimWindow(legacy, source, factory.address, { tabulationDelay: '5', quorum: 2 }, at),
+    /older optimistic tally format/);
   for (const delay of ['0', '1']) {
-    await assert.rejects(checkClaimWindow(reader, source, snapshot, delay, at), /at least 2 blocks/);
+    await assert.rejects(checkClaimWindow(reader, source, snapshot, { tabulationDelay: delay, quorum: 2 }, at), /at least 2 blocks/);
   }
-  await checkClaimWindow(reader, source, snapshot, '2', at);
+  await checkClaimWindow(reader, source, snapshot, { tabulationDelay: '2', quorum: 2 }, at);
   await checkAssertionWindow(reader, source, true, { ...snapshot.dispute!, reviewBlocks: 3599n }, '0', at);
 
   // Previously launched tracks cannot change their periods. New launches reserve a confirmation.
@@ -48,7 +71,7 @@ test('the mined closing block includes the last vote even when the only posting 
     const { report } = await exportElection(reader, address);
     assert.equal(report.approve, 40n);
     const posted = await mined(client.writeContract({ address, abi: optimisticAbi, functionName: 'assertTally',
-      args: [[report.approve, 0n, 0n, 0n, report.eligibleWeight], 'ipfs://tally', sender], value: 8n, account: sender, gas: 600_000n }));
+      args: [[report.approve, 0n, 0n, 0n, 0n, report.eligibleWeight], 'ipfs://tally', sender], value: 8n, account: sender, gas: 600_000n }));
     assert.equal(posted.blockNumber, close + delay);
   }
 });
@@ -74,8 +97,17 @@ test('the posting window allows for token approval and the required closing supp
   await checkAssertionWindow(reader, source, false, dispute, '3', at);
   await assert.rejects(checkAssertionWindow(reader, view, true, dispute, '3', at), /at least 4 blocks/);
   await checkAssertionWindow(reader, view, true, dispute, '4', at);
-  await assert.rejects(checkClaimWindow(reader, source, factory.address, '4', at), /at least 5 blocks/);
-  await checkClaimWindow(reader, source, factory.address, '5', at);
+  await assert.rejects(checkClaimWindow(reader, source, factory.address, { tabulationDelay: '4', quorum: 2 }, at), /at least 5 blocks/);
+  await checkClaimWindow(reader, source, factory.address, { tabulationDelay: '5', quorum: 2 }, at);
+
+  // An enrolled track can receive a blank, so a supply-based majority still needs time to prove supply.
+  const settings = await readFactory(reader, factory.address, at);
+  const enrolled = { ...settings, packed: { ...settings.packed!, enrolled: true } };
+  await checkClaimWindow(reader, source, enrolled, { tabulationDelay: '3', quorum: 2 }, at);
+  for (const quorum of [0, 1]) {
+    await assert.rejects(checkClaimWindow(reader, source, enrolled, { tabulationDelay: '4', quorum }, at), /at least 5 blocks/);
+    await checkClaimWindow(reader, source, enrolled, { tabulationDelay: '5', quorum }, at);
+  }
 
   const start = at + 1n, close = start + 4n;
   const receipt = await mined(factory.write.createProposal([source, graph, zeroHash, 5n, start, 4n, 2], { account }));
@@ -86,6 +118,6 @@ test('the posting window allows for token approval and the required closing supp
   await proveERC20Weight(reader, call => mined(client.writeContract({ ...call, account })), source, close);
   await mined(token.write.approve([address, 8n], { account }));
   const posted = await mined(client.writeContract({ address, abi: optimisticAbi, functionName: 'assertTally',
-    args: [[report.approve, 0n, 0n, 0n, report.eligibleWeight], 'ipfs://tally', account], account, gas: 600_000n }));
+    args: [[report.approve, 0n, 0n, 0n, 0n, report.eligibleWeight], 'ipfs://tally', account], account, gas: 600_000n }));
   assert.equal(posted.blockNumber, close + 5n);
 });

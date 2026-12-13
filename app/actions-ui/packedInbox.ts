@@ -1,17 +1,19 @@
 import { concatHex, keccak256, parseAbi, toHex } from 'viem';
 import type { Address, Hex, PublicClient } from 'viem';
+import { Blank } from '../../utils/signedVote.ts';
 import type { SignedBallot } from './ballotFiles.ts';
+import { supportsBlank } from './contracts.ts';
 
 export const packedAbi = parseAbi([
   'function enrollmentRequired() view returns (bool)', 'function enrolled(address) view returns (bool)',
-  'function enroll(address[])', 'function submitBallots(bytes)', 'function countHolders(address[])',
+  'function enroll(address[])', 'function enrollAndVote(uint8)', 'function submitBallots(bytes)', 'function countHolders(address[])',
   'function processBatchRange(uint256,bytes,uint256)', 'function batchHash(uint256) view returns (bytes32)',
   'function pinSnapshot()', 'function inboxCount() view returns (uint256)', 'function batchCount() view returns (uint256)',
   'function blockStart() view returns (uint256)', 'function voteBlockEnd() view returns (uint256)',
   'function processedRecords(uint256) view returns (uint256)', 'function counted(address) view returns (bool)',
   'function imageId() view returns (bytes32)', 'function snapshotHash() view returns (bytes32)',
-  'function journalDigest(uint256[5]) view returns (bytes32)',
-  'function submitTallyProof(bytes,uint256,uint256,uint256,uint256,uint256)',
+  'function journalDigest(uint256[6]) view returns (bytes32)',
+  'function submitTallyProof(bytes,uint256,uint256,uint256,uint256,uint256,uint256)',
   'event BallotBatch(uint256 indexed batch,bytes32 indexed bodyHash,bytes records)'
 ]);
 
@@ -22,8 +24,13 @@ export function packBallots(votes: readonly Pick<SignedBallot, 'choice' | 'signa
 type LocatedBatch = { batch: bigint; records: Hex; record: number; blockNumber: bigint };
 const incomplete = 'The RPC returned incomplete or inconsistent inbox history. Retry with an RPC that serves this track’s logs.';
 
-async function searchInbox(client: PublicClient, proposal: Address, position?: bigint, needle?: string) {
+async function searchInbox(client: PublicClient, proposal: Address, position?: bigint, vote?: SignedBallot) {
   const anchor = await client.getBlock({ blockTag: 'latest' });
+  // A legacy inbox can commit a mixed batch and skip its blank records during replay.
+  if (vote?.choice === Blank && !await supportsBlank(client, client.chain?.id ?? await client.getChainId(), proposal, anchor.number)) {
+    throw Error('This track does not accept blank votes.');
+  }
+  const needle = vote && packBallots([vote]).slice(2).toLowerCase();
   const query = { address: proposal, abi: packedAbi, blockNumber: anchor.number };
   const [start, end, count] = await Promise.all([
     client.readContract({ ...query, functionName: 'blockStart' }), client.readContract({ ...query, functionName: 'voteBlockEnd' }),
@@ -92,7 +99,7 @@ async function searchInbox(client: PublicClient, proposal: Address, position?: b
 }
 
 export function findBallotReceipt(client: PublicClient, proposal: Address, vote: SignedBallot, position?: bigint) {
-  return searchInbox(client, proposal, position, packBallots([vote]).slice(2).toLowerCase());
+  return searchInbox(client, proposal, position, vote);
 }
 
 export async function publishedBatch(client: PublicClient, proposal: Address, position: bigint): Promise<Hex> {

@@ -53,8 +53,44 @@ async function openForm(t: TestContext, separateBond = false) {
       requests.push([method, params[1]]);
     }
   });
-  return { account, client, page, press, publishUrl, requests, child, bond };
+  return { account, addresses, client, page, press, publishUrl, requests, child, bond };
 }
+
+test('changing either proposal implementation during publication requires a new review', { timeout: 90_000 }, async t => {
+  const { account, addresses, client, page, press, publishUrl, requests } = await openForm(t);
+  const abi = parseAbi(['function base() view returns (address)', 'function setImplementation(address)']);
+  const current = addresses.ProposalFactory;
+  const selected = addresses.EnrolledProposalFactory;
+  const enrolled = await client.readContract({ address: selected, abi, functionName: 'base' });
+  async function rotate(address: Address, model: Address) {
+    const hash = await client.writeContract({ address, abi, functionName: 'setImplementation', account, args: [model] });
+    assert.equal((await client.waitForTransactionReceipt({ hash })).status, 'success');
+  }
+  async function expectBlocked(address: Address, model: Address) {
+    await press('Review proposal');
+    await expect(page.getByRole('button', { name: 'Submit proposal' })).toBeEnabled(wait);
+    await page.route(publishUrl, async route => {
+      await rotate(address, model);
+      await route.continue();
+    }, { times: 1 });
+    await press('Submit proposal');
+    const opened = page.getByRole('link', { name: 'Open proposal' });
+    await expect(page.getByRole('alert').or(opened)).toBeVisible(wait);
+    assert.deepEqual(requests, []);
+    await expect(page.getByRole('alert')).toContainText(/implementation changed/i);
+    await expect(opened).toHaveCount(0);
+  }
+  await expectBlocked(current, enrolled);
+  await rotate(current, addresses.Proposal);
+  await page.getByLabel('Action', { exact: true }).selectOption('topic');
+  await page.getByLabel('New topic name').fill('Local rules');
+  await page.getByText('Initial permission and pinned topic manifest', { exact: true }).click();
+  await page.getByLabel('Proposal factory address').fill(selected);
+  await expectBlocked(selected, addresses.Proposal);
+  await press('Review proposal');
+  await press('Submit proposal');
+  await expect(page.getByRole('link', { name: 'Open proposal' })).toBeVisible(wait);
+});
 
 test('a manual start that expires while publishing is rejected before the wallet signs', { timeout: 90_000 }, async t => {
   const { account, client, page, press, publishUrl, requests } = await openForm(t);

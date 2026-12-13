@@ -5,7 +5,8 @@ import { expect } from '@playwright/test';
 import { encodeFunctionData, getAddress, parseAbi, zeroAddress, zeroHash, type Abi, type Hex } from 'viem';
 import { governance, tokenAbi, track } from '../../app/actions-ui/contracts.ts';
 import { optimisticAbi, Phase } from '../../app/actions-ui/optimistic.ts';
-import { packedAbi } from '../../app/actions-ui/packedInbox.ts';
+import { packedAbi, packBallots } from '../../app/actions-ui/packedInbox.ts';
+import { ballot } from '../../utils/signedVote.ts';
 import { dashboardFixture } from './fixture.ts';
 
 test('a democracy accepts an uncontested approval, corrects a challenged veto and withdraws its ERC-20 bond credits', { timeout: 120_000 }, t => election(t, false));
@@ -130,9 +131,19 @@ test('preapproval requires a possible assertion and respects a closing hash pinn
 async function election(t: TestContext, native: boolean) {
   const { client, collateral, voter, asserter, holder, mined, mineTo, page, wait, press, panel, bonded, link, approval, veto, close } =
     await openElection(t, native ? 'native' : 'token');
-  await mineTo(close + 1n);
   await link.click();
-  for (const [label, value] of [['Approve', '9'], ['Reject', '0'], ['Conflict', '0'], ['Unrepresented', '0'], ['Eligible weight', '9']]) {
+  await expect(page.getByText(/Your wallet is not enrolled/)).toBeVisible(wait);
+  await press('Vote blank');
+  const recorded = panel('Approval').locator('dt', { hasText: 'Your recorded ballot' }).locator('+ dd');
+  await expect(recorded).toHaveText('Blank', wait);
+  await press('Enroll my wallet');
+  await expect(page.getByText('Your wallet is enrolled on this track.')).toBeVisible(wait);
+  const signature = await client.signTypedData({ ...ballot(client.chain.id, approval, 2), account: holder });
+  await mined(client.writeContract({ address: approval, abi: packedAbi, functionName: 'submitBallots',
+    args: [packBallots([{ choice: 2, signature }])], account: holder }));
+  await mineTo(close + 1n);
+  await expect(recorded).toHaveText('Blank', wait);
+  for (const [label, value] of [['Approve', '9'], ['Reject', '0'], ['Conflict', '0'], ['Blank', '4'], ['Unrepresented', '0'], ['Eligible weight', '13']]) {
     await page.getByLabel(label + ' total', { exact: true }).fill(value);
   }
   await page.getByLabel('Evidence location').fill('ipfs://approval-evidence');
@@ -141,6 +152,7 @@ async function election(t: TestContext, native: boolean) {
   await expect(panel('Approval').getByText('Assertion under review', { exact: true })).toBeVisible(wait);
   await expect(panel('Veto').getByText('Awaiting tally', { exact: true })).toBeVisible(wait);
   await expect(bonded.getByText('ipfs://approval-evidence')).toBeVisible();
+  await expect(bonded.locator('dt', { hasText: /^Blank$/ }).locator('+ dd')).toHaveText('4');
   await expect(bonded.locator('dt', { hasText: 'Dispute treasury' }).locator('+ dd')).toHaveText(getAddress(holder));
   await expect(bonded.locator('dt', { hasText: 'Assertion reviewer' }).locator('+ dd')).toHaveText(getAddress(voter));
   assert.equal(await client.readContract({ address: approval, abi: track, functionName: 'results', args: [2] }), 0n);
@@ -152,7 +164,7 @@ async function election(t: TestContext, native: boolean) {
     await mined(client.writeContract({ address: collateral, abi: tokenAbi, account: asserter, functionName: 'approve', args: [veto, 100n], gas: 300_000n }));
   }
   await mined(client.writeContract({ address: veto, abi: optimisticAbi, account: asserter, functionName: 'assertTally',
-    args: [[3n, 0n, 0n, 0n, 3n], 'ipfs://veto-evidence', asserter], value: native ? 100n : 0n, gas: 1_000_000n }));
+    args: [[3n, 0n, 0n, 0n, 0n, 3n], 'ipfs://veto-evidence', asserter], value: native ? 100n : 0n, gas: 1_000_000n }));
   const lastChallenge = await client.readContract({ address: veto, abi: optimisticAbi, functionName: 'reviewEnd' });
   if (!native) await mineTo(lastChallenge - 1n);
   await press('Post bonded challenge');
@@ -175,9 +187,11 @@ async function election(t: TestContext, native: boolean) {
   await page.getByLabel('Ballot track').selectOption('approval');
   await press('Finalize track');
   await expect(panel('Approval').getByText('Accepted after review', { exact: true })).toBeVisible(wait);
+  await expect(recorded).toHaveText('Blank', wait);
   await expect(panel('Approval').getByText('Asserted eligible weight', { exact: true })).toBeVisible();
   await expect(panel('Approval').getByText('Counted weight', { exact: true })).toHaveCount(0);
   assert.equal(await client.readContract({ address: approval, abi: optimisticAbi, functionName: 'phase' }), Phase.Accepted);
+  assert.equal(await client.readContract({ address: approval, abi: track, functionName: 'results', args: [4] }), 4n);
   await page.getByLabel('Ballot track').selectOption('veto');
   await press('Finalize track');
   await expect(panel('Veto').getByText('Rejected', { exact: true })).toBeVisible(wait);

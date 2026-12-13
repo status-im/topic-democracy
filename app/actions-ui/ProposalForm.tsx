@@ -9,10 +9,12 @@ import type { TopicProps } from './common.tsx';
 import { governance, tokenAbi } from './contracts.ts';
 import { simulateAction } from './actionSimulation.ts';
 import { useERC20Weight } from './useERC20Weight.ts';
+import { readFactory } from './spawnFactory.ts';
 import { checkClaimWindow } from './proofSnapshot.ts';
 
 type Review = { manifest: Manifest; cid: string; topicManifest?: Manifest; topicCid: string; bond: Address; guarded: boolean;
-  destination: Address; data: Hex; start?: bigint; needsAllowance: boolean; allowance: bigint; account?: Address };
+  destination: Address; data: Hex; start?: bigint; needsAllowance: boolean; allowance: bigint; account?: Address;
+  currentFactory: Awaited<ReturnType<typeof readFactory>>; newTopicFactory?: Awaited<ReturnType<typeof readFactory>> };
 
 async function readBond(client: PublicClient, democracy: Address, blockNumber?: bigint) {
   const contract = { abi: governance, address: democracy, blockNumber };
@@ -55,6 +57,8 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     let topicManifest: Manifest | undefined;
     const topicCid = field(form, 'topicCid');
     const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
+    const currentFactory = await readFactory(client, topic.proposalFactory, blockNumber);
+    let newTopicFactory: Review['newTopicFactory'];
     if (mode === 'advanced') {
       destination = address(field(form, 'destination'), 'destination');
       data = hex(field(form, 'calldata'), 'calldata');
@@ -72,7 +76,8 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
       const policy = readPolicy(form);
       const proposalFactory = address(field(form, 'proposalFactory') || topic.proposalFactory, 'proposal factory');
       const source = await client.readContract({ address: democracy.address, abi: governance, functionName: 'token', blockNumber });
-      await checkClaimWindow(client, source, proposalFactory, policy.tabulationDelay, blockNumber);
+      if (currentFactory.address !== proposalFactory) newTopicFactory = await readFactory(client, proposalFactory, blockNumber);
+      await checkClaimWindow(client, source, newTopicFactory ?? currentFactory, policy, blockNumber);
       const dests: Address[] = [], sigs: Hex[] = [];
       if (field(form, 'destination') || field(form, 'selector')) {
         dests.push(address(field(form, 'destination'), 'permission destination', true));
@@ -98,10 +103,22 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
     if (start !== undefined) await checkedStart(start);
     setReview({ manifest: { version: 1, kind: 'proposal', chainId, title: field(form, 'title'), description: field(form, 'description'),
       context: { democracy: democracy.address }, action: { topic: topic.id, destination, data } },
-      cid: field(form, 'cid'), topicManifest, topicCid, bond, guarded, destination, data, start, needsAllowance: allowance < topic.stake, allowance, account });
+      cid: field(form, 'cid'), topicManifest, topicCid, bond, guarded, destination, data, start, needsAllowance: allowance < topic.stake,
+      allowance, account, currentFactory, newTopicFactory });
+  }
+  async function recheckFactories(r: Review) {
+    // Either controller can rotate its implementation while a manifest is being published.
+    const block = await client.getBlockNumber({ cacheTime: 0 });
+    const [active] = await Promise.all([
+      client.readContract({ address: democracy.address, abi: governance, functionName: 'topicInfo', args: [topic.id], blockNumber: block }),
+      readFactory(client, r.currentFactory.address, block, r.currentFactory),
+      r.newTopicFactory && readFactory(client, r.newTopicFactory.address, block, r.newTopicFactory)
+    ]);
+    if (active.proposalFactory !== r.currentFactory.address) throw Error('The topic factory changed. Review the proposal again.');
   }
   async function approveStake(r: Review) {
     if (!account || r.account !== account) throw Error('Review again with the connected wallet.');
+    await recheckFactories(r);
     const desired = r.allowance > 0n ? 0n : topic.stake;
     if ((await readBond(client, democracy.address)).bond !== r.bond) throw Error('The proposal bond asset changed. Review the proposal again.');
     await transact({ address: r.bond, abi: tokenAbi, functionName: 'approve', args: [democracy.address, desired], optionalApprovalReturn: true });
@@ -113,6 +130,7 @@ export function ProposalForm({ democracy, topic }: TopicProps) {
   async function submit(r: Review) {
     if (r.topicManifest) await publishOrImport(storage, r.topicManifest, r.topicCid);
     const ref = await publishOrImport(storage, r.manifest, r.cid);
+    await recheckFactories(r);
     const start = await checkedStart(r.start);
     const call = { address: democracy.address, abi: governance, blockTag: 'pending' as const };
     const args = [topic.id, r.destination, r.data, start, ref.digest] as const;

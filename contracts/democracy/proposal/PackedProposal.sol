@@ -114,13 +114,21 @@ contract PackedProposal is Proposal {
     /// @notice Anyone may sponsor a holder's admission before the deadline. Delegates need no enrollment to vote.
     function enroll(address[] calldata holders) external votingPeriod {
         if (!enrollmentRequired) revert UnsupportedEntry();
-        for (uint256 i; i < holders.length; ++i) {
-            address holder = holders[i];
-            if (enrolled[holder]) continue;
-            enrolled[holder] = true;
-            ++enrolledCount;
-            emit HolderEnrolled(holder);
-        }
+        for (uint256 i; i < holders.length; ++i) _enroll(holders[i]);
+    }
+
+    /// @notice Count the caller's own balance even when only one voting block is available.
+    function enrollAndVote(Vote choice) external {
+        if (!enrollmentRequired) revert UnsupportedEntry();
+        voteDirect(choice);
+        _enroll(msg.sender);
+    }
+
+    function _enroll(address holder) private {
+        if (enrolled[holder]) return;
+        enrolled[holder] = true;
+        ++enrolledCount;
+        emit HolderEnrolled(holder);
     }
 
     function pinSnapshot() public returns (bytes32 hash) {
@@ -152,18 +160,20 @@ contract PackedProposal is Proposal {
         uint256 first = processedRecords[index];
         if (first == count) return;
         uint256 last = first + (maxRecords < count - first ? maxRecords : count - first);
-        bytes32 yes = voteHash(Vote.Approve);
-        bytes32 no = voteHash(Vote.Reject);
+        bytes32[5] memory digests;
+        digests[uint8(Vote.Reject)] = voteHash(Vote.Reject);
+        digests[uint8(Vote.Approve)] = voteHash(Vote.Approve);
+        digests[uint8(Vote.Blank)] = voteHash(Vote.Blank);
         for (uint256 i = first; i < last; ++i) {
             uint256 offset = i * RECORD_SIZE;
             uint8 choice = uint8(records[offset]);
-            if (choice != uint8(Vote.Approve) && choice != uint8(Vote.Reject)) continue;
+            if (!_isChoice(choice)) continue;
             bytes32 r = bytes32(records[offset + 1:offset + 33]);
             bytes32 s = bytes32(records[offset + 33:offset + 65]);
             uint8 v = uint8(records[offset + 65]);
             if (v < 2) v += 27;
             if ((v != 27 && v != 28) || uint256(s) > HALF_ORDER) continue;
-            address who = ecrecover(choice == uint8(Vote.Approve) ? yes : no, v, r, s);
+            address who = ecrecover(digests[choice], v, r, s);
             if (who == address(0)) continue;
             RecordedBallot storage b = ballots[who];
             if (b.direct || b.choice == Vote.Conflict || b.choice == Vote(choice)) continue;
@@ -225,8 +235,8 @@ contract PackedProposal is Proposal {
         emit Claimed(choice, representative, holder);
     }
 
-    /// @dev Totals in approve, reject, conflict, unrepresented, supply order. All journal words use standard ABI.
-    function journalDigest(uint256[5] memory totals) public view returns (bytes32) {
+    /// @dev Totals in approve, reject, conflict, blank, unrepresented, eligible weight order. All journal words use standard ABI.
+    function journalDigest(uint256[6] memory totals) public view returns (bytes32) {
         return sha256(
             abi.encode(
                 block.chainid,
@@ -249,12 +259,13 @@ contract PackedProposal is Proposal {
         uint256 approve,
         uint256 reject,
         uint256 conflict,
+        uint256 blank,
         uint256 missing,
-        uint256 supply
+        uint256 eligibleWeight
     ) external tallyOpen {
         if (address(verifier) == address(0)) revert InvalidProofConfiguration();
         pinSnapshot();
-        uint256[5] memory totals = [approve, reject, conflict, missing, supply];
+        uint256[6] memory totals = [approve, reject, conflict, blank, missing, eligibleWeight];
         _validateTotals(totals);
         bytes32 journal = journalDigest(totals);
         verifier.verify(seal, imageId, journal);
@@ -269,19 +280,19 @@ contract PackedProposal is Proposal {
         return true;
     }
 
-    function _validateTotals(uint256[5] memory totals) internal view {
-        if (
-            totals[0] + totals[1] + totals[2] + totals[3] != totals[4]
-                || (!enrollmentRequired && totals[4] != token.totalSupplyAt(voteBlockEnd))
-        ) revert TallyNotReady();
+    function _validateTotals(uint256[6] memory totals) internal view {
+        if (totals[0] + totals[1] + totals[2] + totals[3] + totals[4] != totals[5]) revert TallyNotReady();
+        // Enrolled proofs establish coverage by membership, like recounts. Only finalization needs quorum supply.
+        if (!enrollmentRequired && totals[5] != token.totalSupplyAt(voteBlockEnd)) revert TallyNotReady();
     }
 
-    function _recordTotals(uint256[5] memory totals) internal {
+    function _recordTotals(uint256[6] memory totals) internal {
         results[uint8(Vote.Approve)] = totals[0];
         results[uint8(Vote.Reject)] = totals[1];
         results[uint8(Vote.Conflict)] = totals[2];
-        unrepresented = totals[3];
-        coveredWeight = totals[4];
+        results[uint8(Vote.Blank)] = totals[3];
+        unrepresented = totals[4];
+        coveredWeight = totals[5];
     }
 
     function _onProofVerified(bytes32) internal virtual {}

@@ -4,6 +4,66 @@ pragma solidity 0.9.0;
 import {GovernanceFixture, IProposal, Proposal} from "./GovernanceFixture.sol";
 
 contract ProposalLifecycleTest is GovernanceFixture {
+    function testRoundedBalancesCannotApproveATieOrExhaustTheQuorumSupply() public {
+        _mint(voter, 1);
+        _mint(delegate, 1);
+        address abstainer = makeAddr("abstainer");
+        _mint(abstainer, 100);
+        for (uint8 i; i < 2; ++i) {
+            Proposal p = _newProposal(IProposal.QuorumType(i), vm.getBlockNumber(), 5);
+            _vote(p, voter, YES);
+            _vote(p, delegate, NO);
+            _vote(p, abstainer, BLANK);
+            _tabulation(p);
+            p.tabulateDirect(voter);
+            p.tabulateDirect(abstainer);
+            // Individually rounded balances can exceed the token's reported supply.
+            bytes memory query = abi.encodeCall(token.totalSupplyAt, (p.voteBlockEnd()));
+            vm.mockCall(address(token), query, abi.encode(uint256(100)));
+            assertEq(uint8(p.calculateResult()), uint8(NO), "empty denominator");
+            p.tabulateDirect(delegate);
+            vm.mockCall(address(token), query, abi.encode(uint256(101)));
+            assertEq(uint8(p.calculateResult()), uint8(NO), "tie with a positive denominator");
+            vm.mockCall(address(token), query, abi.encode(uint256(99)));
+            _finalize(p);
+            assertFalse(p.isApproved());
+        }
+    }
+
+    function testFuzzIncreasingBlankCannotOverturnTiesOrRejections(
+        uint64 approvalWeight,
+        uint64 extraRejections,
+        uint64 extraBlank,
+        bool tied
+    ) public {
+        uint256 approvals = uint256(approvalWeight) + 1;
+        uint256 rejects = tied ? approvals : approvals + extraRejections + 1;
+        uint256 blank = approvals + extraBlank;
+        address abstainer = makeAddr("abstainer");
+        _mint(voter, approvals);
+        _mint(delegate, rejects);
+        _mint(abstainer, blank);
+
+        for (uint8 i; i < 2; ++i) {
+            Proposal p = _newProposal(IProposal.QuorumType(i), vm.getBlockNumber(), 5);
+            _vote(p, voter, YES);
+            _vote(p, delegate, NO);
+            _vote(p, abstainer, BLANK);
+            _tabulation(p);
+            p.tabulateDirect(voter);
+            p.tabulateDirect(delegate);
+
+            // Rounded balances can exceed reported supply. Counting blank leaves a quorum base equal to approvals.
+            vm.mockCall(
+                address(token), abi.encodeCall(token.totalSupplyAt, (p.voteBlockEnd())), abi.encode(approvals + blank)
+            );
+            assertEq(uint8(p.calculateResult()), uint8(NO), "before counting blank");
+            p.tabulateDirect(abstainer);
+            assertEq(p.results(uint8(BLANK)), blank);
+            assertEq(uint8(p.calculateResult()), uint8(NO), "after counting blank");
+        }
+    }
+
     function testSupplyQuorumsCanRejectWithoutASnapshotOnlyWithZeroApprovalWeight() public {
         _mint(voter, 8);
         _checkMissingSupply(IProposal.QuorumType.Absolute);
@@ -138,22 +198,29 @@ contract ProposalLifecycleTest is GovernanceFixture {
         assertFalse(p.isApproved());
     }
 
-    function testFuzzQuorumsUseTheVotingEndSnapshot(uint64 approvals, uint64 rejects, uint64 abstentions) public {
+    function testFuzzQuorumsUseTheVotingEndSnapshot(uint64 approvals, uint64 rejects, uint64 absent, uint64 blank)
+        public
+    {
         _mint(voter, approvals);
         _mint(delegate, rejects);
-        _mint(defaultVoter, abstentions);
+        _mint(defaultVoter, absent);
+        address abstainer = makeAddr("abstainer");
+        _mint(abstainer, blank);
         Proposal[3] memory proposals;
         for (uint8 i; i < 3; ++i) {
             proposals[i] = _newProposal(IProposal.QuorumType(i), vm.getBlockNumber(), 5);
             _vote(proposals[i], voter, YES);
             _vote(proposals[i], delegate, NO);
+            _vote(proposals[i], abstainer, BLANK);
         }
         _tabulation(proposals[0]);
         _mint(voter, 1000); // The post-snapshot balance must not affect the vote or supply denominator.
-        uint256 supply = uint256(approvals) + rejects + abstentions;
+        uint256 supply = uint256(approvals) + rejects + absent;
         for (uint256 i; i < 3; ++i) {
             proposals[i].tabulateDirect(voter);
             proposals[i].tabulateDirect(delegate);
+            proposals[i].tabulateDirect(abstainer);
+            assertEq(proposals[i].results(uint8(BLANK)), blank);
             assertEq(proposals[i].results(uint8(YES)), approvals);
             assertEq(proposals[i].results(uint8(NO)), rejects);
         }

@@ -1,4 +1,5 @@
-import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, parseAbi } from 'viem';
+import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, hashTypedData, parseAbi, type Address, type PublicClient } from 'viem';
+import { ballot, Blank } from '../../utils/signedVote.ts';
 
 // An optional ABI probe may revert or return no data. Transport failures leave the policy unknown.
 export function unsupportedRead(error: unknown): undefined {
@@ -14,6 +15,7 @@ export const factory = parseAbi([
 ]);
 
 export const governance = parseAbi([
+  'function topicInfo(bytes32) view returns ((bytes32 parent,address approveDelegation,address vetoDelegation,address proposalFactory,uint256 stakeValue,uint8 quorum,uint256 startBlockDelay,uint256 votingBlockDelay,uint256 tabulationBlockDelay))',
   'function token() view returns (address)',
   'function bondAsset() view returns (address)',
   'function setBondAsset(address)',
@@ -43,8 +45,10 @@ export const tokenAbi = parseAbi([
   'function balanceOfAt(address,uint256) view returns (uint256)'
 ]);
 
+export const voteLabels = ['', 'Reject', 'Approve', 'Conflict', 'Blank'] as const;
 export const track = parseAbi([
   'function voteDirect(uint8)', 'function voteSigned(bytes32)',
+  'function getVoteHash(uint8) view returns (bytes32)',
   'function tabulateDirect(address)', 'function tabulateDelegated(address,bool)',
   'function tabulateSigned(uint8,uint256,bytes32[],bytes)',
   'function signatures(uint256) view returns (bytes32)', 'function finalize()',
@@ -56,3 +60,9 @@ export const track = parseAbi([
   'function quorum() view returns (uint8)', 'function results(uint8) view returns (uint256)',
   'event VoteSignatures(uint256 position,bytes32 merkleTree)'
 ]);
+
+// Older packed inboxes can accept a record they will silently skip during replay.
+export async function supportsBlank(client: PublicClient, chainId: number, address: Address, blockNumber: bigint) {
+  const digest = await client.readContract({ address, abi: track, functionName: 'getVoteHash', args: [Blank], blockNumber }).catch(unsupportedRead);
+  return digest === hashTypedData(ballot(chainId, address, Blank));
+}

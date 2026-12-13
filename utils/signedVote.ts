@@ -1,7 +1,15 @@
 import { concatHex, hashTypedData, isHex, keccak256 } from 'viem';
 import type { Address, Hex } from 'viem';
 
-export function ballot(chainId: number, proposal: Address, choice: 1 | 2) {
+// Null (0) and Conflict (3) are tally states, never ballot choices.
+export const Blank = 4;
+export type Choice = 1 | 2 | typeof Blank;
+export function isChoice(value: unknown): value is Choice {
+  return value === 1 || value === 2 || value === Blank;
+}
+
+export function ballot(chainId: number, proposal: Address, choice: Choice) {
+  if (!isChoice(choice)) throw Error('Invalid ballot choice');
   return {
     domain: { name: 'Topic Democracy', version: '1', chainId, verifyingContract: proposal },
     types: { Ballot: [{ name: 'choice', type: 'uint8' }] },

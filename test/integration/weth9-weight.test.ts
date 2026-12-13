@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { createPublicClient, custom, getContract, keccak256, parseAbi, parseEventLogs, toFunctionSelector, zeroAddress, zeroHash, type Hash, type Hex } from 'viem';
 import { mainnetWETH9CodeHash, prepareWETH9Adapter, proveERC20Weight, storageWeightAbi } from '../../app/actions-ui/erc20Proof.ts';
-import type { SubmitProof } from '../../app/actions-ui/proofSnapshot.ts';
+import { checkClaimWindow, type SubmitProof } from '../../app/actions-ui/proofSnapshot.ts';
 import { startProofChain } from './proofChain.ts';
 
 test('WETH9 proofs keep unattributed ETH out of holder weight while preserving the reported quorum denominator', async t => {
@@ -34,6 +34,16 @@ test('WETH9 proofs keep unattributed ETH out of holder weight while preserving t
   const hash = keccak256((await client.getCode({ address: token }))!);
   await assert.rejects(prepareWETH9Adapter(reader, submit, registry, token, zeroHash), /reviewed code hash/);
   const adapter = await prepareWETH9Adapter(reader, submit, registry, token, hash);
+  const verifier = await deploy('JournalFixture', [], 'PackedProposal.t');
+  const image = await reader.readContract({ address: verifier, abi: parseAbi(['function IMAGE() view returns(bytes32)']), functionName: 'IMAGE' });
+  const bondToken = await deploy('TestToken');
+  for (const [collateral, minimum] of [[zeroAddress, 3], [bondToken, 4]] as const) {
+    const factory = await deploy('OptimisticProposalFactory', [adapter, true, verifier, image, collateral, 8n, 4n, 3600n, 3600n, relayer]);
+    const at = await client.getBlockNumber();
+    const check = (blocks: number) => checkClaimWindow(reader, adapter, factory, { tabulationDelay: String(blocks), quorum: 1 }, at);
+    await check(minimum);
+    await assert.rejects(check(minimum - 1), new RegExp('at least ' + minimum + ' blocks'));
+  }
   assert.equal(await prepareWETH9Adapter(reader, submit, registry, token, hash), adapter);
   const enrolledOnly = [adapter];
   if (hash === mainnetWETH9CodeHash) {

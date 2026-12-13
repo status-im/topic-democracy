@@ -1,5 +1,5 @@
 import { parseAbi, type Address, type Hex, type PublicClient } from 'viem';
-import { unsupportedRead } from './contracts.ts';
+import { supportsBlank, unsupportedRead } from './contracts.ts';
 import { readDisputePolicy, type DisputePolicy } from './optimistic.ts';
 
 export const factoryAbi = parseAbi(['constructor(address source,address verifier,bytes32 imageId)', 'function base() view returns (address)', 'function controller() view returns (address)']);
@@ -44,6 +44,11 @@ export async function readFactory(client: PublicClient, address: Address, blockN
     ]);
     packed = { source, enrolled, verifier, imageId };
     dispute = policy;
+  }
+  // Never offer a new election whose ballots or receipts this dashboard cannot submit.
+  if (!await supportsBlank(client, await client.getChainId(), base, blockNumber)) {
+    const format = dispute ? 'optimistic tally' : 'tally';
+    throw Error(`This factory uses the older ${format} format. Use its original dashboard or select an updated factory.`);
   }
   if (previous && !sameSettings(previous.packed, packed)) throw Error('The tally policy changed. Review the updated launch before submitting.');
   if (previous && !sameDispute(previous.dispute, dispute)) throw Error('The dispute policy changed. Review the updated launch before submitting.');

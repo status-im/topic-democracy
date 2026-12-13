@@ -15,6 +15,7 @@ import { packedAbi, packBallots } from '../../app/actions-ui/packedInbox.ts';
 import { relayConfig } from '../../relayer/config.ts';
 import { startRelayer } from '../../relayer/server.ts';
 import { ballot } from '../../utils/signedVote.ts';
+import { useLegacyTrack } from '../integration/legacyTrack.ts';
 import { startProofChain } from '../integration/proofChain.ts';
 
 test('sponsors valid HTTP submissions, preserves opposing votes and serves durable receipts from the CLI after restart', { timeout: 30_000 }, async t => {
@@ -32,10 +33,10 @@ test('sponsors valid HTTP submissions, preserves opposing votes and serves durab
   const creation = await mined(factory.write.createProposal([asset, graph, zeroHash, 4n, start, duration, 2], { account: payer }));
   const track = parseEventLogs({ abi: factory.abi, eventName: 'InstanceCreated', logs: creation.logs })[0].args.instance;
   const alice = privateKeyToAccount(generatePrivateKey()), bob = privateKeyToAccount(generatePrivateKey());
-  const vote = async (signer: typeof alice, choice: 1 | 2): Promise<SignedBallot> => ({
+  const vote = async (signer: typeof alice, choice: SignedBallot['choice']): Promise<SignedBallot> => ({
     voter: signer.address, choice, signature: await signer.signTypedData(ballot(chainId, track, choice))
   });
-  const [a, b, conflict, extra] = await Promise.all([vote(alice, 2), vote(bob, 1), vote(alice, 1), vote(bob, 2)]);
+  const [a, b, conflict, extra] = await Promise.all([vote(alice, 2), vote(bob, 4), vote(alice, 1), vote(bob, 2)]);
   const dir = await mkdtemp(join(tmpdir(), 'topic-ballot-http-'));
   const settings = { RELAYER_RPC_URL: rpcUrl, RELAYER_PRIVATE_KEY: key, RELAYER_TRACKS: track,
     RELAYER_PORT: '0', RELAYER_DB: join(dir, 'queue.sqlite'), RELAYER_POLL_MS: '100', RELAYER_TRACK_LIMIT: '3' };
@@ -71,6 +72,12 @@ test('sponsors valid HTTP submissions, preserves opposing votes and serves durab
   assert.equal((await post({ ...file, proposal: graph })).status, 403);
   assert.equal((await post(makeFile(chainId, track, [b, { ...a, voter: bob.address }]))).status, 400);
   assert.equal((await get(ids[1])).status, 404);
+
+  // A two-choice track can accept these bytes but would silently skip Bob's blank.
+  const legacy = useLegacyTrack(t);
+  assert.equal((await post(file)).status, 409);
+  assert.equal((await get(ids[0])).status, 404);
+  legacy.restore();
 
   const accepted = await post(file);
   assert.equal(accepted.status, 202);

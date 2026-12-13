@@ -70,21 +70,24 @@ pub enum Entry {
     Direct { voter: Address, choice: u8 },
 }
 
-fn ballot_digests(chain: u64, track: Address) -> [B256; 2] {
+// Solidity Vote discriminants. Null (0) and Conflict (3) are never selectable.
+const BALLOT_CHOICES: [u8; 3] = [1, 2, 4];
+
+fn ballot_digests(chain: u64, track: Address) -> [B256; BALLOT_CHOICES.len()] {
     let domain = keccak256((
         keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
         keccak256("Topic Democracy"), keccak256("1"), U256::from(chain), track,
     ).abi_encode());
-    [1, 2].map(|choice: u8| {
+    BALLOT_CHOICES.map(|choice| {
         let ballot =
             keccak256((keccak256("Ballot(uint8 choice)"), U256::from(choice)).abi_encode());
         keccak256([&[0x19, 1][..], domain.as_slice(), ballot.as_slice()].concat())
     })
 }
 
-fn signed_record(record: &[u8], digests: &[B256; 2]) -> Option<(Address, u8)> {
+fn signed_record(record: &[u8], digests: &[B256; BALLOT_CHOICES.len()]) -> Option<(Address, u8)> {
     let choice = record[0];
-    let digest = digests.get(usize::from(choice.checked_sub(1)?))?;
+    let digest = digests[BALLOT_CHOICES.iter().position(|&c| c == choice)?];
     let sig = Signature::from_slice(&record[1..65]).ok()?;
     if sig.normalize_s().is_some() {
         return None;
@@ -111,7 +114,7 @@ fn participants(e: &Election) -> (B256, u64, BTreeMap<Address, u8>) {
     for entry in &e.inbox {
         match entry {
             Entry::Direct { voter, choice } => {
-                assert!(matches!(choice, 1 | 2));
+                assert!(BALLOT_CHOICES.contains(choice));
                 hash = keccak256((hash, U256::from(2), *voter, U256::from(*choice)).abi_encode());
                 count = count.checked_add(1).unwrap();
                 direct.insert(*voter, *choice);
@@ -146,8 +149,8 @@ pub fn allocate(
     weights: &[(Address, U256)],
     edges: &BTreeMap<Address, Address>,
     mut choices: BTreeMap<Address, u8>,
-) -> [U256; 4] {
-    let mut totals = [U256::ZERO; 4]; // unrepresented, reject, approve, conflict
+) -> [U256; 5] {
+    let mut totals = [U256::ZERO; 5]; // unrepresented, reject, approve, conflict, blank
     for &(holder, weight) in weights {
         if weight.is_zero() {
             continue;
@@ -178,7 +181,7 @@ pub fn journal(
     e: &Election,
     close_hash: B256,
     balances: Vec<U256>,
-    supply: U256,
+    eligible_weight: U256,
     edges: &BTreeMap<Address, Address>,
 ) -> Vec<u8> {
     assert_eq!(e.holders.len(), balances.len());
@@ -190,12 +193,12 @@ pub fn journal(
         balances
             .iter()
             .try_fold(U256::ZERO, |n, v| n.checked_add(*v)),
-        Some(supply),
+        Some(eligible_weight),
         "incomplete electorate"
     );
     let (digest, count, choices) = participants(e);
     let weights: Vec<_> = e.holders.iter().copied().zip(balances).collect();
-    let [absent, reject, approve, conflict] = allocate(&weights, edges, choices);
+    let [absent, reject, approve, conflict, blank] = allocate(&weights, edges, choices);
     // A static Solidity tuple is the concatenation of its ABI words.
     let mut out = (
         U256::from(e.chain_id),
@@ -210,6 +213,6 @@ pub fn journal(
         U256::from(e.quorum),
     )
         .abi_encode();
-    out.extend((approve, reject, conflict, absent, supply).abi_encode());
+    out.extend((approve, reject, conflict, blank, absent, eligible_weight).abi_encode());
     out
 }

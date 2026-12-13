@@ -5,6 +5,7 @@ import { dirname } from 'node:path';
 import { getAddress, isAddress } from 'viem';
 import type { Hex } from 'viem';
 import { readBallotFile } from '../app/actions-ui/ballotFiles.ts';
+import { Blank } from '../utils/signedVote.ts';
 import { relayConfig, type RelayConfig } from './config.ts';
 import { createPublisher, RelayTrackError } from './publisher.ts';
 import { ballotId, QueueFullError, RelayStore } from './store.ts';
@@ -83,7 +84,7 @@ export function relayServer(config: RelayConfig, store: RelayStore, publisher: A
         catch { throw new HttpError(400, 'Invalid portable ballot or signature for this track.'); }
         const ids = ballots.votes.map(v => ballotId(config.chainId, track, v));
         if (!ids.every(id => store.status(id))) {
-          await publisher.checkTrack(track);
+          await publisher.checkTrack(track, ballots.votes.some(vote => vote.choice === Blank));
           store.enqueue(config.chainId, track, ballots.votes, config.queueLimit, config.trackLimit);
         }
         res.writeHead(202).end(JSON.stringify({ ids }));

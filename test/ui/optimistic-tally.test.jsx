@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { zeroAddress, zeroHash } from 'viem';
 import { OptimisticTally } from '../../app/actions-ui/OptimisticTally.tsx';
@@ -27,7 +27,7 @@ it('allows a single approval but not a reset and approval with only one assertio
 it('allows a funded or native challenge in the last review block, when another approval no longer fits', () => {
   useGovernance.mockReturnValue({ currentBlock: 266n, account });
   const claim = { id: zeroHash, reviewEnd: 267n, asserter: account, assertionReviewer: account,
-    challenger: zeroAddress, evidence: 'ipfs://tally', totals: [0n, 0n, 0n, 0n, 0n] };
+    challenger: zeroAddress, evidence: 'ipfs://tally', totals: [0n, 0n, 0n, 0n, 0n, 0n] };
   const asserted = { ...state, phase: Phase.Asserted, claim };
   const props = { track, policy, end: 10n, verified: true };
   const { rerender } = render(<OptimisticTally {...props} state={asserted} />);
@@ -37,4 +37,24 @@ it('allows a funded or native challenge in the last review block, when another a
   expect(post().disabled).toBe(false);
   rerender(<OptimisticTally {...props} policy={{ ...policy, collateral: zeroAddress }} state={asserted} />);
   expect(post().disabled).toBe(false);
+});
+
+it('requires a closing snapshot but accepts rounded enrolled blanks exceeding supply', async () => {
+  const transact = vi.fn();
+  useGovernance.mockReturnValue({ currentBlock: 20n, account, transact });
+  const props = { track, policy, end: 10n, verified: true, supplyQuorum: true, wholeElectorate: false, state: { ...state, allowance: 100n } };
+  const { rerender } = render(<OptimisticTally {...props} />);
+  const fill = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  for (const label of ['Approve', 'Reject', 'Conflict', 'Blank', 'Unrepresented']) fill(label + ' total', label === 'Blank' ? '7' : '0');
+  fill('Eligible weight total', '7');
+  fill('Evidence location', 'ipfs://blank');
+  const post = () => fireEvent.click(screen.getByRole('button', { name: 'Post bonded tally' }));
+  post();
+  expect((await screen.findByRole('alert')).textContent).toMatch(/Prove the closing supply/);
+  expect(transact).not.toHaveBeenCalled();
+  rerender(<OptimisticTally {...props} supply={6n} />);
+  expect(screen.getByText(/reaches or exceeds the closing supply of 6/)).toBeTruthy();
+  post();
+  await screen.findByRole('status');
+  expect(transact).toHaveBeenCalledWith(expect.objectContaining({ functionName: 'assertTally', args: [[0n, 0n, 0n, 7n, 0n, 7n], 'ipfs://blank', account] }));
 });
