@@ -131,8 +131,9 @@ contract OptimisticProposal is PackedProposal {
         if (reviewEnd + responseBlocks >= recoveryBlock()) revert InvalidAssertion();
         pinSnapshot();
         _validateTotals(totals);
-        // An unverified claim that reduces the quorum must have a closing supply available for review.
         if (enrollmentRequired && quorum != QuorumType.Simple && totals[3] != 0) {
+            // Reviewers need the closing supply to assess the claimed quorum reduction.
+            // This read propagates the weight source's revert if the snapshot is unavailable.
             token.totalSupplyAt(voteBlockEnd);
         }
         bytes32 journal = journalDigest(totals);

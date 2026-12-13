@@ -30,6 +30,40 @@ contract ProposalLifecycleTest is GovernanceFixture {
         }
     }
 
+    function testFuzzIncreasingBlankCannotOverturnTiesOrRejections(
+        uint64 approvalWeight,
+        uint64 extraRejections,
+        uint64 extraBlank,
+        bool tied
+    ) public {
+        uint256 approvals = uint256(approvalWeight) + 1;
+        uint256 rejects = tied ? approvals : approvals + extraRejections + 1;
+        uint256 blank = approvals + extraBlank;
+        address abstainer = makeAddr("abstainer");
+        _mint(voter, approvals);
+        _mint(delegate, rejects);
+        _mint(abstainer, blank);
+
+        for (uint8 i; i < 2; ++i) {
+            Proposal p = _newProposal(IProposal.QuorumType(i), vm.getBlockNumber(), 5);
+            _vote(p, voter, YES);
+            _vote(p, delegate, NO);
+            _vote(p, abstainer, BLANK);
+            _tabulation(p);
+            p.tabulateDirect(voter);
+            p.tabulateDirect(delegate);
+
+            // Rounded balances can exceed reported supply. Counting blank leaves a quorum base equal to approvals.
+            vm.mockCall(
+                address(token), abi.encodeCall(token.totalSupplyAt, (p.voteBlockEnd())), abi.encode(approvals + blank)
+            );
+            assertEq(uint8(p.calculateResult()), uint8(NO), "before counting blank");
+            p.tabulateDirect(abstainer);
+            assertEq(p.results(uint8(BLANK)), blank);
+            assertEq(uint8(p.calculateResult()), uint8(NO), "after counting blank");
+        }
+    }
+
     function testSupplyQuorumsCanRejectWithoutASnapshotOnlyWithZeroApprovalWeight() public {
         _mint(voter, 8);
         _checkMissingSupply(IProposal.QuorumType.Absolute);
